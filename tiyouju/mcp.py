@@ -56,6 +56,7 @@ from .library import (
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
+    cmd_export,
     cmd_library,
     cmd_links,
     cmd_locate,
@@ -104,6 +105,10 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "material_handoff",
         "propose_question_change",
         "read_onenote_note",
+        "list_drafts",
+        "get_draft",
+        "save_draft",
+        "export_paper",
     }
 )
 
@@ -168,7 +173,7 @@ MCP_INSTRUCTIONS = (
     "共研题目、统计分析与智慧组卷：library_stats 统计全景；locate_question / get_question_detail 按 Q-xxxxxxxx 秒查单题完整详情与原卷截图；search_library 支持翻页、排序、排除近期已用题及缺答案解析筛选；"
     "list_tags 只读查看标签目录；scan_duplicates 只读扫描重题簇（不自动合并），bind_variants / unbind_variant 管理变式题组；"
     "list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note 完整串联 OneNote 笔记读写与跳转；"
-    "list_exam_usage 查看用题防撞车记录，list_drafts / get_draft / save_draft 自动保存组卷草稿，create_backup 打包备份。"
+    "list_exam_usage 查看用题防撞车记录，list_drafts / get_draft / save_draft 自动保存组卷草稿，export_paper 把草稿或指定题目导出成 PDF / Word 文件（服务端自动排版公式，支持 pdf/docx/split），create_backup 打包备份。"
 )
 
 
@@ -777,6 +782,42 @@ MCP_TOOLS = [
                 },
             },
             ["question_ids"],
+        ),
+    ),
+    (
+        "export_paper",
+        "把组卷草稿或指定题目导出为 PDF / Word 文件并保存到本机（服务端自动排版公式，不需要打开预览；"
+        "传 draft_id 或 questions 二选一，formats 支持 pdf、docx、split，out 为输出目录或单个文件路径，"
+        "返回每个文件的绝对路径、页数与排版提示）。",
+        _schema(
+            {
+                "draft_id": {"type": "string", "description": "组卷草稿编号（与 questions 二选一）"},
+                "questions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "入库题目短码或 UUID 列表（与 draft_id 二选一，按此顺序组卷）",
+                },
+                "title": {"type": "string", "description": "可选：覆盖试卷标题"},
+                "formats": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["pdf", "docx", "split"]},
+                    "description": "输出格式，可多选：pdf、docx、split（题目卷+答案卷 ZIP）；默认 pdf",
+                },
+                "out": {
+                    "type": "string",
+                    "description": "输出目录；只有一种格式时也可直接给本机绝对文件路径（如 D:\\试卷\\练习.pdf）",
+                },
+                "print_options": {
+                    "type": "object",
+                    "description": "可选：完整排版设置（paper_spec、document、font_size、answer_space、option_layout、origin 等）",
+                },
+                "paper_spec": {"type": "string", "enum": ["a4", "a3_2col"], "description": "可选：纸张版式"},
+                "document": {
+                    "type": "string",
+                    "enum": ["questions", "answers", "combined"],
+                    "description": "可选：题目卷 / 答案解析卷 / 合卷",
+                },
+            },
         ),
     ),
     (
@@ -1687,6 +1728,41 @@ def mcp_call(
         if print_opts:
             payload["print_options"] = print_opts
         return client.post("/api/library/drafts", payload), []
+    if name == "export_paper":
+        draft_id = str(a.get("draft_id") or "").strip() or None
+        raw_questions = a.get("questions")
+        if raw_questions is not None and not isinstance(raw_questions, list):
+            raise CliError("questions 必须是题目短码或 UUID 列表")
+        questions = [str(item) for item in (raw_questions or [])] or None
+        formats = a.get("formats")
+        if isinstance(formats, str):
+            formats = [formats]
+        if formats is not None and not isinstance(formats, list):
+            raise CliError("formats 必须是格式列表")
+        print_opts = a.get("print_options") if isinstance(a.get("print_options"), dict) else None
+        result = cmd_export(
+            client,
+            _ns(
+                draft=draft_id,
+                questions=questions,
+                title=a.get("title"),
+                formats=formats,
+                out=str(a.get("out") or "").strip() or None,
+                print_options=print_opts,
+                print_options_file=None,
+                paper_spec=a.get("paper_spec"),
+                document=a.get("document"),
+                answer_layout=None,
+                option_layout=None,
+                group_mode=None,
+                font_size=None,
+                answer_space=None,
+                origin=None,
+                student_info=None,
+                scoring=None,
+            ),
+        )
+        return result, [entry["path"] for entry in result.get("exported") or [] if entry.get("path")]
     if name == "create_backup":
         return cmd_backup(client, _ns(dest=a.get("dest"), papers=a.get("papers"), folders=a.get("folders"))), []
     if name == "configure_features":

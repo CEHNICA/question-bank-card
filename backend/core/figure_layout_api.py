@@ -463,7 +463,10 @@ def estimate_figure_paper_size_mm(
     px_w, px_h = nat
     natural_w_mm = px_w * MM_PER_INCH / PREVIEW_FIGURE_DPI
     natural_h_mm = px_h * MM_PER_INCH / PREVIEW_FIGURE_DPI
-    target_w_mm = chosen_w if chosen_w is not None else natural_w_mm
+    # 与 library_export._figure_paper_size / exam-layout.js 一致：没写毫米数时
+    # 还要受题库卡片 max-width 300px 宽度上限约束（竖长图仍由页高上限兜底）。
+    card_w_mm = 300 * MM_PER_INCH / 96
+    target_w_mm = chosen_w if chosen_w is not None else min(natural_w_mm, card_w_mm)
     scale_w = min(target_w_mm, col_width_mm, library.FIGURE_WIDTH_MAX_MM) / max(1e-6, natural_w_mm)
     scale_h = PAGE_HEIGHT_CAP_MM / max(1e-6, natural_h_mm)
     scale = min(scale_w, scale_h)

@@ -2750,6 +2750,13 @@ def _write_field(
 PREVIEW_FIGURE_DPI = 150
 PREVIEW_TEXT_WIDTH_MM = 178
 PREVIEW_PAGE_HEIGHT_MM = 210
+# 没写宽度时，150dpi 自然尺寸还要受题库卡片显示宽度上限约束：Eagle 工作台
+# `.qb-figure img { max-width: min(100%, 300px) }`。清稿后的高清图（1024–2076px）
+# 若只按 150dpi 算会被放大到 178mm 整栏，一张图霸占半页甚至单独顶到下一页；
+# 题库里它最多显示 300px 宽（约 79.4mm）。只限宽、不限高：竖长图仍由页高
+# 上限（210mm）兜底，不会被压成很窄的细条。老师显式写的毫米数不受此上限影响。
+PREVIEW_FIGURE_MAX_WIDTH_PX = 300
+DEFAULT_FIGURE_MAX_WIDTH_MM = PREVIEW_FIGURE_MAX_WIDTH_PX * 25.4 / 96
 # 配图行是一个普通的 flex-wrap 容器（.qb-figures，gap 14px、justify-content: center）：
 # 从左往右排，加上间距塞不下正文栏就换下一行。一 CSS 像素是 1/96 英寸，14px 即 3.70mm。
 PREVIEW_PX_PER_INCH = 96
@@ -2897,7 +2904,7 @@ def _apply_handout_left_border(document, unit_start: int) -> None:
 
 
 def _figure_paper_size(
-    size, text_width_mm=PREVIEW_TEXT_WIDTH_MM, page_height_mm=PREVIEW_PAGE_HEIGHT_MM, forced_mm=None
+    size, text_width_mm=PREVIEW_TEXT_WIDTH_MM, page_height_mm=PREVIEW_PAGE_HEIGHT_MM, forced_mm=None, card_cap=True
 ):
     """``(width_mm, height_mm)``: how large one figure lands on paper.
 
@@ -2918,11 +2925,17 @@ def _figure_paper_size(
     width, height = float(size[0]), float(size[1])
     if width <= 0 or height <= 0:
         return 0.0, 0.0
-    paper = min(
-        float(forced_mm) if forced_mm else width * 25.4 / PREVIEW_FIGURE_DPI,
-        float(text_width_mm),
-        page_height_mm * width / height,
-    )
+    if forced_mm:
+        paper = min(float(forced_mm), float(text_width_mm), page_height_mm * width / height)
+    else:
+        natural_w = width * 25.4 / PREVIEW_FIGURE_DPI
+        if card_cap:
+            natural_w = min(natural_w, DEFAULT_FIGURE_MAX_WIDTH_MM)
+        paper = min(
+            natural_w,
+            float(text_width_mm),
+            page_height_mm * width / height,
+        )
     return paper, paper * height / width
 
 
@@ -2980,7 +2993,7 @@ def _figure_settings(options, item):
     return result
 
 
-def _figure_widths(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None):
+def _figure_widths(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None, card_cap=True):
     """Every picture's printed width in millimetres, teacher's override or persisted width applied."""
     overrides = (settings or {}).get("width") or {}
     return [
@@ -2988,6 +3001,7 @@ def _figure_widths(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None):
             image["size"],
             text_width_mm,
             forced_mm=overrides[index] if index in overrides else library._optional_figure_width_mm(image),
+            card_cap=card_cap,
         )[0]
         for index, image in enumerate(images)
     ]
@@ -3090,7 +3104,7 @@ def _figure_widths_for_slot(pictures, slot, settings=None, measured=None, text_w
     选项里的图在屏幕上被选项栏宽收口过，Word 自己量不到那个栏宽，
     不按实测值收口，纸上就比屏幕上大一圈。
     """
-    widths = _figure_widths(pictures, text_width_mm, settings if slot != "body" else None)
+    widths = _figure_widths(pictures, text_width_mm, settings if slot != "body" else None, card_cap=slot != "body")
     measured = list(measured or [])
     if not measured or slot == "body":
         return widths

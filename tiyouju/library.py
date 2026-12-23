@@ -774,6 +774,175 @@ def show_drafts(result: dict) -> str:
     return "\n".join(lines)
 
 
+_EXPORT_FORMATS = ("pdf", "docx", "split")
+_EXPORT_SUFFIX = {"pdf": ".pdf", "docx": ".docx", "split": ".zip"}
+_EXPORT_MIME = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "split": "application/zip",
+}
+
+
+def _export_print_options(args, base: dict | None = None) -> dict:
+    opts = dict(base or {})
+    inline = getattr(args, "print_options", None)
+    if isinstance(inline, dict):
+        opts.update(inline)
+    file_path = getattr(args, "print_options_file", None)
+    if file_path:
+        try:
+            loaded = json.loads(Path(file_path).expanduser().read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as error:
+            raise CliError(f"读取排版设置文件失败：{error}") from None
+        if not isinstance(loaded, dict):
+            raise CliError("排版设置文件必须是 JSON 对象")
+        opts.update(loaded)
+    if getattr(args, "paper_spec", None):
+        opts["paper_spec"] = args.paper_spec
+    if getattr(args, "document", None):
+        opts["document"] = args.document
+    if getattr(args, "answer_layout", None):
+        opts["answer_layout"] = args.answer_layout
+    if getattr(args, "option_layout", None):
+        opts["option_layout"] = args.option_layout
+    if getattr(args, "group_mode", None):
+        opts["group_mode"] = args.group_mode
+    if getattr(args, "font_size", None):
+        opts["font_size"] = args.font_size
+    if getattr(args, "answer_space", None) is not None:
+        text = str(args.answer_space).strip()
+        if text == "auto":
+            opts["answer_space"] = "auto"
+        else:
+            try:
+                value = float(text)
+            except ValueError:
+                raise CliError("--answer-space 只能填 auto 或 0–200 的毫米数") from None
+            if value < 0 or value > 200 or value != int(value):
+                raise CliError("--answer-space 只能填 auto 或 0–200 的整数毫米数")
+            opts["answer_space"] = int(value)
+    if getattr(args, "origin", None) is not None:
+        opts["origin"] = bool(args.origin)
+    if getattr(args, "student_info", None) is not None:
+        opts["student_info"] = bool(args.student_info)
+    if getattr(args, "scoring", None) is not None:
+        opts["scoring_enabled"] = bool(args.scoring)
+    return opts
+
+
+def _export_filename(disposition: str | None, title: str, fmt: str) -> str:
+    fallback = (re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or "练习") + _EXPORT_SUFFIX[fmt]
+    if not disposition:
+        return fallback
+    match = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", disposition, re.I)
+    if match:
+        try:
+            name = urllib.parse.unquote(match.group(1).strip().strip('"'))
+        except Exception:
+            name = ""
+        if name:
+            return Path(name.replace("\\", "/")).name or fallback
+    match = re.search(r'filename\s*=\s*"([^"]+)"', disposition, re.I)
+    if match:
+        return Path(match.group(1).replace("\\", "/")).name or fallback
+    return fallback
+
+
+def cmd_export(client: Client, args) -> dict:
+    """导出组卷草稿或指定题目为 PDF / Word（公式由服务端自动排版，不需要浏览器预览）。"""
+    draft_id = getattr(args, "draft", None)
+    raw_qids = list(getattr(args, "questions", None) or [])
+    if bool(draft_id) == bool(raw_qids):
+        raise CliError("请用 --draft 指定一份组卷草稿，或用 --questions 指定题目（二选一）")
+    draft: dict = {}
+    if draft_id:
+        draft = client.get(f"/api/library/drafts/{draft_id}").get("draft") or {}
+        if not draft:
+            raise CliError(f"找不到组卷草稿 {draft_id}")
+        ids = list(draft.get("ids") or [])
+        if not ids:
+            raise CliError("这份组卷草稿里还没有题目")
+    else:
+        ids = [resolve_publication_id(client, ref) for ref in raw_qids]
+    title = str(getattr(args, "title", None) or draft.get("title") or "练习").strip() or "练习"
+    opts = _export_print_options(args, draft.get("print_options") or {})
+    formats: list[str] = []
+    for raw in getattr(args, "formats", None) or ["pdf"]:
+        for piece in str(raw).replace("，", ",").split(","):
+            name = piece.strip().lower()
+            if not name:
+                continue
+            if name == "word":
+                name = "docx"
+            if name == "all":
+                formats.extend(["pdf", "docx"])
+            elif name in _EXPORT_FORMATS:
+                formats.append(name)
+            else:
+                raise CliError("--formats 只能选 pdf、docx、split 或 all")
+    formats = list(dict.fromkeys(formats)) or ["pdf"]
+    out_arg = getattr(args, "out", None)
+    out = Path(out_arg).expanduser().resolve() if out_arg else Path.cwd()
+    single_target = None
+    if len(formats) == 1 and out.suffix.lower() == _EXPORT_SUFFIX[formats[0]] and (not out.exists() or out.is_file()):
+        single_target = out
+    elif out.exists() and not out.is_dir():
+        raise CliError("导出多个格式时，--out 请填写目录路径")
+    exported = []
+    for fmt in formats:
+        body = {"ids": ids, "title": title, "print_options": opts, "format": fmt}
+        if draft.get("solutions"):
+            body["solutions"] = draft["solutions"]
+        data, headers = client.download("/api/library/export-auto", body, timeout=300)
+        mime = headers.get("content-type", "").split(";", 1)[0].strip()
+        if mime != _EXPORT_MIME[fmt]:
+            raise CliError(f"导出返回类型不正确（{mime or '未知'}），未保存文件")
+        count = headers.get("x-question-count")
+        if count is not None and str(count) != str(len(ids)):
+            raise CliError("导出题目数量与草稿不一致，未保存文件")
+        if fmt == "pdf" and not data.startswith(b"%PDF-"):
+            raise CliError("PDF 文件不完整，未保存文件")
+        if fmt in {"docx", "split"} and not data.startswith(b"PK\x03\x04"):
+            raise CliError("Word 文件不完整，未保存文件")
+        filename = _export_filename(headers.get("content-disposition"), title, fmt)
+        target = single_target if single_target is not None else out / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        warning = ""
+        raw_warning = " ".join(filter(None, [headers.get("x-qb-layout-warning"), headers.get("x-qb-export-warning")]))
+        if raw_warning:
+            try:
+                warning = urllib.parse.unquote(raw_warning)
+            except Exception:
+                warning = raw_warning
+        entry: dict = {
+            "format": fmt,
+            "path": str(target),
+            "filename": filename,
+            "bytes": len(data),
+            "question_count": len(ids),
+        }
+        if headers.get("x-page-count", "").isdigit():
+            entry["pages"] = int(headers["x-page-count"])
+        if warning:
+            entry["warning"] = warning
+        exported.append(entry)
+    return {"title": title, "question_count": len(ids), "exported": exported}
+
+
+def show_export(result: dict) -> str:
+    labels = {"pdf": "PDF", "docx": "Word", "split": "Word（题目卷+答案卷 ZIP）"}
+    lines = [f"已导出《{result.get('title', '练习')}》（{result.get('question_count', 0)} 题）："]
+    for entry in result.get("exported") or []:
+        fmt = entry.get("format", "")
+        size = max(1, round(int(entry.get("bytes", 0)) / 1024))
+        pages = f" · {entry['pages']} 页" if entry.get("pages") else ""
+        lines.append(f"  {labels.get(fmt, fmt)}：{entry.get('path')}（{size} KB{pages}）")
+        if entry.get("warning"):
+            lines.append(f"    提示：{entry['warning']}")
+    return "\n".join(lines)
+
+
 def cmd_dedup(client: Client, _args) -> dict:
     """只读扫描潜在重题簇、相似变式建议与已有变式题组（绝不自动合并或删题）。"""
     return client.get("/api/library/dedup/scan", timeout=60)

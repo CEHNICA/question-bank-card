@@ -75,12 +75,26 @@ class ImageFidelityTests(SimpleTestCase):
             self.assertEqual((image.width, image.height), (600, 400))
 
     def test_the_natural_width_is_the_150_dpi_width(self):
-        """没人指定宽度时，纸面宽度就是 150dpi 等效宽 —— 有效 DPI 恰好 150。"""
-        width, height = library_export._figure_paper_size((600, 400))
-        self.assertAlmostEqual(width, 600 * 25.4 / library_export.PREVIEW_FIGURE_DPI, places=2)
-        self.assertAlmostEqual(height, 400 * 25.4 / library_export.PREVIEW_FIGURE_DPI, places=2)
-        effective_dpi = 600 / (width / 25.4)
+        """没人指定宽度、且图片本身不大于题库卡片（300px 宽）时，纸面宽度就是 150dpi 等效宽。"""
+        width, height = library_export._figure_paper_size((300, 200))
+        self.assertAlmostEqual(width, 300 * 25.4 / library_export.PREVIEW_FIGURE_DPI, places=2)
+        self.assertAlmostEqual(height, 200 * 25.4 / library_export.PREVIEW_FIGURE_DPI, places=2)
+        effective_dpi = 300 / (width / 25.4)
         self.assertGreaterEqual(effective_dpi, 150.0)
+
+    def test_a_high_resolution_picture_is_capped_at_the_library_card_width(self):
+        """清稿后的高清图（600px 宽）不再按 150dpi 铺满整栏，而是受题库卡片 300px（79.4mm）宽上限约束。"""
+        width, height = library_export._figure_paper_size((600, 400))
+        self.assertAlmostEqual(width, 300 * 25.4 / 96, places=2)
+        self.assertAlmostEqual(height, width * 400 / 600, places=2)
+        self.assertLess(width, 600 * 25.4 / library_export.PREVIEW_FIGURE_DPI)
+
+    def test_a_tall_high_resolution_picture_is_capped_by_width_not_squashed_by_height(self):
+        """竖长高清图（500×2000）先按宽度 300px 上限缩放，再受一页高 210mm 兜底，宽度为 52.5mm 而不是细条。"""
+        width, height = library_export._figure_paper_size((500, 2000))
+        self.assertAlmostEqual(width, 52.5, places=2)
+        self.assertAlmostEqual(height, 210.0, places=2)
+        self.assertGreater(width, 20.0)
 
     def test_a_wide_picture_is_capped_at_the_text_width_not_stretched(self):
         """超宽的图按正文宽收口，收口只会更小，有效 DPI 只会更高。"""

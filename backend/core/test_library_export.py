@@ -1986,13 +1986,11 @@ class LibraryExportTests(ExportFixture, TestCase):
                     # 图宽 + 列间 gap；靠右不再在两端各多塞一截。
                     self.assertLessEqual(sum(column_mm), 178, f"{label} line {number}: the row runs off the page")
 
-        # Two pictures too wide to share a row get one paragraph each — the
-        # preview wraps them too, and neither side may shrink them to force a
-        # grid. Each still lands at the same 150 dpi natural size, capped to
-        # the text area, so a lone figure is unaffected by the row rules.
+        # 默认配图统一受题库卡片 300px 宽度上限约束，两张并排不会撑破一行，
+# 因而落进同一个无边框图片行（与预览一致）；整页高的竖图仍按页高兜底。
         for label, sizes, expected in (
-            ("必修第一册 2-2 wide strips", ((1484, 144), (1476, 147)), [178.0, 178.0]),
-            ("two 600x100 strips", ((600, 100), (600, 100)), [101.6, 101.6]),
+            ("必修第一册 2-2 wide strips", ((1484, 144), (1476, 147)), [79.4, 79.4]),
+            ("two 600x100 strips", ((600, 100), (600, 100)), [79.4, 79.4]),
             # The other cap: too tall for one A4 page. 210mm of a 100x2000 crop
             # is 10.5mm wide — not the 16.9mm its own pixels would ask for.
             ("one very tall strip", ((100, 2000),), [10.5]),
@@ -2013,7 +2011,16 @@ class LibraryExportTests(ExportFixture, TestCase):
                 response = self.post(self.payload([pub], print_options={"document": "questions"}))
                 self.assertEqual(response.status_code, 200)
                 tree = document_xml(response.content)
-                self.assertIsNone(tree.find(".//w:tbl", NS), f"{label}: one column must not build a grid")
+                table = tree.find(".//w:tbl", NS)
+                if len(sizes) == 1:
+                    self.assertIsNone(table, f"{label}: a lone figure stays a paragraph, not a grid")
+                else:
+                    self.assertIsNotNone(table, f"{label}: the figure row is missing")
+                    for border in table.findall(".//w:tblBorders/*", NS):
+                        self.assertEqual(
+                            border.get(f"{{{NS['w']}}}val"), "nil", f"{label}: figure frame must stay invisible"
+                        )
+                    self.assertEqual(len(table.findall("w:tr", NS)), 1, f"{label}: expected the figures on one row")
                 self.assertEqual(len(tree.findall(".//a:blip", NS)), len(sizes))
                 extents = [
                     round(int(value) / 36000, 1)

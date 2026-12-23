@@ -58,6 +58,7 @@ GUIDE_FILES = (
     "references/assistant-operations.md",
     "references/intake-review.md",
     "references/fast-intake.md",
+    "references/paper-export.md",
     "references/library-operations.md",
     "references/commands.md",
     "references/question-workflow.md",
@@ -174,6 +175,16 @@ class Client:
         )
         with self._open(request, timeout) as response:
             return json.loads(response.read().decode("utf-8"))
+
+    def download(self, path: str, body: dict | None = None, timeout: float = 300) -> tuple[bytes, dict[str, str]]:
+        """POST JSON and return raw attachment bytes plus lower-cased response headers (PDF/Word export)."""
+        data = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            self.url + path, data=data, method="POST", headers={"Content-Type": "application/json", "X-QB-Request": "1"}
+        )
+        with self._open(request, timeout) as response:
+            headers = {key.lower(): value for key, value in response.headers.items()}
+            return response.read(), headers
 
     def put(self, path: str, body: dict | None = None, timeout: float = 60) -> dict:
         data = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")

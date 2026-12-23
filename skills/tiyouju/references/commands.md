@@ -67,6 +67,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `variants <bind \| unbind> …` | 绑定 2 道及以上同类题为变式题组，或解除一道题的绑定 |
 | `usage [--limit N]` | 只读查看近期组卷出题记录（防撞车） |
 | `drafts <list \| show \| create \| update> …` | 查看或保存组卷草稿（支持传 `Q-xxxxxxxx` 与 A4/A3 参数，不提供删草稿命令） |
+| `export (--draft 草稿ID \| --questions 题号…) [--formats pdf docx split all] [--out 目录或文件] [--title 标题] [--paper-spec …] [--document …] [--answer-space …] [--option-layout …]` | 直接把组卷草稿或指定题目导出为 PDF / Word（`split` 为题目卷+答案卷 ZIP）。公式由服务端自动排版（无需打开预览或手写 rendered_fields）；`--out` 给目录时按卷名生成文件，单格式也可直接给 `.pdf/.docx/.zip` 文件路径。返回每个文件绝对路径、页数和排版提示。MCP：`export_paper` |
 | `onenote list [--paper P] [--q 关键词] [--limit N]` | 只读列出已关联 OneNote 笔记的正式题目 |
 | `onenote read <ref…> [--no-images] [--max-pages N]` | 严格只读提取关联 OneNote 页面的文字块与手写墨迹截图，供总结笔记和提建议 |
 | `onenote open <ref…>` / `onenote create <ref…>` | 在桌面版 OneNote 打开本题笔记页，或为尚未绑定的题目新建答题页并关联 |
@@ -84,16 +85,32 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速录卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
+| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速录卷、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
 | `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
 | `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 已注册的核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
 
-## 组卷导出（软件界面）
+## 组卷导出（软件界面、CLI、MCP 都能直接导出）
 
-本地提供 A4 分页预览、直接 PDF 与 Word 导出，**没有对应的 CLI/MCP 导出命令**。先核对安装版能力；助手支持界面操作时，可进入正式题库的“组卷预览”，选择题目卷、答案与解析卷或合卷，再导出 PDF 或 Word。“分别导出题目卷与答案卷”下载含两份 DOCX 的 ZIP。直接 PDF 使用本机已有 Edge 或 Chrome，不经过打印窗口；缺少可用浏览器时说明原因，不自行安装或改系统配置。
+本地提供 A4 分页预览、直接 PDF 与 Word 导出。**豆包等 Agent 直接用 CLI / MCP 导出，不必打开界面，也不必回复「请到软件里点导出」：**
 
-默认省纸排版，也可尽量保持单题完整；选项可全卷设置自动、一行四项或两列，再按题覆盖，单题可另起页。这些选择与字号、解答留白、姓名班级栏、输出内容一起随草稿保存和读取。实际文件生成并可读取后才报告导出完成；缺题、旧版本、缺图片或不支持的公式须说明并处理，不能漏内容后报成功。PDF 与 Word 的公式能力分别检查，不把格式失败说成所有导出都不支持。不因导出开启 AI 功能、生成缺失答案或调用云端错误解释；明确选用的 AI 参考答案保留“未核对”标记。教学只认识入口，不替用户保存真实草稿或下载文件。
+```powershell
+# 已保存的组卷草稿：一次导出 PDF + Word 到目录（文件名按卷名自动生成）
+tiyouju export --draft <草稿ID> --formats pdf docx --out "D:\试卷\二单元练习"
+
+# 没建草稿：直接按题号组卷导出（默认 PDF；--formats all = pdf + docx）
+tiyouju export --questions Q-c65f1f5f Q-d75f1f5f --title "二单元练习" --document combined --formats all --out "D:\试卷\二单元练习.pdf"
+
+# 题目卷 + 答案卷（两份 DOCX 打成一个 ZIP）
+tiyouju export --draft <草稿ID> --formats split --out "D:\试卷\二单元练习"
+```
+
+- MCP 对应 `export_paper(draft_id | questions, formats=["pdf","docx"], out="D:\\试卷", title=..., print_options=...)`；返回每个文件的绝对路径、题数、页数与排版提示。MCP `core` 档位默认已包含 `list_drafts` / `get_draft` / `save_draft` / `export_paper`。
+- 公式由服务端自动排版（与界面预览同一套 `QBRender` + `ExamExport` 代码，在无头 Edge/Chrome 里生成 KaTeX MathML），**调用方不需要也不应该自己拼 `rendered_fields`**；`/api/library/export-auto` 是给 CLI/MCP 用的入口（界面仍走原来的 `/api/library/export-pdf`、`/api/library/export-docx`）。直接 PDF 使用本机已有 Edge 或 Chrome，不经过打印窗口；缺少可用浏览器时说明原因，不自行安装或改系统配置。
+- 常用参数：`--paper-spec a4|a3_2col`、`--document questions|answers|combined`、`--answer-layout inline|appendix`、`--option-layout auto|single_row|four|two|vertical|tab`、`--group-mode by_type|basket_order|handout_tree`、`--font-size 12|14|16`、`--answer-space auto|<毫米数>`（解答题留白可设 `0`）、`--origin/--no-origin`、`--student-info/--no-student-info`、`--scoring/--no-scoring`；更多设置用 `--print-options 设置.json` 传完整 `print_options`。
+- `--out` 给目录（或省略，默认当前目录）时自动按卷名命名；`split` 文件名以 `.zip` 结尾；单格式也可直接给文件路径。CLI 会核对返回类型、题目数量与文件签名后再落盘，并输出可读路径；排版提示（如「选项较宽，Word 已用两列」）会随结果一起给出。
+- 界面「组卷预览」仍可交互查看 A4 分页并导出；「分别导出题目卷与答案卷」下载含两份 DOCX 的 ZIP。默认省纸排版，也可尽量保持单题完整；选项可全卷设置自动、一行四项或两列，再按题覆盖，单题可另起页。这些选择与字号、解答留白、姓名班级栏、输出内容一起随草稿保存和读取。
+- 实际文件生成并可读取后才报告导出完成；缺题、旧版本、缺图片或不支持的公式须说明并处理，不能漏内容后报成功。PDF 与 Word 的公式能力分别检查，不把格式失败说成所有导出都不支持。Word 的选项一律走制表位（无表格线/黑框），整题同页名单沿用服务端排版判断。不因导出开启 AI 功能、生成缺失答案或调用云端错误解释；明确选用的 AI 参考答案保留“未核对”标记。
 
 ## JSON 里的字段
 
@@ -359,7 +376,7 @@ tiyouju layout undo latest --json
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, folder, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`（`search_library` 返回带 `figure_count`）
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
 - `list_onenote_notes(paper, q, limit)`、`read_onenote_note(ref, include_images=true, max_pages=3)`、`open_onenote_note(ref)`、`create_onenote_note(ref)`：完整覆盖 OneNote 笔记只读总结与跳页/建页（不删不改原笔记）
-- `list_exam_usage(limit)`、`list_drafts()`、`get_draft(draft_id)`、`save_draft(title, question_ids, draft_id, print_options)`、`create_backup(dest, papers, folders)`
+- `list_exam_usage(limit)`、`list_drafts()`、`get_draft(draft_id)`、`save_draft(title, question_ids, draft_id, print_options)`、`export_paper(draft_id | questions, formats, out, title, print_options, paper_spec, document)`、`create_backup(dest, papers, folders)`：`export_paper` 服务端自动排版公式并导出 PDF / Word / 分卷 ZIP，返回可读文件绝对路径
 - `configure_features(enable, disable)`：不传选项只看开关；按明确生成需求启用所需的 `knowledge_tags`、`ai_answer`
 - `configure_enrichment_auto(tags, answer)`：不传只看现状；当前 tags 保持关闭，标签只主动请求；答案自动排队仅在明确授权后设置，不暗自开功能、改模型或处理旧题。
 - `list_enrichment_tasks(ids, limit≤50)`、`prepare_enrichment(publication_id, kinds, agent)`：准备后当前助手自己看图、选标签或解题

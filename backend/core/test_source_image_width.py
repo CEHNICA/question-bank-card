@@ -70,7 +70,7 @@ class SourceImageWidthTests(TestCase):
     def test_a_tall_scan_keeps_the_same_width_as_the_preview(self):
         # 高窄截图：高度才是最小约束（150dpi 自然宽 50.8mm，正文宽 178mm）。
         pub = self.image_publication((300, 2001))
-        expected = export._figure_paper_size((300, 2001), export.PREVIEW_TEXT_WIDTH_MM)[0]
+        expected = export._figure_paper_size((300, 2001), export.PREVIEW_TEXT_WIDTH_MM, card_cap=False)[0]
         stale = export._figure_paper_size((300, 2001), export.PREVIEW_TEXT_WIDTH_MM, 235)[0]
         self.assertAlmostEqual(expected, 31.484, places=3)
         self.assertAlmostEqual(stale, 35.232, places=3)
@@ -94,4 +94,4 @@ class SourceImageWidthTests(TestCase):
         widths = self.exported_widths_mm(pub)
         self.assertEqual(len(widths), 3)
         for width, size in zip(widths, ((300, 2001), (2000, 280), (420, 210))):
-            self.assertAlmostEqual(width, export._figure_paper_size(size, export.PREVIEW_TEXT_WIDTH_MM)[0], delta=0.02)
+            self.assertAlmostEqual(width, export._figure_paper_size(size, export.PREVIEW_TEXT_WIDTH_MM, card_cap=False)[0], delta=0.02)

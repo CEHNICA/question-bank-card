@@ -577,6 +577,11 @@ window.__qbPdfStatus = {ready:false};
   if(result.formula_overflow)throw new Error('有公式超出 A4 正文，请调整字号或导出 Word 继续排版');
   await document.fonts.ready;
   window.__qbPdfStatus={ready:true,page_count:result.page_count,warnings:result.warnings||[]};
+  try {
+    if (window.ExamExport && typeof window.ExamExport.fillMeasured === 'function') {
+      window.__qbPdfStatus.measured = window.ExamExport.fillMeasured({}, host);
+    }
+  } catch (error) { /* 量不到实测值不拦 PDF，Word 退回估算值 */ }
 })().catch(e=>{window.__qbPdfStatus={ready:false,error:e.message||'试卷排版未完成'};});
 """
 
@@ -779,7 +784,7 @@ def _validate_pdf(data, pages, page_size_mm: tuple[int, int] | None = None):
         raise word.ExportError("PDF 页数或页面尺寸不完整，请重新打开组卷后导出。", 422) from None
 
 
-def _render(document):
+def _render(document, *, measure_only=False):
     page_w, page_h = _document_page_size_mm(document)
     if not _render_lock.acquire(blocking=False):
         raise word.ExportError("另一份 PDF 正在排版，请稍后重试。", 409)
@@ -825,6 +830,11 @@ def _render(document):
                     time.sleep(0.05)
                 if type(status.get("page_count")) is not int or not 1 <= status["page_count"] <= MAX_PAGES:
                     raise word.ExportError("PDF 页数不完整，请重新打开组卷。", 422)
+                measured = status.get("measured") if isinstance(status.get("measured"), dict) else None
+                if measure_only:
+                    if any(event.get("method") == "Runtime.exceptionThrown" for event in client.events):
+                        raise word.ExportError("自动量版发生错误，请重试。", 422)
+                    return None, status["page_count"], measured
                 result = client.call(
                     "Page.printToPDF",
                     {
@@ -892,7 +902,8 @@ def export(payload):
         ids, payload.get("rendered_fields"), options, "pdf", solutions=payload.get("solutions")
     )
     document = _html_document(captured, title, options)
-    data, pages = _render(document)
+    rendered = _render(document)
+    data, pages = rendered[0], rendered[1]
     word._recheck(captured, options, use_ai)
     # The teacher checked the paper on screen and is about to print this file.
     # A different page count means the file is not what was checked, so it is
@@ -900,6 +911,38 @@ def export(payload):
     if previewed is not None and previewed != pages:
         raise word.ExportError("排版有变化，请重新预览后导出。", 409)
     return data, word.safe_filename(title) + ".pdf", len(ids), pages
+
+
+def measure_layout(payload, output_format="docx"):
+    """Render the real preview DOM in headless Chrome and return ExamExport's measurements.
+
+    Agent-driven Word exports (CLI / MCP) have no browser preview to measure option
+    columns, per-figure paper widths, table offsets, answer-space splits and
+    whole-question pagination.  Run the very same pagination engine used by PDF
+    export once, read ``ExamExport.fillMeasured`` off the finished paper, and feed
+    those numbers to the Word exporter so Word matches what the preview draws.
+    """
+    if not isinstance(payload, dict) or set(payload) - {
+        "ids", "title", "print_options", "rendered_fields", "format", "solutions", "preview_page_count"
+    }:
+        raise word.ExportError("自动量版请求格式不正确")
+    try:
+        ids = normalize_ids(payload.get("ids"))
+        title = _title(payload.get("title", "练习"))
+        options = _print_options(payload.get("print_options", {}), {"answer_layout": "appendix"}, ids=ids)
+    except (BrowseError, DraftError) as error:
+        raise word.ExportError(str(error)) from None
+    if not ids or len(ids) != len(payload.get("ids") or []):
+        raise word.ExportError("请检查选题编号后重试")
+    word._utf16_map(title, "卷名")
+    captured, use_ai = word._capture(
+        ids, payload.get("rendered_fields"), options, output_format, solutions=payload.get("solutions")
+    )
+    document = _html_document(captured, title, options)
+    rendered = _render(document, measure_only=True)
+    measured = rendered[2] if len(rendered) > 2 else None
+    word._recheck(captured, options, use_ai)
+    return measured if isinstance(measured, dict) else {}
 
 
 def _record_pdf_usage(payload) -> None:

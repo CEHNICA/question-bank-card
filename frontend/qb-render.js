@@ -2157,6 +2157,9 @@
     const colMm = Math.max(40, Number(columnWidthMm) || 178);
     const bodyMm = 178;
     const maxPageH = 210;
+    // 未指定毫米数的配图：150dpi 自然尺寸之外，再受题库卡片显示宽度
+    // 上限（max-width 300px）约束，避免高清清稿图铺满整栏；只限宽不限高。
+    const cardMaxW = 300;
     const chosenMm = widthMm != null && Number.isFinite(Number(widthMm)) && Number(widthMm) >= 5
       ? Math.min(178, Math.max(5, Math.round(Number(widthMm) * 10) / 10))
       : null;
@@ -2166,7 +2169,7 @@
     if (naturalW > 0 && naturalH > 0) {
       const natScale = chosenMm !== null
         ? (chosenMm * MM) / naturalW
-        : 96 / 150;
+        : Math.min(96 / 150, cardMaxW / naturalW);
       const clampedScale = Math.min(
         natScale,
         (bodyMm * MM) / naturalW,

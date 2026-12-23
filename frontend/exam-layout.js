@@ -7,6 +7,11 @@
   "use strict";
   const MM = 96 / 25.4;
   const PAGE_WIDTH = 210 * MM, BODY_WIDTH = 178 * MM, BODY_HEIGHT = 261 * MM;
+  // 没写毫米数的整行配图：150dpi 自然尺寸之外还要受题库卡片显示宽度上限约束
+  //（Eagle 工作台 .qb-figure img 的 max-width 300px）。清稿后的高清图（1024px+）
+  // 只按 150dpi 会被拉到 178mm 整栏、独占半页；题库卡片里它只显示约 300px 宽（79.4mm）。
+  // 只限宽不限高：竖长图仍由页高上限 210mm 兜底。显式毫米数不受此上限影响。
+  const DEFAULT_FIGURE_MAX_WIDTH_PX = 300;
   // tab 是 Word 导出方式（制表位对齐，不建表格，兼容 EE）；预览按 auto 排，所以 requestedColumns 返回 0。
   const choices = new Set(["auto", "single_row", "four", "two", "vertical", "tab"]);
   // 留白统一用毫米数。旧草稿存的是 none/small/medium/large，这里继续认。
@@ -476,9 +481,16 @@
           try { await image.decode(); } catch { throw new Error("试卷配图未能载入，请重试"); }
         }
         if (!image.naturalWidth) throw new Error("试卷配图未能载入，请重试");
-        // Match Word's natural 150 dpi size, capped to printable bounds.
+        // Match Word's natural 150 dpi size, capped to the library card bounds
+        // (300×210 px) and printable bounds. Explicit millimetres bypass the card cap.
         const chosenWidth = Number(image.dataset.figureWidth) || Number(image.dataset.solutionWidth);
-        const imageScale = Math.min(chosenWidth > 0 ? Math.max(5, Math.min(chosenWidth, 178)) * MM / image.naturalWidth : 96 / 150,
+        const sourceBodyImage = image.closest && image.closest(".qb-question-image");
+        const defaultScale = sourceBodyImage
+          ? 96 / 150
+          : Math.min(96 / 150, DEFAULT_FIGURE_MAX_WIDTH_PX / image.naturalWidth);
+        const imageScale = Math.min(chosenWidth > 0
+          ? Math.max(5, Math.min(chosenWidth, 178)) * MM / image.naturalWidth
+          : defaultScale,
           BODY_WIDTH / image.naturalWidth, 210 * MM / image.naturalHeight);
         const colScale = Math.min(imageScale, colWidthPx / image.naturalWidth);
         // 显式左右环绕的题干配图、又没写死毫米数时，默认按题卡的 clamp(140px, 38%, 320px) 收窄，
@@ -514,7 +526,13 @@
           // 退回整行的图按普通整行图的 150dpi 自然尺寸重新摆，别留着环绕档收窄过的宽度
           // （Word 那边退回整行也是自然尺寸，两边必须一致）。
           if (!(Number(img.dataset.figureWidth) > 0) && img.naturalWidth > 0) {
-            const blockScale = Math.min(96 / 150, BODY_WIDTH / img.naturalWidth, 210 * MM / img.naturalHeight, colWidthPx / img.naturalWidth);
+            const blockScale = Math.min(
+              96 / 150,
+              DEFAULT_FIGURE_MAX_WIDTH_PX / img.naturalWidth,
+              BODY_WIDTH / img.naturalWidth,
+              210 * MM / img.naturalHeight,
+              colWidthPx / img.naturalWidth
+            );
             img.style.width = `${img.naturalWidth * blockScale}px`;
             img.style.height = `${Math.max(1, Math.round(img.naturalHeight * blockScale))}px`;
           }

@@ -39,12 +39,16 @@ const bodyWidth = examLayout.match(/BODY_WIDTH\s*=\s*(\d+(?:\.\d+)?)\s*\*\s*MM/)
 assert.ok(bodyWidth, "exam-layout.js names the printed text width");
 const textWidthMm = Number(bodyWidth[1]);
 
-const imageScale = examLayout.match(/const imageScale = [^;]*;/);
-assert.ok(imageScale, "exam-layout.js is what sizes a picture, not the stylesheet");
-const scaleLine = imageScale[0];
+const sizingMatch = examLayout.match(/const chosenWidth = Number\(image\.dataset\.figureWidth\)[\s\S]*?const imageScale = [\s\S]*?;/);
+assert.ok(sizingMatch, "exam-layout.js is what sizes a picture, not the stylesheet");
+const scaleLine = sizingMatch[0];
 
-const naturalDpi = (scaleLine.match(/:\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*,/) || [])[2];
+const naturalDpi = (scaleLine.match(/96\s*\/\s*(\d+(?:\.\d+)?)/) || [])[1];
 assert.ok(Number(naturalDpi) > 0, "the preview states the natural figure size as one ratio");
+assert.match(scaleLine, /DEFAULT_FIGURE_MAX_WIDTH_PX\s*\/\s*image\.naturalWidth/,
+  "未指定毫米数的配图在预览里也要受题库卡片宽度上限约束");
+const layoutMaxW = examLayout.match(/DEFAULT_FIGURE_MAX_WIDTH_PX\s*=\s*(\d+)/);
+assert.ok(layoutMaxW, "exam-layout.js names the card width bound");
 
 const pageHeightMm = (scaleLine.match(/,\s*(\d+(?:\.\d+)?)\s*\*\s*MM\s*\/\s*image\.naturalHeight/) || [])[1];
 assert.ok(Number(pageHeightMm) > 0, "the preview caps a figure's height at one A4 page");
@@ -111,8 +115,13 @@ assert.equal(Number(pxPerInch[1]), 96, "CSS px to inch is fixed by the browser")
 assert.equal(mmPerPixel * 96, 25.4, "96 CSS px must be 25.4 mm");
 
 // The exporter must not have grown a second opinion about figure size.
-assert.doesNotMatch(exporter, /PREVIEW_FIGURE_MAX_W_PX|PREVIEW_FIGURE_MAX_H_PX|PREVIEW_BODY_FONT_PX/,
-  "the 320px/220px/17px screen numbers are overridden in the print flow and must not come back");
+// 2026-12-23：清稿后的高清图（1024px+）按 150dpi 会铺满 178mm 整栏、独占半页；
+// 现在预览 / Word / PDF 统一用题库卡片上限（300×210px）给「未指定毫米数」的配图封顶。
+const exportMaxW = exporter.match(/PREVIEW_FIGURE_MAX_WIDTH_PX\s*=\s*(\d+)/);
+assert.ok(exportMaxW, "library_export.py names the card width bound");
+assert.equal(Number(exportMaxW[1]), Number(layoutMaxW[1]), "Word/PDF 与预览的默认配图宽度上限必须一致");
+assert.match(exporter, /DEFAULT_FIGURE_MAX_WIDTH_MM\s*=\s*PREVIEW_FIGURE_MAX_WIDTH_PX\s*\*\s*25\.4\s*\/\s*96/,
+  "宽度上限换算成毫米的口径必须和 CSS 像素一致");
 
 // --- what the teacher sets in the preview ---------------------------------------
 // A forced line break is drawn in the preview by a full-width spacer. Its height has
@@ -131,12 +140,16 @@ assert.match(examLayout, /row\.style\.rowGap\s*=\s*"0"/,
 // about which one they are editing.
 assert.match(examLayout, /const chosenWidth = Number\(image\.dataset\.figureWidth\) \|\| Number\(image\.dataset\.solutionWidth\)/,
   "a teacher-set figure width takes precedence, then an answer-diagram width, then the 150 dpi default");
-assert.match(exporter, /def _figure_paper_size\([^)]*forced_mm=None\s*\)/,
+assert.match(exporter, /def _figure_paper_size\([^)]*forced_mm=None[^)]*\)/,
   "the exporter has to accept a teacher-set width at all");
-assert.match(exporter, /float\(forced_mm\) if forced_mm else width \* 25\.4 \/ PREVIEW_FIGURE_DPI/,
-  "the teacher-set width replaces the 150 dpi term in the exporter too, rather than scaling it");
-assert.match(exporter, /float\(text_width_mm\),\s*page_height_mm \* width \/ height/,
-  "a widened diagram is still capped at the text area and at one page of height");
+assert.match(exporter, /if forced_mm:\s*\n\s*paper = min\(float\(forced_mm\), float\(text_width_mm\), page_height_mm \* width \/ height\)/,
+  "the teacher-set width replaces the default term in the exporter too, rather than scaling it");
+assert.match(exporter, /natural_w = width \* 25\.4 \/ PREVIEW_FIGURE_DPI/,
+  "未指定宽度时 Word/PDF 仍以 150dpi 自然宽为基准");
+assert.match(exporter, /natural_w = min\(natural_w, DEFAULT_FIGURE_MAX_WIDTH_MM\)/,
+  "未指定宽度时 Word/PDF 还要同时受题库卡片 300px 宽度上限约束");
+assert.match(exporter, /paper = min\(\s*natural_w,\s*float\(text_width_mm\),\s*page_height_mm \* width \/ height/,
+  "未指定宽度时仍受正文宽 178mm 与一页高 210mm 上限约束");
 
 // Left and right rows must not keep the centred row's outer gap: flex leaves an open
 // end on whichever side the row is pushed to, and a gap there would sit the row

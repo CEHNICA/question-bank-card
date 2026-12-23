@@ -167,4 +167,4 @@ class OptionCellFigureWidthTests(SimpleTestCase):
         library_export._write_images(document, item, "stem")
         widths = body_images(document)
         self.assertTrue(widths, "尺子自检：正文里没找到图")
-        self.assertAlmostEqual(widths[0], 169.33, places=1)
+        self.assertAlmostEqual(widths[0], 300 * 25.4 / 96, places=1)

@@ -79,6 +79,7 @@
 | 交标签候选 / 参考答案初稿 | `tiyouju enrich prepare` → `submit` | `prepare_enrichment` → `submit_enrichment` |
 | 整理文件夹、章节目录 | `tiyouju folders …` | `manage_folder` / `apply_folder_tree` |
 | 组卷草稿 | `tiyouju drafts create` | `save_draft` |
+| 组卷直接导出 PDF / Word | `tiyouju export --draft <id> --formats pdf docx --out <目录>` | `export_paper` |
 | OneNote 笔记读 / 跳页 / 建页 | `tiyouju onenote read\|open\|create` | `read_onenote_note` 等 |
 | 备份题库 | `tiyouju backup --dest D:\…` | `create_backup` |
 

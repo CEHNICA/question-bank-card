@@ -66,6 +66,7 @@ from .library import (
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
+    cmd_export,
     cmd_library,
     cmd_links,
     cmd_locate,
@@ -82,6 +83,7 @@ from .library import (
     show_dedup,
     show_detail,
     show_drafts,
+    show_export,
     show_library,
     show_links,
     show_locate,
@@ -176,6 +178,7 @@ SHOWERS = {
     "tags": show_tags,
     "usage": show_usage,
     "drafts": show_drafts,
+    "export": show_export,
     "dedup": show_dedup,
     "variants": show_variants,
     "backup": show_backup,
@@ -259,7 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
     skill.add_argument(
         "--topic",
         choices=list(SKILL_TOPICS),
-        help="只读指定主题。start 导航，fast 快速录卷，connect 版本与连接，intake 录题，figures 配图清稿，onenote-review 批改",
+        help="只读指定主题。start 导航，fast 快速录卷，export 豆包端到端成卷，connect 版本与连接，intake 录题，figures 配图清稿，onenote-review 批改",
     )
     agents = sub.add_parser(
         "setup-agents", parents=[common], help="自动同步技能、MCP 到本机国际与国内 AI Agent 并配置 PATH"
@@ -646,6 +649,49 @@ def build_parser() -> argparse.ArgumentParser:
     d_update.add_argument("--document", choices=["questions", "answers", "combined"], help="输出卷种")
     d_update.add_argument("--scoring", dest="scoring", action="store_true", default=None, help="开启分节赋分")
     d_update.add_argument("--no-scoring", dest="scoring", action="store_false", help="关闭分节赋分")
+    export_p = sub.add_parser(
+        "export", parents=[common], help="把组卷草稿或指定题目导出为 PDF / Word（服务端自动排版公式，不需要打开预览）"
+    )
+    export_scope = export_p.add_mutually_exclusive_group(required=True)
+    export_scope.add_argument("--draft", help="组卷草稿完整编号（用 drafts list 查看）")
+    export_scope.add_argument(
+        "--questions",
+        "--ids",
+        dest="questions",
+        nargs="+",
+        help="入库题目短码（Q-xxxxxxxx）或 UUID 列表（按此顺序组卷）",
+    )
+    export_p.add_argument(
+        "--formats",
+        "--format",
+        dest="formats",
+        nargs="+",
+        default=None,
+        metavar="FMT",
+        help="pdf、docx、split（题目卷+答案卷 ZIP）或 all；可写多个或逗号分隔（默认 pdf）",
+    )
+    export_p.add_argument("--out", help="输出目录；只有一种格式时也可直接给文件路径（如 D:\\试卷\\练习.pdf）")
+    export_p.add_argument("--title", help="覆盖试卷标题（默认沿用草稿标题）")
+    export_p.add_argument(
+        "--print-options", dest="print_options_file", metavar="JSON", help="排版设置 JSON 文件（完整 print_options）"
+    )
+    export_p.add_argument("--paper-spec", choices=["a4", "a3_2col"], help="纸张版式")
+    export_p.add_argument("--document", choices=["questions", "answers", "combined"], help="题目卷 / 答案解析卷 / 合卷")
+    export_p.add_argument("--answer-layout", choices=["inline", "appendix"], help="答案位置：紧跟题目或统一附后")
+    export_p.add_argument(
+        "--option-layout", choices=["auto", "single_row", "four", "two", "vertical", "tab"], help="选择题选项排版"
+    )
+    export_p.add_argument("--group-mode", choices=["by_type", "basket_order", "handout_tree"], help="大题组织方式")
+    export_p.add_argument("--font-size", type=int, choices=[12, 14, 16], help="正文字号")
+    export_p.add_argument("--answer-space", metavar="MM|auto", help="解答题答题留白毫米数（可填 0）或 auto")
+    export_p.add_argument("--origin", dest="origin", action="store_true", default=None, help="题目前印题源")
+    export_p.add_argument("--no-origin", dest="origin", action="store_false", help="不印题源")
+    export_p.add_argument(
+        "--student-info", dest="student_info", action="store_true", default=None, help="印姓名/班级栏"
+    )
+    export_p.add_argument("--no-student-info", dest="student_info", action="store_false", help="不印姓名/班级栏")
+    export_p.add_argument("--scoring", dest="scoring", action="store_true", default=None, help="开启赋分")
+    export_p.add_argument("--no-scoring", dest="scoring", action="store_false", help="关闭赋分")
     dedup_p = sub.add_parser("dedup", parents=[common], help="只读扫描潜在重题簇与变式建议（不自动合并删除）")
     dedup_sub = dedup_p.add_subparsers(dest="dedup_command", required=True, metavar="动作")
     dedup_sub.add_parser("scan", parents=[common], help="执行全库相似度扫描")
@@ -939,6 +985,7 @@ COMMANDS = {
     "tags": cmd_tags,
     "usage": cmd_usage,
     "drafts": cmd_drafts,
+    "export": cmd_export,
     "dedup": cmd_dedup,
     "variants": cmd_variants,
     "onenote": cmd_onenote,

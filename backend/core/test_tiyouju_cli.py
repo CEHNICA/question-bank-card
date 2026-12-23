@@ -1339,6 +1339,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 "tiyouju onenote read",
                 "tiyouju usage",
                 "tiyouju drafts",
+                "tiyouju export",
                 "tiyouju mcp-config",
                 "tiyouju skill-pack",
             ):
@@ -1457,3 +1458,91 @@ class TiyoujuOfflineTests(SimpleTestCase):
             cli_lib.cmd_onenote(FakeClient(), args)
         self.assertIn("page_id=%7Bpage-2%7D", seen["url"])
         self.assertIn("max_pages=5", seen["url"])
+
+class ExportCommandTests(SimpleTestCase):
+    def _fake(self, seen):
+        class Client:
+            def get(self, path, timeout=None):
+                if path.startswith("/api/library/drafts/"):
+                    return {
+                        "draft": {
+                            "id": "draft-1",
+                            "title": "二次函数周测",
+                            "ids": ["11111111-1111-1111-1111-111111111111"],
+                            "print_options": {"document": "combined", "answer_layout": "appendix"},
+                            "solutions": {"11111111-1111-1111-1111-111111111111": "origin"},
+                        }
+                    }
+                raise AssertionError(path)
+
+            def download(self, path, body=None, timeout=None):
+                seen.append((path, body, timeout))
+                fmt = body["format"]
+                if fmt == "pdf":
+                    return b"%PDF-1.7\n%%EOF", {
+                        "content-type": "application/pdf",
+                        "content-disposition": "attachment; filename=practice.pdf; filename*=UTF-8''%E4%BA%8C%E6%AC%A1%E5%87%BD%E6%95%B0%E5%91%A8%E6%B5%8B.pdf",
+                        "x-question-count": "1",
+                        "x-page-count": "2",
+                    }
+                return b"PK\x03\x04fake-docx", {
+                    "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "content-disposition": "attachment; filename=practice.docx; filename*=UTF-8''%E4%BA%8C%E6%AC%A1%E5%87%BD%E6%95%B0%E5%91%A8%E6%B5%8B.docx",
+                    "x-question-count": "1",
+                    "x-qb-layout-warning": "%E9%80%89%E9%A1%B9%E9%99%8D%E4%B8%BA%E4%B8%A4%E5%88%97",
+                }
+
+        return Client()
+
+    def test_export_draft_both_formats_reports_paths(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(cli, "Client", return_value=self._fake(seen)):
+                code, out, _ = run("export", "--draft", "draft-1", "--formats", "pdf", "docx", "--out", tmp, "--json")
+        self.assertEqual(code, 0, out)
+        result = json.loads(out)
+        self.assertEqual(result["question_count"], 1)
+        self.assertEqual([item["format"] for item in result["exported"]], ["pdf", "docx"])
+        self.assertEqual(seen[0][0], "/api/library/export-auto")
+        self.assertEqual(seen[0][1]["ids"], ["11111111-1111-1111-1111-111111111111"])
+        self.assertEqual(seen[0][1]["print_options"]["document"], "combined")
+        self.assertEqual(seen[0][1]["solutions"], {"11111111-1111-1111-1111-111111111111": "origin"})
+        self.assertEqual(result["exported"][0]["pages"], 2)
+        self.assertEqual(Path(result["exported"][0]["path"]).name, "二次函数周测.pdf")
+        self.assertEqual(result["exported"][1]["warning"], "选项降为两列")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = str(Path(tmp) / "自定义名.pdf")
+            with mock.patch.object(cli, "Client", return_value=self._fake(seen)):
+                code2, out2, _ = run("export", "--draft", "draft-1", "--formats", "pdf", "--out", target, "--answer-space", "0", "--origin")
+            self.assertEqual(code2, 0, out2)
+            self.assertTrue(Path(target).is_file())
+        self.assertEqual(seen[-1][1]["print_options"]["answer_space"], 0)
+        self.assertIs(seen[-1][1]["print_options"]["origin"], True)
+
+    def test_export_questions_and_mcp_dispatch(self):
+        import tiyouju.mcp as mcp
+
+        seen = []
+        client = self._fake(seen)
+        with mock.patch.object(cli, "Client", return_value=client), tempfile.TemporaryDirectory() as tmp:
+            code, out, _ = run("export", "--questions", "11111111-1111-1111-1111-111111111111", "--formats", "docx", "--out", tmp, "--json")
+            self.assertEqual(code, 0, out)
+            cli_result = json.loads(out)
+            result, paths = mcp.mcp_call(
+                client,
+                "export_paper",
+                {
+                    "questions": ["11111111-1111-1111-1111-111111111111"],
+                    "formats": ["pdf"],
+                    "out": tmp,
+                    "paper_spec": "a4",
+                    "document": "questions",
+                },
+            )
+        self.assertEqual(cli_result["exported"][0]["format"], "docx")
+        self.assertEqual(result["exported"][0]["format"], "pdf")
+        self.assertEqual(len(paths), 1)
+        self.assertTrue(paths[0].endswith(".pdf"))
+        self.assertEqual(seen[0][1]["ids"], ["11111111-1111-1111-1111-111111111111"])
+        self.assertEqual(seen[1][1]["print_options"]["paper_spec"], "a4")
+        self.assertEqual(seen[1][1]["print_options"]["document"], "questions")
