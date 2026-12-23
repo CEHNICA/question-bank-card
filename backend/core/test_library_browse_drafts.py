@@ -168,6 +168,11 @@ class LibraryBrowseDraftTests(TestCase):
         self.assertEqual(
             [item["id"] for item in by_source["items"]], [str(item.id) for _anchor, item in sorted(printed)]
         )
+        # 前端「原书顺序」排序也需要版面锚点；列表载荷必须带出来，不能只让后端排序用。
+        self.assertEqual(
+            {item["id"]: item["source_anchor_seq"] for item in by_source["items"]},
+            {str(item.id): anchor for anchor, item in printed},
+        )
 
     def test_a_card_without_a_layout_anchor_goes_last_without_moving_the_others(self):
         book = Paper.objects.create(filename="教材.pdf", kind="pdf", sha256="c" * 64)

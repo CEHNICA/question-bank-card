@@ -397,6 +397,26 @@
               <span class="tug-tb-label">筛选</span>
               <span id="filterPanelBadge" class="hidden min-w-[14px] h-3.5 px-1 rounded-full bg-emerald-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center"></span>
             </button>
+            <div id="sortMenuWrap" class="relative shrink-0">
+              <button
+                id="btnSortMenu"
+                type="button"
+                onclick="toggleSortMenu(event)"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="sortDropdownMenu"
+                aria-label="排序方式"
+                title="排序方式"
+                class="inline-flex items-center justify-center gap-1 h-6 w-6 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer transition-colors shrink-0"
+              >
+                <svg class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v16m0 0l-3-3m3 3l3-3M17 20V4m0 0l-3 3m3-3l3 3"/>
+                </svg>
+                <span class="tug-tb-label">排序：</span>
+                <span id="sortToolbarLabel">题号</span>
+              </button>
+              <div id="sortDropdownMenu" class="dropdown-menu hidden sort-dropdown-menu" role="menu" aria-label="题目排序" onclick="event.stopPropagation()"></div>
+            </div>
           </div>
 
           <div class="flex items-center gap-1.5 text-[11px] text-slate-500 shrink-0 whitespace-nowrap eagle-toolbar-right">
@@ -2751,6 +2771,7 @@
   <script src="/qb-figure-wysiwyg.js"></script>
   <script src="/qb-update.js"></script>
   <script src="/question-locator.js"></script>
+  <script src="/book-order.js"></script>
   <script src="/exam-export.js"></script>
   <script src="/eagle-virtual-list.js"></script>
 

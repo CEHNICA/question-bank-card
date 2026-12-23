@@ -2300,6 +2300,7 @@ def publication_json(
     prefetched_variant_peers: dict[str, list[dict]] | None = None,
     prefetched_usage: dict[str, dict] | None = None,
     prefetched_whiteboard_counts: dict[str, int] | None = None,
+    prefetched_source_anchors: dict | None = None,
 ) -> dict:
     from . import library_solutions, library_usage
 
@@ -2335,6 +2336,14 @@ def publication_json(
         whiteboard_count = int(getattr(publication, "_whiteboard_count", 0) or 0)
     else:
         whiteboard_count = int(WhiteboardBoard.objects.filter(publication_id=publication.pk).count())
+    if prefetched_source_anchors is not None:
+        source_anchor_seq = prefetched_source_anchors.get(publication.question_id)
+    else:
+        try:
+            anchor_question = publication.question
+        except Question.DoesNotExist:
+            anchor_question = None
+        source_anchor_seq = getattr(anchor_question, "source_anchor_seq", None)
     data = {
         "id": str(publication.id),
         "short_id": locator["short_id"],
@@ -2356,6 +2365,7 @@ def publication_json(
         "display_name": str(publication.display_name or ""),
         "note": str(publication.note or ""),
         "page": first_page(content.get("sources")),
+        "source_anchor_seq": source_anchor_seq,
         "origin": str((publication.content or {}).get("origin") or ""),
         "has_answer": bool(str((publication.content or {}).get("answer") or "").strip()) or bool(solution),
         "subquestions": qtypes.subquestion_count((publication.content or {}).get("stem")),
@@ -2408,6 +2418,12 @@ def publications_json(publications) -> list[dict]:
     prefetched_variant_peers = _variant_peers_map(publications)
     prefetched_usage = library_usage.question_usage_map()
     prefetched_whiteboard_counts = _whiteboard_counts_map(publications)
+    question_ids = {item.question_id for item in publications if item.question_id}
+    prefetched_source_anchors = (
+        dict(Question.objects.filter(pk__in=question_ids).values_list("id", "source_anchor_seq"))
+        if question_ids
+        else {}
+    )
     rows = [
         publication_json(
             item,
@@ -2416,6 +2432,7 @@ def publications_json(publications) -> list[dict]:
             prefetched_variant_peers=prefetched_variant_peers,
             prefetched_usage=prefetched_usage,
             prefetched_whiteboard_counts=prefetched_whiteboard_counts,
+            prefetched_source_anchors=prefetched_source_anchors,
         )
         for item in publications
     ]

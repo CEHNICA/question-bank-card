@@ -122,7 +122,7 @@
       tagLogic: 'and',
       tagAgePreset: '',          // '' | 'within_7d' | 'within_30d' | 'older_30d' | 'older_90d' | 'older_180d' | 'older_365d'
       difficultyMinStar: null,   // N★及以上；与 difficultyStars（精确匹配）互斥
-      sortBy: 'number', // number, year, published_desc, tagged_desc, tagged_asc, difficulty
+      sortBy: 'number', // original, number, year, published_desc, published_asc, viewed_desc, tagged_desc, tagged_asc, difficulty
       // 文件夹树（B3）：试卷 / 知识点 / 方法 / 自定义文件夹 统一成 Eagle 式文件夹
       folderType: '',      // all | paper | tag | group | smart | custom | userfolder | book | bookchapter | booksection
       folderPaperIds: [],  // 选中的试卷子集
@@ -136,6 +136,69 @@
       dateTo: '',
       excludeUsedMode: ''   // '' | '30' | '90' | 'all' | 'batch:<id>'
     };
+
+    // 「原书顺序」+ 常用时间排序常驻在筛选按钮旁；右键菜单里也提供同一套选项。
+    const EAGLE_FOLDER_SORT_KEY = 'eagle_folder_sort_v1';
+    const SORT_MODE_OPTIONS = [
+      { mode: 'original', icon: '📖', label: '原书顺序', shortLabel: '原书', hint: '按教材/原卷的版面先后排（例题、练习可穿插）' },
+      { mode: 'published_desc', icon: '🆕', label: '最新添加', shortLabel: '最新', hint: '最近入库的题排前面' },
+      { mode: 'published_asc', icon: '🕰️', label: '最早添加', shortLabel: '最早', hint: '最早入库的题排前面' },
+      { mode: 'viewed_desc', icon: '👁️', label: '最近查看', shortLabel: '最近看', hint: '最近打开过的题排前面' },
+      { mode: 'number', icon: '🔢', label: '题号升序', shortLabel: '题号', hint: '按题号从小到大排', groupStart: true },
+      { mode: 'difficulty', icon: '⭐', label: '评分由高到低', shortLabel: '评分', hint: '按人工难度评分从高到低排' },
+      { mode: 'year', icon: '📅', label: '最新年份优先', shortLabel: '年份', hint: '按试卷年份从新到旧排' },
+      { mode: 'tagged_desc', icon: '🏷️', label: '最近打标优先', shortLabel: '新打标', hint: '最近被贴上标签的题排前面' },
+      { mode: 'tagged_asc', icon: '🏷️', label: '最早打标优先', shortLabel: '旧打标', hint: '最早被贴上标签的题排前面' },
+    ];
+
+    function sortModeMeta(mode) {
+      return SORT_MODE_OPTIONS.find(item => item.mode === mode) || SORT_MODE_OPTIONS[4];
+    }
+
+    function isBookSortNode(nodeOrId) {
+      if (nodeOrId && typeof nodeOrId === 'object') {
+        return nodeOrId.type === 'book' || nodeOrId.type === 'bookchapter' || nodeOrId.type === 'booksection';
+      }
+      const id = String(nodeOrId || '');
+      return id.startsWith('book:') || id.startsWith('bookchap:') || id.startsWith('booksec:');
+    }
+
+    function readFolderSortPrefs() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(EAGLE_FOLDER_SORT_KEY) || '{}');
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      } catch (_error) {
+        return {};
+      }
+    }
+
+    function writeFolderSortPref(scopeKey, mode) {
+      if (!SORT_MODE_OPTIONS.some(item => item.mode === mode)) return;
+      try {
+        const prefs = readFolderSortPrefs();
+        prefs[String(scopeKey || 'all')] = mode;
+        localStorage.setItem(EAGLE_FOLDER_SORT_KEY, JSON.stringify(prefs));
+      } catch (_error) {
+        // 隐私模式/存储满时仍允许本次排序，只是刷新后不记忆。
+      }
+    }
+
+    function resolveSortForNode(nodeOrId) {
+      const key = typeof nodeOrId === 'string' ? nodeOrId : String(folderTreeState.activeId || 'all');
+      const saved = readFolderSortPrefs()[key];
+      if (SORT_MODE_OPTIONS.some(item => item.mode === saved)) return saved;
+      const bookNode = typeof nodeOrId === 'string'
+        ? isBookSortNode(nodeOrId)
+        : isBookSortNode(nodeOrId || { type: '' });
+      return bookNode ? 'original' : 'number';
+    }
+
+    function applySavedFolderDefaultSort(nodeId) {
+      if (!nodeId || !isBookSortNode(nodeId)) return;
+      const saved = readFolderSortPrefs()[nodeId];
+      if (SORT_MODE_OPTIONS.some(item => item.mode === saved)) return;
+      filterState.sortBy = 'original';
+    }
 
 
     // ================= Eagle：最近浏览 / TAB 专注 / 内联改名 / 时间筛选 =================
@@ -2353,6 +2416,7 @@
         try {
         Object.assign(filterState, saved.filters);
         folderTreeState.activeId = saved.folder;
+        if (typeof applySavedFolderDefaultSort === 'function') applySavedFolderDefaultSort(saved.folder);
         for (const id of saved.selected) selectedQuestionIds.add(id);
         renderFolderTree();
         const savedNode = folderNodeRegistry.get(saved.folder) || null;
@@ -2857,6 +2921,7 @@
       }
       if (saved.folderActiveId && folderTreeState) {
         folderTreeState.activeId = saved.folderActiveId;
+        if (typeof applySavedFolderDefaultSort === 'function') applySavedFolderDefaultSort(saved.folderActiveId);
       }
       const searchInput = document.getElementById('searchInput');
       if (searchInput && typeof filterState.keyword === 'string') {
@@ -3554,6 +3619,9 @@
         documentId: item.document_id || '',
         sourcePage: sourcePageIdx + 1,
         sourcePageIdx,
+        source_anchor_seq: (item.source_anchor_seq !== null && item.source_anchor_seq !== undefined && Number.isFinite(Number(item.source_anchor_seq)))
+          ? Number(item.source_anchor_seq)
+          : null,
         paperPage: (item.page && item.page > 0) ? item.page : 0,
         source: originSource,
         year: (typeof extractQuestionYear === 'function') ? extractQuestionYear(item, c, originSource) : 0,
@@ -4414,7 +4482,12 @@
 
     function isClientOnlyLibrarySort(spec) {
       const s = spec || filterState || {};
-      return s.smartFilter === 'random' || s.sortBy === 'difficulty' || s.sortBy === 'year';
+      return (
+        s.smartFilter === 'random' ||
+        s.sortBy === 'difficulty' ||
+        s.sortBy === 'year' ||
+        s.sortBy === 'published_asc'
+      );
     }
 
     function resolveServerSearchSortParam() {
@@ -4424,7 +4497,9 @@
           ? (recentOlder ? 'onenote_asc' : 'onenote_desc')
           : (recentOlder ? 'viewed_asc' : 'viewed_desc');
       }
+      if (filterState.sortBy === 'original') return 'source';
       if (filterState.sortBy === 'published_desc') return 'recent';
+      if (filterState.sortBy === 'viewed_desc') return 'viewed_desc';
       if (filterState.sortBy === 'tagged_desc') return 'tagged_desc';
       if (filterState.sortBy === 'tagged_asc') return 'tagged_asc';
       return 'display';
@@ -5822,23 +5897,18 @@
     }
 
     function questionSortMenuBlock() {
-      const modes = [
-        ['number', '\u{1F522}', '题号升序'],
-        ['year', '\u{1F4C5}', '最新年份优先'],
-        ['published_desc', '\u{1F195}', '最近入库优先'],
-        ['tagged_desc', '\u{1F3F7}\uFE0F', '最近打标优先'],
-        ['tagged_asc', '\u23F3', '最早打标优先'],
-        ['difficulty', '\u2B50', '评分由高到低']
-      ];
-      const current = (modes.find(([mode]) => mode === filterState.sortBy) || modes[0])[2];
+      const current = sortModeMeta(filterState.sortBy).label;
       let itemsHtml = '';
-      modes.forEach(([mode, icon, label]) => {
-        const active = filterState.sortBy === mode;
+      SORT_MODE_OPTIONS.forEach((item, index) => {
+        if (item.groupStart && index > 0) {
+          itemsHtml += '<div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>';
+        }
+        const active = filterState.sortBy === item.mode;
         const cls = active
           ? 'bg-emerald-50 text-emerald-800 font-semibold'
           : 'text-slate-700 hover:bg-slate-100';
         const check = active ? '<span class="text-emerald-600 font-bold text-xs">\u2713</span>' : '';
-        itemsHtml += `<div data-ctx-item="1" onclick="handleSortChange('${mode}')" class="flex items-center justify-between px-2.5 py-1.5 rounded cursor-pointer transition-colors ${cls}"><div class="flex items-center gap-2 min-w-0"><span class="text-sm shrink-0">${icon}</span><span class="truncate">${label}</span></div>${check}</div>`;
+        itemsHtml += `<div data-ctx-item="1" onclick="handleSortChange('${item.mode}')" class="flex items-center justify-between px-2.5 py-1.5 rounded cursor-pointer transition-colors ${cls}"><div class="flex items-center gap-2 min-w-0"><span class="text-sm shrink-0">${item.icon}</span><span class="truncate">${item.label}</span></div>${check}</div>`;
       });
       return eagleMenuFlyout({
         icon: '\u2195\uFE0F',
@@ -8293,12 +8363,27 @@
         } else {
           list.sort((a, b) => (timeOf(b) - timeOf(a)) || (a.questionNumber - b.questionNumber));
         }
+      } else if (s.sortBy === 'original') {
+        if (window.QBBookOrder && typeof window.QBBookOrder.sortByOriginalOrder === 'function') {
+          return window.QBBookOrder.sortByOriginalOrder(list);
+        }
+        list.sort((a, b) => (a.questionNumber || 0) - (b.questionNumber || 0));
       } else if (s.sortBy === 'difficulty') {
         list.sort((a, b) => (b.difficultyStars - a.difficultyStars) || (a.questionNumber - b.questionNumber));
       } else if (s.sortBy === 'year') {
         list.sort((a, b) => ((b.year || 0) - (a.year || 0)) || (a.questionNumber - b.questionNumber));
       } else if (s.sortBy === 'published_desc') {
         list.sort((a, b) => (questionPublishedMs(b) - questionPublishedMs(a)) || (a.questionNumber - b.questionNumber));
+      } else if (s.sortBy === 'published_asc') {
+        list.sort((a, b) => (questionPublishedMs(a) - questionPublishedMs(b)) || (a.questionNumber - b.questionNumber));
+      } else if (s.sortBy === 'viewed_desc') {
+        const localMap = buildLocalRecentMap();
+        list.sort((a, b) => {
+          const ta = questionLastViewedMs(a, localMap);
+          const tb = questionLastViewedMs(b, localMap);
+          if (ta === tb) return a.questionNumber - b.questionNumber;
+          return (tb - ta) || (a.questionNumber - b.questionNumber);
+        });
       } else if (s.sortBy === 'tagged_desc') {
         list.sort((a, b) => {
           const ta = questionRelevantTagTimeMs(a, 'tagged_desc', s);
@@ -8395,6 +8480,7 @@
       if (filterState.smartFilter !== 'onenote_timeline') oneNoteTimelineQuestionId = '';
       const currentFilterSignature = JSON.stringify(filterState);
       const filterChanged = currentFilterSignature !== lastRenderedFilterSignature;
+      if (typeof syncSortToolbarUI === 'function') syncSortToolbarUI();
       // 显式要求保留位置；或筛选条件没变（只是改标签/星级/答案/配图等题卡内容后的重画）时，
       // 保留滚动位置。只有真正换了筛选、目录或关键词才回到顶部。
       const keepPosition = preserveQuestionPosition || (!filterChanged && lastRenderedFilterSignature !== '');
@@ -8764,6 +8850,37 @@
     /**
      * 标准大卡片 HTML 模板
      */
+    function renderBookSourceHintsHtml(q) {
+      const folderType = filterState.folderType || '';
+      if (folderType !== 'book' && folderType !== 'bookchapter' && folderType !== 'booksection') return '';
+      const hints = [];
+      if (folderType === 'book' || folderType === 'bookchapter') {
+        const part = window.QBBookOrder && typeof window.QBBookOrder.sectionPart === 'function'
+          ? window.QBBookOrder.sectionPart(q.section || q.chapter || '')
+          : '';
+        if (part) {
+          hints.push(`<span class="book-part-badge ${part === '例题' ? 'is-example' : 'is-exercise'}">${escapeHtml(part)}</span>`);
+        }
+      }
+      const hasRealPage = (Array.isArray(q.regions) && q.regions.length > 0)
+        || Number(q.paperPage) > 0
+        || Number(q.page) > 0
+        || Number(q.sourcePageIdx) > 0;
+      const page = (window.QBQuestionLocator && typeof window.QBQuestionLocator.pageOf === 'function')
+        ? Number(window.QBQuestionLocator.pageOf(q)) || 0
+        : (Number(q.sourcePage) || Number(q.paperPage) || Number(q.page) || 0);
+      if (hasRealPage && page > 0) {
+        const pageIdx = Number.isInteger(q.sourcePageIdx) ? q.sourcePageIdx : Math.max(0, page - 1);
+        const title = `在原 PDF 中查看第 ${page} 页`;
+        if (q.documentId) {
+          hints.push(`<button type="button" onclick="event.stopPropagation(); openOriginalPaperModal('${escapeInlineJsArg(q.documentId)}', ${pageIdx}, '${escapeInlineJsArg(q.source || '')}', '${escapeInlineJsArg(q.id)}')" class="book-page-badge" title="${escapeHtml(title)}">P${page}</button>`);
+        } else {
+          hints.push(`<span class="book-page-badge" title="${escapeHtml(title)}">P${page}</span>`);
+        }
+      }
+      return hints.length ? `<span class="book-source-hints">${hints.join('')}</span>` : '';
+    }
+
     function renderSingleQuestionCardHtml(q, options) {
       const cardOptions = options || {};
       const compactExpanded = Boolean(cardOptions.compactExpanded);
@@ -8807,6 +8924,7 @@
               ${qName ? `<span onclick="event.stopPropagation(); focusInspectorNameInput('${q.id}')" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-xs truncate max-w-[240px] cursor-pointer hover:bg-emerald-100 transition-colors" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
               <span class="text-slate-300">·</span>
               <span class="text-slate-600 font-medium">${escapeHtml(q.questionType)}</span>
+              ${renderBookSourceHintsHtml(q)}
               ${q.isSourceImage ? '<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 text-[10px] font-semibold">原图题</span>' : ''}
               ${pendingOcrUpgradeIds.has(String(q.id)) ? '<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200/80 text-[10px] font-semibold">⏳ AI 转文字中</span>' : ''}
               ${Array.isArray(q.evidenceSources) && q.evidenceSources.length > 0 ? `<button type="button" onclick="event.stopPropagation(); openOriginalPaperModal('${escapeInlineJsArg(q.documentId || '')}', ${Number.isInteger(q.sourcePageIdx) ? q.sourcePageIdx : 0}, '${escapeInlineJsArg(q.source || '')}', '${escapeInlineJsArg(q.id)}')" class="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/90 text-[10px] font-semibold cursor-pointer transition-colors" title="该题合并归档了多份原卷或手写错题卷，点击切换核验证据">📄 证据(${1 + q.evidenceSources.length}源)</button>` : ''}
@@ -8942,6 +9060,7 @@
             <span class="font-bold text-slate-900 font-mono shrink-0">${escapeHtml(questionIdentity(q))}</span>
             ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
             <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 font-medium shrink-0 whitespace-nowrap">${escapeHtml(q.questionType)}</span>
+            ${renderBookSourceHintsHtml(q)}
             <span class="q-difficulty-stars text-amber-500 font-bold shrink-0 text-[11px] whitespace-nowrap transition-transform inline-block">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
             <div class="eagle-compact-stem truncate text-slate-700 font-serif flex-1 min-w-0 leading-normal text-xs"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1" data-tip-math="1"`}>
               ${inlineStemPreview(q)}
@@ -11257,6 +11376,7 @@
       document.querySelectorAll('.dropdown-menu').forEach(d => {
         if (d !== menu) d.classList.add('hidden');
       });
+      if (typeof closeSortMenu === 'function') closeSortMenu();
       if (!wasHidden && !forceOpen) {
         menu.classList.add('hidden');
         return;
@@ -16340,6 +16460,7 @@
       }
 
       const expandedChanged = folderTreeState.expanded.size !== expandedSizeBefore;
+      if (typeof resolveSortForNode === 'function') filterState.sortBy = resolveSortForNode(node);
       if (expandedChanged || typeof syncFolderTreeActiveHighlight !== 'function' || !syncFolderTreeActiveHighlight(nodeId)) {
         renderFolderTree();
       }
@@ -16436,6 +16557,7 @@
       if (chevron) chevron.classList.toggle('rotate-180', filterPanelOpen);
       if (!filterPanelOpen) {
         document.querySelectorAll('.dropdown-menu').forEach(d => d.classList.add('hidden'));
+        if (typeof closeSortMenu === 'function') closeSortMenu();
       }
     }
 
@@ -17062,6 +17184,7 @@
       syncExcludeUsedSelectUi();
       resetServerLibrarySearchState();
       folderTreeState.activeId = 'all';
+      if (typeof resolveSortForNode === 'function') filterState.sortBy = resolveSortForNode('all');
       clearFolderTreeSearch({ collapse: true });
 
       const searchInput = document.getElementById('globalSearchInput');
@@ -17141,9 +17264,71 @@
       applyFilters();
     }
 
+    function renderSortToolbarMenu() {
+      const menu = document.getElementById('sortDropdownMenu');
+      if (!menu) return;
+      if (!menu.dataset.rendered) {
+        menu.innerHTML = SORT_MODE_OPTIONS.map((item, index) => {
+          const divider = item.groupStart && index > 0 ? '<div class="sort-menu-sep" role="separator"></div>' : '';
+          return `${divider}<button type="button" class="sort-menu-item" role="menuitemradio" data-sort-mode="${item.mode}" onclick="handleSortChange('${item.mode}')" title="${item.hint}"><span class="sort-menu-icon" aria-hidden="true">${item.icon}</span><span class="sort-menu-label">${item.label}</span><span class="sort-menu-check" aria-hidden="true">✓</span></button>`;
+        }).join('');
+        menu.dataset.rendered = '1';
+      }
+      syncSortToolbarUI();
+    }
+
+    function syncSortToolbarUI() {
+      const current = sortModeMeta(filterState.sortBy);
+      const label = document.getElementById('sortToolbarLabel');
+      if (label) label.textContent = current.shortLabel || current.label;
+      const button = document.getElementById('btnSortMenu');
+      if (button) {
+        button.title = `排序方式：${current.label}`;
+        button.setAttribute('aria-label', `排序方式：${current.label}`);
+      }
+      const menu = document.getElementById('sortDropdownMenu');
+      if (menu) {
+        menu.querySelectorAll('[data-sort-mode]').forEach(item => {
+          const active = item.getAttribute('data-sort-mode') === current.mode;
+          item.classList.toggle('is-active', active);
+          item.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+      }
+    }
+
+    function toggleSortMenu(event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      renderSortToolbarMenu();
+      const menu = document.getElementById('sortDropdownMenu');
+      const button = document.getElementById('btnSortMenu');
+      if (!menu) return;
+      const willOpen = menu.classList.contains('hidden');
+      if (willOpen) {
+        document.querySelectorAll('.dropdown-menu').forEach(el => el.classList.add('hidden'));
+        menu.classList.remove('hidden');
+      } else {
+        menu.classList.add('hidden');
+      }
+      if (button) button.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    }
+
+    function closeSortMenu() {
+      const menu = document.getElementById('sortDropdownMenu');
+      const button = document.getElementById('btnSortMenu');
+      if (menu) menu.classList.add('hidden');
+      if (button) button.setAttribute('aria-expanded', 'false');
+    }
+
     function handleSortChange(sortVal) {
+      if (!SORT_MODE_OPTIONS.some(item => item.mode === sortVal)) return;
       filterState.sortBy = sortVal;
+      writeFolderSortPref(folderTreeState.activeId || 'all', sortVal);
       if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      closeSortMenu();
+      syncSortToolbarUI();
       applyFilters();
     }
 
@@ -18034,6 +18219,7 @@
         // 两个判断都错的话，点一下胶囊就会把刚打开的浮层又关掉。
         if (e.target && typeof e.target.closest === 'function' && !e.target.closest('.dropdown-menu') && !e.target.closest('[id^="pillBtn"]')) {
           document.querySelectorAll('.dropdown-menu').forEach(d => d.classList.add('hidden'));
+          if (typeof closeSortMenu === 'function') closeSortMenu();
         }
         if (folderKeyboardIgnoreClick) {
           folderKeyboardIgnoreClick = false;

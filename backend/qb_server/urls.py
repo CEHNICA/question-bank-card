@@ -120,6 +120,7 @@ urlpatterns = [
     ),
     path("control-wording.js", views._frontend("control-wording.js", "application/javascript; charset=utf-8")),
     path("question-locator.js", views._frontend("question-locator.js", "application/javascript; charset=utf-8")),
+    path("book-order.js", views._frontend("book-order.js", "application/javascript; charset=utf-8")),
     path("approve-result.js", views._frontend("approve-result.js", "application/javascript; charset=utf-8")),
     path("browser-interactions.js", views.browser_interactions_script),
     path("nav-return.js", views._frontend("nav-return.js", "application/javascript; charset=utf-8")),
