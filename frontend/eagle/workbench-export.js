@@ -951,7 +951,7 @@
     let lastSavedExport = null;
     function setExportOpenFolderVisible(visible) {
       const row = document.getElementById('exportOpenFolderRow');
-      if (row) row.classList.toggle('hidden', !Boolean(visible));
+      if (row) row.classList.toggle('hidden', !visible);
     }
 
     // 文件走了浏览器下载（没设导出目录，或目录写入失败回退）：页面不知道文件落在哪，
