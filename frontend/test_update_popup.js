@@ -76,4 +76,14 @@ test("Main workspace & settings page render a matching floating update popup", (
   assert.match(js, /window.QBUpdate.create/);
   assert.match(update, /\/api\/update\/progress/);
   assert.match(js, /tiyouju-update-dismissed:/);
+
+  // #133：弹窗不能被按钮撑破，日志可完整滚动，进度阶段文案不重复渲染。
+  assert.match(css, /\.update-float-card\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*min\(372px,\s*calc\(100vw - 24px\)\);[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(css, /\.update-float-card > \*\s*\{[^}]*min-width:\s*0;/);
+  assert.match(css, /\.update-float-actions\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(css, /\.update-float-list\s*\{[^}]*max-height:\s*min\(220px,\s*34vh\);[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*thin;[^}]*background-attachment:\s*local,\s*local,\s*scroll,\s*scroll;/);
+  assert.match(css, /\.update-progress-box\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(css, /\.update-progress-head > span\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  assert.match(js, /const duplicateStage = !state\.error[\s\S]{0,260}state\.message === state\.progress\.stage_label/);
+  assert.match(js, /setFloatStatus\(duplicateStage \? "" : state\.message, state\.error\)/);
 });
