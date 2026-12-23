@@ -3663,6 +3663,23 @@ def _stem_wrap_eligible(chunk_blocks, image, width_mm: float, text_width_mm: flo
     return _stem_chunk_prose_length(chunk_blocks) >= 10
 
 
+def _stem_float_default_width_mm(size, text_width_mm: float) -> float:
+    """Width of an explicit left/right stem float that has no millimetre width of its own.
+
+    Mirrors the library card's CSS ``.qb-stem > .qb-figure.is-float-right/left
+    { width: clamp(140px, 38%, 320px) }`` (styles.css) and exam-layout.js's
+    ``stemFloatWidthMm``: the card wraps text beside the picture at 38% of the
+    column, and the paper has to draw the same picture at the same width —
+    otherwise the 150 dpi natural size is wider than the 58% wrap limit, the
+    wrap silently degrades to a full-width block, and preview / PDF / Word
+    stop matching each other (and the card).
+    """
+    px_w = float(size[0]) if size else 0.0
+    cap = min(max(140 * 25.4 / 96, float(text_width_mm) * 0.38), 320 * 25.4 / 96)
+    natural = px_w * 25.4 / PREVIEW_FIGURE_DPI if px_w > 0 else 0.0
+    return min(cap, natural) if natural > 0 else cap
+
+
 _WRAP_DOC_PR_ID = 70000
 
 
@@ -4393,6 +4410,23 @@ def _option_columns(item, options, *, text_width_mm=178):
     return 1
 
 
+def _tab_option_image_blocks(item, letter):
+    """纯图选项：正文为空、只有配图（预览里标签单独一行、图在正文列另起行）。
+
+    返回这个选项的图列表；带正文（文字块非空）、带表、带图注这类没法用制表位
+    还原的返回 ``None``，调用方据此整道题退竖排。
+    """
+    images = [image for image in item["images"] if image["slot"] == letter]
+    if not images:
+        return []
+    for block in item["fields"].get(f"options.{letter}", []):
+        if block.get("type") != "text" or block.get("segments"):
+            return None
+    if any(str(image.get("caption") or "").strip() for image in images):
+        return None
+    return images
+
+
 def _tab_option_columns(item, options, *, text_width_mm=178):
     """「制表位对齐（兼容 EE）」排几栏：放得下才排多栏，放不下就退竖排（1）。
 
@@ -4401,9 +4435,11 @@ def _tab_option_columns(item, options, *, text_width_mm=178):
     不用：整行一个段落，栏与栏之间是 ``\\t``。竖排（单栏）也是纯段落，
     所以放不下的题退回竖排，对 EE 同样安全。
 
-    只要有一个选项带图、带嵌套表、多段、换行 / 制表符、独立公式块或
-    转换不了的公式，就整道题退竖排 —— 混排（有的栏是制表位、有的是图）
-    会算不准栏宽。
+    纯图选项（四个选项是四张图）也能进这一行：标签一行、每张图各占一个
+    正文列的制表位（见 ``_write_tab_options``）。预览里选项图会被栏宽收口，
+    这里同样按栏宽收口，所以带图本身不改变栏数。带正文的图选项、带嵌套表、
+    多段、换行 / 制表符、独立公式块或转换不了的公式，整道题退竖排 ——
+    混排算不准栏宽。
     """
     values = item["content"].get("options") or {}
     letters = [
@@ -4417,7 +4453,9 @@ def _tab_option_columns(item, options, *, text_width_mm=178):
     widths = {}
     for letter in letters:
         if any(image["slot"] == letter for image in item["images"]):
-            return 1
+            if _tab_option_image_blocks(item, letter) is None:
+                return 1
+            continue
         blocks = item["fields"].get(f"options.{letter}", [])
         if blocks and (len(blocks) != 1 or blocks[0]["type"] != "text"):
             return 1
@@ -4441,21 +4479,26 @@ def _tab_option_columns(item, options, *, text_width_mm=178):
                 width += 4.5 * em_mm
         widths[letter] = width
     # 栏数先听预览 / 选项的（跟 auto 一样），放不下再往下降：4 → 2 → 竖排。
+    # 预览量出来就是竖排（1）的题不再往上凑：制表位只降不升，跟屏幕保持一致。
     preferred = _option_columns(item, options, text_width_mm=text_width_mm)
+    if preferred <= 1:
+        return 1
     candidates = []
     for count in (preferred, 2):
-        if count > 1 and count not in candidates:
+        if count > 1 and count <= preferred and count not in candidates:
             candidates.append(count)
     for count in candidates:
         column_mm = _option_column_width_mm(count, text_width_mm)
         # 留 1 毫米余量：估宽已经偏保守，Word 的字体度量还会再差一点。
         # 超出去的那一栏 Word 会把折行甩到下一栏上，不如退一档。
-        if max(widths.values()) <= column_mm - 1.0:
+        # 纯图选项不参与这条：图会被收口到正文列宽（预览也是这么收口的），
+        # 所以四张图的题也能留在同一行。
+        if all(width <= column_mm - 1.0 for width in widths.values()):
             return count
     return 1
 
 
-def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base_indent_mm=0.0):
+def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base_indent_mm=0.0, figures=None):
     """把选择题选项写成纯段落：标签 + 制表位对齐各栏，全程不建表格。
 
     布局照抄预览里的 ``.qb-options``：选项区左边缩进 2em，每栏宽
@@ -4464,9 +4507,17 @@ def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base
     下一栏的栏首。段落的制表位按位置升序登记，所以每个 ``\\t`` 都落在
     下一个还没用过的位置上。
 
-    调用前 ``_tab_option_columns`` 已经确认这道题每个选项都放得进一栏
-    （没有图、表、多段、换行），这里不用再做块级排版。
+    纯图选项（预览里标签一行、图在正文列另起一行）照同一张网格写：标签段
+    只放「A.」这样的标签，图另起一段，用制表位钉到「栏首 + 标签宽 + 0.3em」；
+    图宽和表格路径一样被正文列宽收口（``_figure_widths_for_slot`` 取预览
+    实测值）。同一行里文字选项和图选项可以混排 —— 标签段里文字选项照常
+    带正文，图选项只留标签。
+
+    调用前 ``_tab_option_columns`` 已经确认这道题放得进这些栏（纯图选项的图
+    会被收口到栏宽里），这里不用再做块级排版。
     """
+    import io
+
     from docx.shared import Mm, Pt
 
     letters = [
@@ -4480,9 +4531,18 @@ def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base
     column_mm = _option_column_width_mm(columns, avail_text_width_mm)
     stride = column_mm + OPTION_COLUMN_GAP_MM
     list_left = base_indent + OPTION_LIST_INDENT_MM
+    row_count = (len(letters) + columns - 1) // columns
+    row_gap = Pt(size * PREVIEW_OPTION_ROW_GAP_EM)
 
-    for start in range(0, len(letters), columns):
+    for row_index, start in enumerate(range(0, len(letters), columns)):
         row = letters[start : start + columns]
+        last_row = row_index == row_count - 1
+        pictures = {letter: [image for image in item["images"] if image["slot"] == letter] for letter in row}
+        has_pictures = any(pictures.values())
+        # 段后距跟表格路径的 _set_option_row_spacing 同一口径：非末行顶出预览
+        # 的行间距（.qb-options 的 row-gap 0.1em），末行给 0，不留尾巴把下面的
+        # 题往下顶（也不继承 Normal 的 3 磅，否则每一行都比竖排胖一截）。
+        after = row_gap if not last_row else Pt(0)
         paragraph = document.add_paragraph()
         fmt = paragraph.paragraph_format
         fmt.left_indent = Mm(list_left)
@@ -4490,22 +4550,61 @@ def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base
         _line_spacing(paragraph, size * LINE_SPACING)
         # 段后距跟竖排选项一致（预览 .qb-options 的行距 0.1em），
         # 不继承 Normal 的 3 磅，否则每一行都比竖排胖一截。
-        fmt.space_after = Pt(size * PREVIEW_OPTION_ROW_GAP_EM)
+        fmt.space_after = after
         for index, letter in enumerate(row):
             column_start = list_left + index * stride
             # 标签 → 正文的制表位；栏尾再给下一栏的栏首留一个。
-            fmt.tab_stops.add_tab_stop(Mm(column_start + _option_label_indent_mm(letter, size)))
+            # 纯图选项在标签这一行没有正文：只留「跳下一栏」的那个制表位。
+            if not pictures[letter]:
+                fmt.tab_stops.add_tab_stop(Mm(column_start + _option_label_indent_mm(letter, size)))
             if index < len(row) - 1:
                 fmt.tab_stops.add_tab_stop(Mm(column_start + stride))
             _font(paragraph.add_run(letter + "."), size)
-            _font(paragraph.add_run("\t"), size)
-            for block in item["fields"].get(f"options.{letter}", []):
-                _write_segments(paragraph, block.get("segments") or [], size)
+            if not pictures[letter]:
+                _font(paragraph.add_run("\t"), size)
+                for block in item["fields"].get(f"options.{letter}", []):
+                    _write_segments(paragraph, block.get("segments") or [], size)
             if index < len(row) - 1:
                 _font(paragraph.add_run("\t"), size)
+        if not has_pictures:
+            continue
+        # 纯图选项：每张图各占一段，段落里用制表位把图钉在各栏的正文列上。
+        # 一行里某个选项叠了多张图时，后面的图用同样的制表位再起一段（预览里
+        # 选项的多张图也是一张一行）。
+        layers = max(len(value) for value in pictures.values())
+        for layer in range(layers):
+            picture_paragraph = document.add_paragraph()
+            pfmt = picture_paragraph.paragraph_format
+            pfmt.left_indent = Mm(0)
+            pfmt.first_line_indent = Mm(0)
+            pfmt.space_before = Pt(0)
+            pfmt.space_after = after
+            pfmt.keep_together = True
+            for index, letter in enumerate(row):
+                if layer >= len(pictures[letter]):
+                    continue
+                column_start = list_left + index * stride
+                pfmt.tab_stops.add_tab_stop(Mm(column_start + _option_label_indent_mm(letter, size)))
+                _font(picture_paragraph.add_run("\t"), size)
+                usable_mm = _option_cell_usable_mm(columns, avail_text_width_mm, size, letter)
+                measured = (figures or {}).get("measured", {}).get(letter)
+                widths = _figure_widths_for_slot(pictures[letter], letter, None, measured, text_width_mm=usable_mm)
+                paper = min(widths[layer], usable_mm)
+                image = pictures[letter][layer]
+                width_px, height_px = image["size"]
+                picture_paragraph.add_run().add_picture(
+                    io.BytesIO(image["bytes"]), width=Mm(paper), height=Mm(paper * height_px / width_px)
+                )
 
 
 def _write_compact_options(document, item, size, columns, *, text_width_mm=178, figures=None, base_indent_mm=0.0):
+    """历史路径：无框表格排多栏选项。自 3.8.8（2026-12-22）起 _document 不再调用它。
+
+    现在所有选项布局（自动 / 一行四个 / 两行两个 / 制表位对齐）都走
+    ``_write_tab_options``：EE（EduEditer）会把 ``<w:tbl>`` 当表格套上默认边框，
+    表格单元格还会限制老师在 Word 里调选项图的大小和排布。这个函数保留给
+    历史对照和直接调用它的单元测试，别再把它接回导出主链路。
+    """
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm
@@ -4713,15 +4812,14 @@ def _paragraph_flag(props, name, value):
     return node
 
 
-def _keep_unit(document, start):
-    """Keep a question together when it fits; Word may split an over-page item.
+def _keep_elements(elements):
+    """把一组段落/表格链成同页：除最后一段外 keepNext，每一段 keepLines。
 
     Cell paragraphs also carry keepNext so a short table and its following
     diagram/options stay with the stem. The final paragraph releases the chain.
     """
     from docx.oxml.ns import qn
 
-    elements = list(document._element.body)[start:-1]  # last child is sectPr
     paragraphs = []
     for element in elements:
         if element.tag == qn("w:p"):
@@ -4742,6 +4840,12 @@ def _keep_unit(document, start):
                 keep = paragraph.get_or_add_pPr().find(qn("w:keepNext"))
                 if keep is not None:
                     keep.set(qn("w:val"), "0")
+
+
+def _keep_unit(document, start):
+    """Keep a question together when it fits; Word may split an over-page item."""
+    elements = list(document._element.body)[start:-1]  # last child is sectPr
+    _keep_elements(elements)
 
 
 def _paragraph_measure(paragraph, size, width_mm=178):
@@ -4804,8 +4908,14 @@ def _unit_height(elements, size):
     return total
 
 
-def _pagination(document, start, mode, size):
-    """Compact flows at paragraph/row boundaries; short keep-mode items bind."""
+def _pagination(document, start, mode, size, *, content_end=None, keep_whole=False):
+    """Compact flows at paragraph/row boundaries; short keep-mode items bind.
+
+    ``keep_whole`` + ``content_end``: 预览里这道题整道排在同一页（没被跨页切成
+    「续」片）时，把 ``[start, content_end)`` 的题目内容（题干、配图、选项、
+    表格）链成同页。Word 排不下就整道挪到下一页，跟预览的决定一致；答题留白、
+    续页标题和题后空行进不了这条链，留白仍按预览量好的分段跨页。
+    """
     from docx.oxml.ns import qn
 
     elements = list(document._element.body)[start:-1]
@@ -4853,6 +4963,14 @@ def _pagination(document, start, mode, size):
                 and not next_element.findall(".//" + qn("w:drawing"))
             ):
                 element.get_or_add_pPr().find(qn("w:keepNext")).set(qn("w:val"), "1")
+    # 预览里整道题排在同一页：把题目内容（题干、配图、选项、表格）整体链成同页。
+    # 必须在上面几条启发式之后做 —— 它们会按段落逐条改 keepNext，整题同页要
+    # 的是「整块一起走」，放在最后才能把整条链一次写对；写作留白和续页标题
+    # 在 content_end 之后，不进链，继续按预览量好的分段跨页。
+    if keep_whole and mode == "compact" and content_end is not None:
+        content = list(document._element.body)[start:content_end]
+        if content:
+            _keep_elements(content)
 
 
 def _answer_space_groups(millimetres, plan):
@@ -5403,6 +5521,8 @@ def _document(captured, title, options, mode):
     # 表格在预览里的横向位置不是定值（题干正文越长，表在那一列里越靠中间），
     # Word 排版是静态的，只能照量好的位置摆。
     measured_tables = options.get("measured_table_offsets") or {}
+    # 预览里整道题排在同一页的题目编号：Word 要把题目内容链成同页（整题不拆）。
+    whole_questions = set(options.get("measured_whole_questions") or ())
     group_mode = options.get("group_mode", "by_type")
     handout_map: dict[str, dict] = {}
     if group_mode == "handout_tree" and captured:
@@ -5670,6 +5790,10 @@ def _document(captured, title, options, mode):
                             if g_idx in (figures.get("width") or {})
                             else library._optional_figure_width_mm(flt)
                         )
+                        if not forced:
+                            # 没写死宽度的显式左右环绕图：跟题卡一样按 clamp(140px, 38%, 320px) 收窄，
+                            # 不然自然尺寸超宽会被判成不可环绕，退回整行（题卡上是并排环绕的）。
+                            forced = _stem_float_default_width_mm(flt["size"], eff_text_width_mm)
                         w_mm, h_mm = _figure_paper_size(flt["size"], eff_text_width_mm, forced_mm=forced)
                         if active_wrap is None and _stem_wrap_eligible(chunk_blocks, flt, w_mm, eff_text_width_mm):
                             active_wrap = flt
@@ -5793,24 +5917,24 @@ def _document(captured, title, options, mode):
                             text_width_mm=eff_text_width_mm,
                         )
                         block_fig_cursor += blk_only_count
-            requested_layout = options.get("option_overrides", {}).get(item["id"], options.get("option_layout", "auto"))
-            columns = _option_columns(item, options, text_width_mm=eff_text_width_mm) if not image_body else 1
-            if not image_body and requested_layout == "tab":
-                # 「制表位对齐（兼容 EE）」：一个表格都不建，放不下就退竖排。
-                columns = _tab_option_columns(item, options, text_width_mm=eff_text_width_mm)
-            if columns > 1 and requested_layout == "tab":
+            # 选择题选项一律走纯段落 + 制表位（_write_tab_options），一个 <w:tbl>
+            # 都不建：「自动排版」「制表位对齐（兼容 EE）」「一行四个」「两行两个」
+            # 都走这一条路。原因有两条——无框表格 Word 看不出线，但 EE（EduEditer）
+            # 这类工具会把 <w:tbl> 当表格接管并套上默认边框，整排选项变实心黑框；
+            # 而且表格单元格会限制老师在 Word 里手动调选项图的大小和排布。
+            # 「一行四个 / 两行两个」只是把上限告诉 _tab_option_columns（它从
+            # _option_columns 读 preferred），放不下照样逐级降（4 → 2 → 竖排），
+            # 竖排也是纯段落，绝不退回表格。
+            columns = 1 if image_body else _tab_option_columns(item, options, text_width_mm=eff_text_width_mm)
+            if columns > 1:
                 _write_tab_options(
-                    document, item, size, columns, text_width_mm=text_width_mm, base_indent_mm=base_indent_mm
-                )
-            elif columns > 1:
-                _write_compact_options(
                     document,
                     item,
                     size,
                     columns,
                     text_width_mm=text_width_mm,
-                    figures=figures,
                     base_indent_mm=base_indent_mm,
+                    figures=figures,
                 )
             else:
                 # 单栏路径：预览里选项照样是「选项区缩进 2em + 标签列 + 正文列」
@@ -5886,6 +6010,10 @@ def _document(captured, title, options, mode):
                     )
             if base_indent_mm > 0.0:
                 _apply_handout_left_border(document, unit_start)
+            # 题目内容到此为止（题干 / 配图 / 选项 / 选项图）。后面的答题留白、
+            # 续页标题不进「整题同页」链：预览里一道整题在一页时，它的留白仍可
+            # 在页底被切开续到下一页（writingSpace），Word 要照同一套分段走。
+            content_end = len(document._element.body) - 1
             answer_space = options.get("answer_space_overrides", {}).get(item["id"], options["answer_space"])
             # 每道题都能有留白；解答题有 8 毫米下限。口径与预览、PDF 一致。
             millimetres = _answer_space_millimetres(answer_space, item["type"])
@@ -5896,7 +6024,14 @@ def _document(captured, title, options, mode):
                 plan = (options.get("measured_answer_splits") or {}).get(item["id"])
                 continuation_labels = _write_answer_space(document, millimetres, plan=plan, number=number)
             _question_gap(document)
-            _pagination(document, unit_start, options["pagination"], size)
+            _pagination(
+                document,
+                unit_start,
+                options["pagination"],
+                size,
+                content_end=content_end,
+                keep_whole=item["id"] in whole_questions,
+            )
             # _pagination 会把整段里的 keepNext 归零，续页标题得自己把 keepNext 补回去：
             # 它必须跟住下面那块续页留白，不然会被留在上一页页底。
             for label in continuation_labels:
@@ -6019,7 +6154,9 @@ def export(payload, *, warnings=None):
         for number, item in enumerate(numbered, 1):
             requested = options.get("option_overrides", {}).get(item["id"], options.get("option_layout", "auto"))
             wanted = 4 if requested == "four" else 2 if requested == "two" else 1
-            actual = _option_columns(item, options)
+            # 选项一律走制表位，纸上实际排几栏由 _tab_option_columns 决定
+            # （预览实测栏数 / 显式档放不下时逐级降：4 → 2 → 竖排）。
+            actual = _tab_option_columns(item, options)
             # 预览量过栏数时，文件照屏幕排，屏幕上已经提示过降级，这里不再重复；
             # 没有实测值（老前端、PDF 路径）才由 Word 自己决定，这时必须说清楚。
             measured = (options.get("option_columns") or {}).get(item["id"])

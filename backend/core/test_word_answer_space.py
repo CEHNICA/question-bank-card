@@ -120,7 +120,7 @@ class AnswerSpaceLineBoxTests(SimpleTestCase):
     """留白必须是**固定行高**的空段，不能拿段后距撑高度。"""
 
     def setUp(self):
-        self.document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space="none")
+        self.document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space=8)
         self.spaces = answer_space_paragraphs(self.document)
         self.assertEqual(len(self.spaces), 1, "尺子自检：没找到唯一的留白块")
 
@@ -159,7 +159,7 @@ class AnswerSpaceAttachmentTests(SimpleTestCase):
 
     def test_the_paragraph_before_the_answer_space_has_no_space_after(self):
         """预览里 .print-answer-space 的上下外边距都是 0。"""
-        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space="none")
+        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space=8)
         space = answer_space_paragraphs(document)[0]
         previous = previous_paragraph(space)
         self.assertIsNotNone(previous, "尺子自检：留白块前面没有段落")
@@ -177,7 +177,7 @@ class QuestionAdvanceTests(SimpleTestCase):
 
         修之前是 58.1 磅 —— 每题高 3.95 毫米，卷子越往后偏得越多。
         """
-        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space="none")
+        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space=8)
         space = answer_space_paragraphs(document)[0]
         stem = previous_paragraph(space)
         self.assertIsNotNone(stem, "尺子自检：留白块前面没有段落")
@@ -203,7 +203,7 @@ class QuestionAdvanceTests(SimpleTestCase):
                 build_item(STEM_QUESTION, "free_response", stem="第一题。"),
                 build_item(CHOICE_QUESTION, "free_response", stem="第二题。"),
             ],
-            answer_space="none",
+            answer_space=8,
         )
         spaces = answer_space_paragraphs(document)
         self.assertEqual(len(spaces), 2, "尺子自检：两道题应该有两个留白块")
@@ -221,7 +221,7 @@ class PaginationEstimateTests(SimpleTestCase):
         """
         from . import library_export
 
-        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space="none")
+        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space=8)
         space = answer_space_paragraphs(document)[0]
         measured = library_export._paragraph_measure(space, 12)
         expected = 8.0 + PREVIEW_QUESTION_GAP_PT * 25.4 / 72
@@ -232,6 +232,11 @@ class PaginationEstimateTests(SimpleTestCase):
 
 class AnswerSpaceRegressionTests(SimpleTestCase):
     """改留白不能顺手改坏别的题型。"""
+
+    def test_a_free_response_question_can_be_set_to_zero_space(self):
+        """解答题也能设成 0（不留白）—— 旧的 8 毫米强制保底已取消。"""
+        document = build_document([build_item(STEM_QUESTION, "free_response")], answer_space=0)
+        self.assertEqual(answer_space_paragraphs(document), [], "解答题设为 0 时不该再有留白块")
 
     def test_a_choice_question_with_auto_space_has_no_answer_space(self):
         """选择题在「智能」档下不留白 —— 预览也不留。"""

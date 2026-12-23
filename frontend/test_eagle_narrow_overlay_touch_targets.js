@@ -209,7 +209,7 @@ const MODAL_TOUCH = [
   ["#deleteConfirmModal #deleteConfirmBtn", "删除确认主按钮"],
   ["#originalPaperModal #opRawImgLink", "原卷大图链接"],
   ["#imageLightboxModal button", "图片灯箱按钮"],
-  ["#basketPreviewModal button", "A4 试卷预览弹窗按钮"]
+  ["#basketExportModal button", "组卷工作台弹窗按钮"]
 ];
 for (const [sel, label] of MODAL_TOUCH) {
   assertInMedia(
@@ -245,7 +245,7 @@ const WIDE_FORBIDDEN = [
   "#deleteConfirmModal .x-close",
   "#originalPaperModal .x-close",
   "#imageLightboxModal button",
-  "#basketPreviewModal button"
+  "#basketExportModal button"
 ];
 for (const sel of WIDE_FORBIDDEN) {
   assert.ok(
@@ -338,13 +338,23 @@ assert.match(
 
 assertInMedia(
   "max-width: 640px",
-  /#basketPreviewModal\s+#previewStatusLine\s*\{[^}]*white-space:\s*normal/,
-  "A4 预览弹窗底部说明文字窄屏不得被 truncate 削掉"
+  /#basketExportModal\s+\.cwe-preview-head\s+#previewStatusLine\s*\{[^}]*white-space:\s*normal/,
+  "组卷工作台预览说明文字窄屏不得被 truncate 削掉"
 );
 assertInMedia(
   "max-width: 640px",
-  /#basketPreviewModal\s+#previewStatusBadge\s*\{[^}]*white-space:\s*normal/,
-  "A4 预览弹窗页数徽章窄屏不得被 truncate 削掉"
+  /#basketExportModal\s+#previewStatusBadge\s*\{[^}]*white-space:\s*normal/,
+  "组卷工作台页数徽章窄屏不得被 truncate 削掉"
+);
+assertInMedia(
+  "max-width: 768px",
+  /#basketExportModal\s+\.cwe-body\s*\{[^}]*flex-direction:\s*column/,
+  "组卷工作台窄屏改上下堆叠（左清单/设置在上，预览在下）"
+);
+assertInMedia(
+  "max-width: 768px",
+  /#basketExportModal\s+\.bkm-col-right\.cwe-preview-pane\s*\{[^}]*height:\s*56vh/,
+  "组卷工作台窄屏预览区保留固定可视高度"
 );
 
 // ---- ⑧ 第六轮：左栏抽屉展开态的小触摸目标 --------------------------------

@@ -1503,67 +1503,77 @@
     </div>
   </div>
 
-  <!-- ================= 试题篮与组卷导出模态框 (还原组卷核心功能) ================= -->
-  <div 
-    id="basketExportModal" 
-    class="hidden fixed inset-0 z-[10001] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+<!-- ================= 组卷工作台（一个界面：左侧题目清单 / 排版设置，右侧实时 A4 预览，顶部直接导出） ================= -->
+  <!--
+    2026-12-22 起不再有「试题篮弹窗 → 点预览 → 另开一个预览弹窗」两步：
+    打开试题篮就是工作台本身。右栏 iframe 跑的就是正式排版引擎
+    （/eagle-print-preview.html：qb-render → exam-layout → exam-export），
+    左边改任何排版设置、增删调序，右边立刻重排 —— 屏幕上的分页就是导出的分页。
+    之所以仍放 iframe 里：library.css 带 body 级全局样式，直接链进来会污染 Eagle 主界面。
+  -->
+  <div
+    id="basketExportModal"
+    class="hidden fixed inset-0 z-[10001] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4"
     onclick="closeBasketExportModal()"
   >
-    <div 
-      class="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200"
+    <div
+      class="cwe-shell bg-white rounded-xl shadow-2xl w-full flex flex-col overflow-hidden border border-slate-200"
       onclick="event.stopPropagation()"
     >
-      <!-- 头部 -->
-      <div class="bkm-head flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
-        <div class="flex items-center gap-2">
-          <span class="text-base font-bold text-slate-800">🧺 试题篮组卷与排版导出</span>
-          <span id="basketModalCountBadge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold font-mono">0 题</span>
+      <!-- 顶部一排：标题 + 页数状态 + 重新排版 + 直接导出 Word / PDF -->
+      <div class="cwe-head">
+        <div class="cwe-head-title">
+          <span class="cwe-title">🧺 组卷工作台</span>
+          <span id="basketModalCountBadge" class="cwe-count">0 题</span>
+          <span id="previewStatusBadge" class="cwe-badge bg-slate-100 text-slate-600">准备中…</span>
         </div>
-        <!-- 右上角操作区：预览 + 悬停展开的「导出」菜单。按钮 id 保持不变，导出逻辑与忙碌态沿用。 -->
-        <div class="bkm-actions">
+        <div class="cwe-actions">
           <button
-            id="exportPreviewBtn"
             type="button"
-            onclick="openBasketPreview()"
-            class="bkm-btn"
-            title="按下面这套排版设置铺成一张张考卷纸：预览里看到的分页就是导出的分页"
-          >
-            <span id="exportPreviewBtnLabel">👁 预览 A4 试卷</span>
-          </button>
+            onclick="refreshBasketPreview()"
+            class="cwe-btn"
+            title="按当前排版设置重新铺一遍试卷"
+          >↻ 重新排版</button>
+          <button
+            id="exportWordBtn"
+            type="button"
+            onclick="runBasketExport('docx')"
+            class="cwe-btn"
+            title="直接导出可继续编辑的 Word 文档，配图与分栏照右侧预览"
+          >📝 导出 Word</button>
+          <button
+            id="exportPdfBtn"
+            type="button"
+            onclick="runBasketExport('pdf')"
+            class="cwe-btn cwe-btn-primary"
+            title="直接导出 PDF：分页与右侧预览完全一致"
+          >📄 <span id="exportPdfBtnLabel">导出 PDF</span></button>
           <div id="exportMenu" class="bkm-menu">
             <button
               id="exportMenuTrigger"
               type="button"
-              class="bkm-btn bkm-btn-primary"
+              class="cwe-btn cwe-btn-quiet"
               aria-haspopup="true"
-              title="鼠标移上来选择导出格式"
+              aria-expanded="false"
+              title="更多导出方式"
             >
-              <span id="exportMenuTriggerLabel">📤 导出</span>
+              <span>更多</span>
               <span class="bkm-caret" aria-hidden="true">▾</span>
             </button>
             <div class="bkm-menu-panel" role="menu">
               <div class="bkm-menu-inner">
-                <button id="exportWordBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('docx')">
-                  <span class="bkm-menu-icon">📝</span>
-                  <span><b>导出 Word</b><small>可继续编辑的 .docx</small></span>
-                </button>
-                <button id="exportPdfBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('pdf')">
-                  <span class="bkm-menu-icon">📄</span>
-                  <span><b id="exportPdfBtnLabel">导出 PDF（A4 分页）</b><small>分页与预览完全一致</small></span>
-                </button>
-                <div class="bkm-menu-sep"></div>
                 <button id="exportSplitBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('split')">
                   <span class="bkm-menu-icon">📦</span>
-                  <span><b>分别导出题目卷与答案卷</b><small>打包成一个压缩包</small></span>
+                  <span><b>分别导出题目卷与答案卷</b><small>两个文件打包成一个压缩包</small></span>
                 </button>
               </div>
             </div>
           </div>
-          <button onclick="closeBasketExportModal()" class="bkm-close text-slate-400 hover:text-slate-600 p-1 rounded-md text-base" aria-label="关闭">✕</button>
+          <button type="button" onclick="closeBasketExportModal()" class="bkm-close cwe-close" aria-label="关闭组卷工作台" title="关闭">✕</button>
         </div>
       </div>
 
-      <!-- 导出状态条：导出结果、文件去向与「打开文件夹 / 设置导出位置」固定在这里，不用滚到面板底部。 -->
+      <!-- 状态条：导出结果、文件去向与「打开文件夹 / 设置导出位置」固定在标题栏下方。 -->
       <div class="bkm-status">
         <p id="exportStatusLine" class="text-[11px] text-slate-500 leading-relaxed">排版与内容由题库正式排版引擎完成：Word 可继续编辑，PDF 为 A4 分页文件。</p>
         <div id="exportSetFolderRow" class="hidden">
@@ -1585,267 +1595,224 @@
         </div>
       </div>
 
-      <!-- 主体内容 -->
-      <div class="bkm-body flex-1 flex overflow-hidden">
-        <!-- 左侧试题清单 -->
-        <div class="bkm-col-left w-3/5 p-5 overflow-y-auto border-r border-slate-100 flex flex-col">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-bold text-slate-600">已选试题列表</span>
-            <button onclick="clearAllBasket()" class="bkm-clear text-[11px] text-rose-500 hover:underline">清空试题篮</button>
-          </div>
-          <div id="basketModalItemList" class="space-y-2 flex-1 overflow-y-auto pr-1">
-            <!-- 动态填充 -->
-          </div>
-        </div>
-
-        <!-- 右侧组卷设置与导出 -->
-        <div class="bkm-col-right w-2/5 p-5 bg-slate-50/50 flex flex-col justify-between text-xs text-slate-700 overflow-y-auto">
-          <div class="space-y-3">
-            <span class="font-bold text-slate-800 text-sm">试卷标题与排版设置</span>
-            <div>
-              <label class="block text-slate-600 mb-1" for="paperMainTitle">试卷标题</label>
-              <input id="paperMainTitle" type="text" onchange="onExportOptionsChanged()" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white focus:border-emerald-500 outline-none text-xs" value="练习">
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <div class="col-span-2">
-                <label class="block text-slate-600 mb-1" for="exportPaperSpec">纸张与分栏规格</label>
-                <select id="exportPaperSpec" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="a4" selected>A4 竖排单栏（日常作业 / 随堂测）</option>
-                  <option value="a3_2col">A3 横向双栏（周测 / 月考正规双栏卷）</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportDocument">输出内容</label>
-                <select id="exportDocument" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="questions">题目</option>
-                  <option value="answers">答案与解析</option>
-                  <option value="combined">题目＋答案</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportAnswerLayout">答案解析位置</label>
-                <select id="exportAnswerLayout" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="inline">逐题紧跟</option>
-                  <option value="appendix">卷末集中</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportPagination">分页</label>
-                <select id="exportPagination" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="compact">连续排版，节省纸张</option>
-                  <option value="keep">尽量保持单题完整</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportOptionLayout">选择题选项</label>
-                <select id="exportOptionLayout" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="auto">自动排版</option>
-                  <option value="four">一行四个</option>
-                  <option value="two">两行两个</option>
-                  <option value="vertical">四个选项竖排</option>
-                  <option value="tab">制表位对齐（兼容 EE）</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportFigureAlign">配图整行位置</label>
-                <select id="exportFigureAlign" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none" title="题干配图整行默认靠哪一边">
-                  <option value="right" selected>靠右（默认）</option>
-                  <option value="center">居中</option>
-                  <option value="left">靠左</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportFontSize">正文字号</label>
-                <select id="exportFontSize" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="12">12 磅</option>
-                  <option value="14">14 磅</option>
-                  <option value="16">16 磅</option>
-                </select>
-              </div>
-              <div>
-                <label class="block text-slate-600 mb-1" for="exportAnswerSpace">解答题留白</label>
-                <select id="exportAnswerSpace" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="auto" selected>智能（解答题 30 毫米、选择题不留白）</option>
-                  <option value="0">不留白（解答题保底 8 毫米）</option>
-                  <option value="8">极简（8 毫米）</option>
-                  <option value="12">少量（12 毫米）</option>
-                  <option value="30">适中（30 毫米）</option>
-                  <option value="60">较多（60 毫米）</option>
-                  <option value="custom">自定义…</option>
-                </select>
-                <input id="exportAnswerSpaceCustom" type="number" min="0" max="200" step="1" value="30" onchange="onExportOptionsChanged()" class="hidden w-full mt-1 px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none" aria-label="自定义留白毫米数">
-              </div>
-              <div class="col-span-2">
-                <label class="block text-slate-600 mb-1" for="exportGroupMode">大题组织方式</label>
-                <select id="exportGroupMode" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
-                  <option value="by_type" selected>按题型自动归组（选择题→填空题→解答题…）</option>
-                  <option value="basket_order">按选题顺序混排（不按题型拆大题）</option>
-                  <option value="handout_tree">讲义模式（按主线问题缩进附带引导子问）</option>
-                </select>
-              </div>
-            </div>
-            <div class="p-3 bg-white rounded-lg border border-slate-200/80 space-y-2">
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="exportStudentInfo" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0" checked>
-                <span>姓名、班级与得分栏</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="exportSealLine" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
-                <span>装订密封线（正反页自动左右镜像）</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="exportOrigin" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
-                <span>题号后印上原有题源</span>
-              </label>
-              <label id="exportAiBox" class="flex items-center gap-2 cursor-pointer">
-                <input id="exportAiAnswers" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
-                <span>附 AI 参考（未核对）</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer justify-between">
-                <span class="flex items-center gap-2">
-                  <input id="exportScoringEnabled" onchange="onScoringToggleChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
-                  <span>启用考卷赋分与满分统计</span>
-                </span>
-                <span id="exportTotalScoreBadge" class="hidden px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">满分：0 分</span>
-              </label>
-              <div id="scoringConfigPanel" class="hidden p-2.5 bg-slate-50 rounded-md border border-slate-200/80 space-y-2 text-[11px]">
-                <div class="flex items-center justify-between gap-2">
-                  <label for="exportDurationMinutes" class="text-slate-600 shrink-0">考试时间（分钟，0=不印）</label>
-                  <input id="exportDurationMinutes" type="number" min="0" max="600" step="5" value="0" aria-label="考试时长（分钟）" onchange="onExportOptionsChanged()" class="w-20 px-2 py-0.5 border border-slate-200 rounded bg-white text-xs text-right focus:border-emerald-500 outline-none">
-                </div>
-                <div class="grid grid-cols-3 gap-1.5">
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>单选默认分</span>
-                    <input id="typeScore_single_choice" type="number" min="0" max="200" step="0.5" value="5" aria-label="单选题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>多选默认分</span>
-                    <input id="typeScore_multiple_choice" type="number" min="0" max="200" step="0.5" value="6" aria-label="多选题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>填空默认分</span>
-                    <input id="typeScore_fill_blank" type="number" min="0" max="200" step="0.5" value="5" aria-label="填空题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>判断默认分</span>
-                    <input id="typeScore_true_false" type="number" min="0" max="200" step="0.5" value="2" aria-label="判断题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>解答默认分</span>
-                    <input id="typeScore_free_response" type="number" min="0" max="200" step="0.5" value="12" aria-label="解答题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                  <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
-                    <span>其他默认分</span>
-                    <input id="typeScore_other" type="number" min="0" max="200" step="0.5" value="5" aria-label="其他题型默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
-                  </label>
-                </div>
-                <div class="text-[10px] text-slate-500">可在左侧每题右侧单独微调单题分值；清空即按题型默认分计。</div>
-              </div>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input id="exportRecordUsage" type="checkbox" class="rounded text-emerald-600 focus:ring-0" checked>
-                <span>记入用题历史（同卷微调反复导出自动合并）</span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= A4 试卷预览模态框（试题篮 → 组卷预览） ================= -->
-  <!--
-    预览跑在独立的 iframe 里（/eagle-print-preview.html），用的就是正式排版引擎：
-    qb-render 渲染题面、exam-layout 分页、exam-export 分组。屏幕上的分页 = 导出的分页。
-    之所以不直接嵌进主界面：旧版排版样式 library.css 带 body 级全局样式，
-    直接链进来会把 Eagle 主界面整片污染；iframe 里各是一份文档，互不干扰。
-  -->
-  <div
-    id="basketPreviewModal"
-    class="hidden fixed inset-0 z-[10002] flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4"
-    onclick="closeBasketPreviewModal()"
-  >
-    <div
-      class="pvm-shell bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden border border-slate-200"
-      onclick="event.stopPropagation()"
-    >
-      <div class="pvm-head">
-        <div class="pvm-head-title">
-          <span id="basketPreviewModalTitle" class="pvm-title">👁 A4 试卷预览</span>
-          <span id="previewStatusBadge" class="pvm-badge bg-slate-100 text-slate-600">准备中…</span>
-        </div>
-        <div class="pvm-actions">
-          <button
-            type="button"
-            onclick="refreshBasketPreview()"
-            class="pvm-btn pvm-btn-quiet"
-            title="按当前排版设置重新铺一遍试卷"
-          >↻ 重新排版</button>
-          <div id="previewExportMenu" class="pvm-menu">
+      <!-- 主体：左 380px 面板 + 右自适应实时预览 -->
+      <div class="bkm-body cwe-body">
+        <aside class="bkm-col-left cwe-side">
+          <div class="cwe-tabs" role="tablist" aria-label="组卷面板">
             <button
-              id="previewExportMenuTrigger"
               type="button"
-              class="pvm-btn pvm-btn-primary"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-controls="previewExportMenuPanel"
-              title="选择导出格式"
-            >
-              <span id="previewExportMenuTriggerLabel">📤 导出</span>
-              <span class="pvm-caret" aria-hidden="true">▾</span>
-            </button>
-            <div id="previewExportMenuPanel" class="pvm-menu-panel" role="menu" aria-label="导出格式">
-              <div class="pvm-menu-inner">
-                <button
-                  id="previewExportWordBtn"
-                  type="button"
-                  role="menuitem"
-                  class="pvm-menu-item"
-                  onclick="previewExportFromMenu('docx')"
-                >
-                  <span class="pvm-menu-icon" aria-hidden="true">📝</span>
-                  <span class="pvm-menu-copy"><b>导出 Word</b><small>可继续编辑的 .docx</small></span>
-                </button>
-                <button
-                  id="previewExportPdfBtn"
-                  type="button"
-                  role="menuitem"
-                  class="pvm-menu-item"
-                  onclick="previewExportFromMenu('pdf')"
-                >
-                  <span class="pvm-menu-icon" aria-hidden="true">📄</span>
-                  <span class="pvm-menu-copy"><b id="previewExportPdfLabel">导出 PDF</b><small id="previewExportPdfHint">按预览分页的 A4 文件</small></span>
-                </button>
+              id="composeTabQuestions"
+              class="cwe-tab is-active"
+              role="tab"
+              aria-selected="true"
+              aria-controls="composePanelQuestions"
+              onclick="switchComposePanel('questions')"
+            >📋 题目清单 <span id="composeQuestionTabCount" class="cwe-tab-count">0</span></button>
+            <button
+              type="button"
+              id="composeTabSettings"
+              class="cwe-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="composePanelSettings"
+              onclick="switchComposePanel('settings')"
+            >⚙ 排版设置</button>
+          </div>
+
+          <!-- 标签页 1：题目清单 -->
+          <div id="composePanelQuestions" class="cwe-pane" role="tabpanel" aria-labelledby="composeTabQuestions">
+            <div class="cwe-pane-head">
+              <span class="text-xs font-bold text-slate-600">已选试题列表（按卷面顺序）</span>
+              <button onclick="clearAllBasket()" class="bkm-clear text-[11px] text-rose-500 hover:underline">清空试题篮</button>
+            </div>
+            <div id="basketModalItemList" class="cwe-list space-y-2">
+              <!-- 动态填充 -->
+            </div>
+          </div>
+
+          <!-- 标签页 2：试卷标题与排版设置 -->
+          <div id="composePanelSettings" class="cwe-pane cwe-settings hidden" role="tabpanel" aria-labelledby="composeTabSettings">
+            <div class="space-y-3 text-xs text-slate-700">
+              <span class="font-bold text-slate-800 text-sm">试卷标题与排版设置</span>
+              <div>
+                <label class="block text-slate-600 mb-1" for="paperMainTitle">试卷标题</label>
+                <input id="paperMainTitle" type="text" onchange="onExportOptionsChanged()" class="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white focus:border-emerald-500 outline-none text-xs" value="练习">
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div class="col-span-2">
+                  <label class="block text-slate-600 mb-1" for="exportPaperSpec">纸张与分栏规格</label>
+                  <select id="exportPaperSpec" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="a4" selected>A4 竖排单栏（日常作业 / 随堂测）</option>
+                    <option value="a3_2col">A3 横向双栏（周测 / 月考正规双栏卷）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportDocument">输出内容</label>
+                  <select id="exportDocument" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="questions">题目</option>
+                    <option value="answers">答案与解析</option>
+                    <option value="combined">题目＋答案</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportAnswerLayout">答案解析位置</label>
+                  <select id="exportAnswerLayout" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="inline">逐题紧跟</option>
+                    <option value="appendix">卷末集中</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportPagination">分页</label>
+                  <select id="exportPagination" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="compact">连续排版，节省纸张</option>
+                    <option value="keep">尽量保持单题完整</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportOptionLayout">选择题选项</label>
+                  <select id="exportOptionLayout" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="auto">自动排版</option>
+                    <option value="four">一行四个</option>
+                    <option value="two">两行两个</option>
+                    <option value="vertical">四个选项竖排</option>
+                    <option value="tab">制表位对齐（兼容 EE）</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportFigureAlign">配图整行位置</label>
+                  <select id="exportFigureAlign" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none" title="题干配图整行默认靠哪一边">
+                    <option value="right" selected>靠右（默认）</option>
+                    <option value="center">居中</option>
+                    <option value="left">靠左</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportFontSize">正文字号</label>
+                  <select id="exportFontSize" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="12">12 磅</option>
+                    <option value="14">14 磅</option>
+                    <option value="16">16 磅</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-slate-600 mb-1" for="exportAnswerSpace">解答题留白</label>
+                  <select id="exportAnswerSpace" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="auto" selected>智能（解答题 30 毫米、选择题不留白）</option>
+                    <option value="0">不留白（解答题也不留，0 毫米）</option>
+                    <option value="8">极简（8 毫米）</option>
+                    <option value="12">少量（12 毫米）</option>
+                    <option value="30">适中（30 毫米）</option>
+                    <option value="60">较多（60 毫米）</option>
+                    <option value="custom">自定义…</option>
+                  </select>
+                  <input id="exportAnswerSpaceCustom" type="number" min="0" max="200" step="1" value="30" onchange="onExportOptionsChanged()" class="hidden w-full mt-1 px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none" aria-label="自定义留白毫米数">
+                </div>
+                <div class="col-span-2">
+                  <label class="block text-slate-600 mb-1" for="exportGroupMode">大题组织方式</label>
+                  <select id="exportGroupMode" onchange="onExportOptionsChanged()" class="w-full px-2 py-1 border border-slate-200 rounded-md bg-white text-xs focus:border-emerald-500 outline-none">
+                    <option value="by_type" selected>按题型自动归组（选择题→填空题→解答题…）</option>
+                    <option value="basket_order">按选题顺序混排（不按题型拆大题）</option>
+                    <option value="handout_tree">讲义模式（按主线问题缩进附带引导子问）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="p-3 bg-slate-50 rounded-lg border border-slate-200/80 space-y-2">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="exportStudentInfo" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0" checked>
+                  <span>姓名、班级与得分栏</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="exportSealLine" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
+                  <span>装订密封线（正反页自动左右镜像）</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="exportOrigin" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
+                  <span>题号后印上原有题源</span>
+                </label>
+                <label id="exportAiBox" class="flex items-center gap-2 cursor-pointer">
+                  <input id="exportAiAnswers" onchange="onExportOptionsChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
+                  <span>附 AI 参考（未核对）</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer justify-between">
+                  <span class="flex items-center gap-2">
+                    <input id="exportScoringEnabled" onchange="onScoringToggleChanged()" type="checkbox" class="rounded text-emerald-600 focus:ring-0">
+                    <span>启用考卷赋分与满分统计</span>
+                  </span>
+                  <span id="exportTotalScoreBadge" class="hidden px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">满分：0 分</span>
+                </label>
+                <div id="scoringConfigPanel" class="hidden p-2.5 bg-white rounded-md border border-slate-200/80 space-y-2 text-[11px]">
+                  <div class="flex items-center justify-between gap-2">
+                    <label for="exportDurationMinutes" class="text-slate-600 shrink-0">考试时间（分钟，0=不印）</label>
+                    <input id="exportDurationMinutes" type="number" min="0" max="600" step="5" value="0" aria-label="考试时长（分钟）" onchange="onExportOptionsChanged()" class="w-20 px-2 py-0.5 border border-slate-200 rounded bg-white text-xs text-right focus:border-emerald-500 outline-none">
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>单选默认分</span>
+                      <input id="typeScore_single_choice" type="number" min="0" max="200" step="0.5" value="5" aria-label="单选题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>多选默认分</span>
+                      <input id="typeScore_multiple_choice" type="number" min="0" max="200" step="0.5" value="6" aria-label="多选题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>填空默认分</span>
+                      <input id="typeScore_fill_blank" type="number" min="0" max="200" step="0.5" value="5" aria-label="填空题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>判断默认分</span>
+                      <input id="typeScore_true_false" type="number" min="0" max="200" step="0.5" value="2" aria-label="判断题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>解答默认分</span>
+                      <input id="typeScore_free_response" type="number" min="0" max="200" step="0.5" value="12" aria-label="解答题默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                    <label class="flex flex-col gap-0.5 text-[10px] text-slate-600">
+                      <span>其他默认分</span>
+                      <input id="typeScore_other" type="number" min="0" max="200" step="0.5" value="5" aria-label="其他题型默认分值" onchange="onTypeScoreInputChanged()" class="px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] focus:border-emerald-500 outline-none">
+                    </label>
+                  </div>
+                  <div class="text-[10px] text-slate-500">可在左侧每题右侧单独微调单题分值；清空即按题型默认分计。</div>
+                </div>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="exportRecordUsage" type="checkbox" class="rounded text-emerald-600 focus:ring-0" checked>
+                  <span>记入用题历史（同卷微调反复导出自动合并）</span>
+                </label>
               </div>
             </div>
           </div>
-          <button type="button" onclick="closeBasketPreviewModal()" class="pvm-close" aria-label="关闭预览" title="关闭预览">✕</button>
-        </div>
-      </div>
+        </aside>
 
-      <div class="pvm-status">
-        <span id="previewStatusLine" class="pvm-status-line">预览与导出共用同一套排版引擎：这里看到的分页就是导出的分页。每道题下的「调整」只影响这一次组卷。</span>
-        <button
-          id="previewOpenFolderBtn"
-          type="button"
-          onclick="openBasketExportFolder(this)"
-          class="pvm-folder hidden"
-          title="打开保存导出文件的文件夹"
-        >📂 打开文件夹</button>
-      </div>
-
-      <div class="pvm-canvas">
-        <!--
-          src 是空的，第一次打开预览时才由 ensurePreviewFrameLoaded() 填上。
-          <iframe src> 即使外层是 hidden 也会照样下载：预览页带着 styles.css /
-          library.css / exam-layout.js / exam-export.js 一整套排版资源（约 110 KB
-          gzip），首屏一道题都还没看见就先把这些拉下来，还跟题库数据抢带宽。
-        -->
-        <iframe
-          id="eaglePreviewFrame"
-          data-src="/eagle-print-preview.html"
-          title="A4 试卷预览"
-          class="w-full h-full border-0 bg-white"
-        ></iframe>
+        <!-- 右侧：实时 A4 预览。src 第一次打开工作台时才挂上（ensurePreviewFrameLoaded），首屏不抢带宽。 -->
+        <section class="bkm-col-right cwe-preview-pane" aria-label="A4 试卷实时预览">
+          <div class="cwe-preview-head">
+            <span id="previewStatusLine" class="pvm-status-line">右边实时预览：看到的分页就是导出的分页。每题右上角「调整」只影响这次组卷。</span>
+            <button
+              id="previewOpenFolderBtn"
+              type="button"
+              onclick="openBasketExportFolder(this)"
+              class="pvm-folder hidden"
+              title="打开保存导出文件的文件夹"
+            >📂 打开文件夹</button>
+          </div>
+          <div class="cwe-preview-canvas">
+            <iframe
+              id="eaglePreviewFrame"
+              data-src="/eagle-print-preview.html"
+              title="A4 试卷实时预览"
+              class="w-full h-full border-0 bg-white"
+            ></iframe>
+            <!-- 导出中盖在预览上的进度卡：按钮变灰之后老师还能看到「在做什么、跑了多久」。 -->
+            <div id="composeExportOverlay" class="cwe-export-overlay hidden" role="status" aria-live="polite" aria-atomic="true">
+              <div class="cwe-export-card">
+                <span class="cwe-export-spinner" aria-hidden="true"></span>
+                <div class="cwe-export-text">
+                  <strong id="composeExportTitle">正在导出 PDF…</strong>
+                  <span id="composeExportDetail">正在按右侧预览的排版生成文件，请稍候</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   </div>

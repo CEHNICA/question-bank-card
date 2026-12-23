@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
     skill.add_argument(
         "--topic",
         choices=list(SKILL_TOPICS),
-        help="只读指定主题。start 为导航，connect 为版本与连接，onenote-review 为批改",
+        help="只读指定主题。start 导航，fast 快速录卷，connect 版本与连接，intake 录题，figures 配图清稿，onenote-review 批改",
     )
     agents = sub.add_parser(
         "setup-agents", parents=[common], help="自动同步技能、MCP 到本机国际与国内 AI Agent 并配置 PATH"
@@ -400,9 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cards.add_argument("--summary", action="store_true", help="只输出状态与疑点类型汇总统计，不逐题列出详细题卡")
 
-    show = sub.add_parser("show", parents=[common], help="看一道题：文字、疑点，并把原卷截图和配图存成图片")
+    show = sub.add_parser("show", parents=[common], help="看一道或几道题：文字、疑点，并把原卷截图和配图存成图片")
     show.add_argument("paper")
-    show.add_argument("card")
+    show.add_argument("card", nargs="+", help="题号，可一次传多个（如 3 5 12）；多题只取一次试卷详情")
     show.add_argument("--out", help="图片存到哪个文件夹（默认临时文件夹）")
     show.add_argument("--no-images", action="store_true")
 
@@ -435,7 +435,11 @@ def build_parser() -> argparse.ArgumentParser:
         "figures", parents=[common], help="处理配图与配图版式（尺寸/排法/对齐/锚点/同行/编号/批量）"
     )
     figures.add_argument("paper")
-    figures.add_argument("card", nargs="?")
+    figures.add_argument(
+        "card",
+        nargs="*",
+        help="题号；配合 --none 可一次传多个（如 16 8 10 13 17 18）批量确认无图，其余配图动作一次一个题号",
+    )
     group = figures.add_mutually_exclusive_group(required=False)
     group.add_argument("--use", action="append", help="用候选图：1 或 1:stem、2:A（编号见 show 的候选图编号截图）")
     group.add_argument("--keep", action="store_true", help="保留现在的配图")
@@ -444,7 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--replace-figure",
         action="append",
         metavar="序号=图片",
-        help="用本地图片（如清稿图）替换第 N 张配图，保留原图注/版式；已入库题会生成新版本（写入后立即生效）",
+        help="用本地图片（如清稿图）替换第 N 张配图，保留原图注/版式；已入库题会生成新版本（写入后立即生效）；可重复传多个（如 --replace-figure 1=A.png --replace-figure 2=B.png）",
     )
     group.add_argument(
         "--add-figure",

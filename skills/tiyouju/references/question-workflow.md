@@ -40,6 +40,7 @@ tiyouju publish latest                       # 入库
 ```
 
 - `latest` 指最近上传的一份。也可以写试卷编号的前 8 位，或者名字里的一段（`tiyouju papers` 列出全部）。
+- 想省时间（同一份卷从 50 分钟压到 15 分钟内）：按 [快速录卷](fast-intake.md) 的并行流水线走——整页通读 → 一次 `batch-fix` → 清图与改字并行 → 一次 `approve --green` → `publish` → 改名。提速命令：`show <试卷> 3 5 12 --out 目录` 多题一次导出裁片、`figures <试卷> 8 10 13 --none` 多题一次确认无图、偶发 500 由客户端自动重试（无需手写循环）。
 - 几张照片是同一份试卷时，一起上传：`tiyouju upload 1.jpg 2.jpg 3.jpg --wait`。是一本书或讲义时加 `--book`。
 - `wait` 没等完就再运行一次。退出码 3 表示需要使用者确认资料结构，或者额度用完了，把原因转告使用者。
 

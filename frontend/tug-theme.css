@@ -1105,9 +1105,8 @@
     color: #e11d48 !important;
   }
 
-  /* 弹窗、试题篮导出与 A4 预览外壳（不碰内部 A4 iframe 纸张） */
+  /* 弹窗、组卷工作台外壳（不碰内部 A4 iframe 纸张） */
   #basketExportModal > div,
-  #basketPreviewModal > div,
   #eagleHelpModal > div {
     border-radius: 20px !important;
     border-color: var(--tug-line-solid) !important;
@@ -1115,14 +1114,14 @@
   }
 
   #basketExportModal .bkm-btn,
-  #basketPreviewModal .pvm-btn {
+  #basketExportModal .cwe-btn {
     border-radius: 999px;
     border-color: var(--tug-line-solid);
     transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #basketExportModal .bkm-btn-primary,
-  #basketPreviewModal .pvm-btn-primary {
+  #basketExportModal .cwe-btn-primary {
     background: var(--tug-grad-primary);
     border-color: transparent;
     color: #ffffff;
@@ -1130,16 +1129,16 @@
   }
 
   #basketExportModal .bkm-btn-primary:hover,
-  #basketPreviewModal .pvm-btn-primary:hover {
+  #basketExportModal .cwe-btn-primary:hover {
     background: var(--tug-grad-primary-hover);
   }
 
-  #basketPreviewModal .pvm-head {
+  #basketExportModal .cwe-head {
     background: #ffffff;
     border-bottom-color: var(--tug-line-soft);
   }
 
-  #basketPreviewModal .pvm-status {
+  #basketExportModal .cwe-preview-head {
     background: #fafcfb;
     border-bottom-color: var(--tug-line-soft);
   }

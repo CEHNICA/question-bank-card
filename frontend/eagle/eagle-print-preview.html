@@ -48,6 +48,10 @@
     .eagle-preview-stage .print-paper[data-paper-spec="a3_2col"] {
       max-width: 420mm;
     }
+    /* 嵌在组卷工作台右侧时：父页头顶已有页数徽章与状态说明，这里不再重复一条状态条，
+       纸张四周留白也收窄一点，让 A4 纸尽量占满右栏。 */
+    html.embedded .eagle-preview-bar { display: none; }
+    html.embedded .eagle-preview-stage { padding: 14px 16px 24px; }
     .print-figure-widths {
       display: grid;
       gap: 5px;
@@ -86,6 +90,225 @@
       color: #64748b;
       font-size: 11px;
     }
+
+    /* ── 嵌在工作台右侧时的「调整」浮层 ─────────────────────────────────────
+       纸面被 transform: scale() 缩进右栏之后，面板里 12px 的字只剩 8px，
+       下拉框挤成一团、底部还被视口切掉。这里反向缩放回原始大小（屏幕尺寸恒定），
+       把面板重排成一张 304px 的设置卡片：胶囊按钮 + 分组标题 + 统一高度控件。 */
+    html.embedded .print-question-tools {
+      right: -15.5mm;
+      transform: scale(calc(1 / var(--exam-scale, 1)));
+      transform-origin: top right;
+      font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    }
+    html.embedded .exam-page:has(.print-question-tools[open]) { z-index: 3; }
+    html.embedded .print-question-tools > summary {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 28px;
+      min-height: 0;
+      padding: 0 9px;
+      border: 1px solid #d7dee6;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .96);
+      color: #3f4c5a;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: .02em;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, .10);
+      transition: background .15s, color .15s, border-color .15s, box-shadow .15s;
+    }
+    html.embedded .print-question-tools > summary:hover {
+      border-color: #0f9b83;
+      color: #0b7a68;
+      box-shadow: 0 3px 10px rgba(15, 118, 110, .18);
+    }
+    html.embedded .print-question-tools[open] > summary {
+      background: #0f766e;
+      border-color: #0f766e;
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(15, 118, 110, .32);
+    }
+    html.embedded .pq-tune-icon { display: inline-flex; align-items: center; }
+    html.embedded .print-question-tools button { min-width: 0; min-height: 0; font-family: inherit; }
+    html.embedded .print-question-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      top: calc(100% + 8px);
+      width: 304px;
+      max-width: none;
+      padding: 12px;
+      border: 1px solid rgba(15, 23, 42, .10);
+      border-radius: 14px;
+      background: #fff;
+      color: #1f2937;
+      font-size: 12.5px;
+      box-shadow: 0 22px 48px -16px rgba(15, 23, 42, .38), 0 2px 8px rgba(15, 23, 42, .08);
+    }
+    html.embedded .print-question-tools.opens-up > .print-question-actions { top: auto; bottom: calc(100% + 8px); }
+    html.embedded .print-question-actions .pq-section { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+    html.embedded .print-question-actions .pq-section + .pq-section {
+      padding-top: 10px;
+      border-top: 1px solid #eef2f6;
+    }
+    html.embedded .print-question-actions .pq-row {
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr);
+      align-items: center;
+      gap: 8px;
+    }
+    html.embedded .print-question-actions .pq-row[hidden] { display: none; }
+    html.embedded .print-question-actions .pq-label {
+      color: #64748b;
+      font-size: 12px;
+      letter-spacing: .02em;
+      white-space: nowrap;
+    }
+    html.embedded .print-question-tools select {
+      width: 100%;
+      height: 34px;
+      min-height: 0;
+      padding: 0 28px 0 10px;
+      border: 1px solid #d7dee6;
+      border-radius: 9px;
+      background-color: #fff;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.25 6 7.75l3.5-3.5' fill='none' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+      background-size: 12px;
+      appearance: none;
+      -webkit-appearance: none;
+      color: #1f2937;
+      font-family: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    html.embedded .print-question-tools select:hover:not(:disabled) { border-color: #94a3b8; }
+    html.embedded .print-question-tools select:focus-visible,
+    html.embedded .print-question-tools input:focus-visible,
+    html.embedded .print-question-tools button:focus-visible,
+    html.embedded .print-question-tools > summary:focus-visible {
+      outline: none;
+      border-color: #10b981;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, .18);
+    }
+    html.embedded .print-question-actions .print-space-wrap { display: flex; flex-direction: column; gap: 7px; }
+    html.embedded .print-question-actions .print-space-row { display: flex; align-items: center; gap: 8px; }
+    html.embedded .print-question-actions .print-space-row > label {
+      flex: 0 0 54px;
+      color: #64748b;
+      font-size: 12px;
+      letter-spacing: .02em;
+    }
+    html.embedded .print-question-actions .print-space-input {
+      flex: 0 0 68px;
+      width: 68px;
+      height: 34px;
+      min-height: 0;
+      box-sizing: border-box;
+      padding: 0 8px;
+      border: 1px solid #d7dee6;
+      border-radius: 9px;
+      background: #f8fafc;
+      color: #0f172a;
+      font: 600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-align: right;
+    }
+    html.embedded .print-question-actions .print-space-unit { color: #94a3b8; font-size: 11.5px; }
+    html.embedded .print-question-actions .print-space-presets {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 2px;
+      padding: 3px;
+      border-radius: 10px;
+      background: #f1f5f9;
+    }
+    html.embedded .print-question-actions .print-space-presets button {
+      padding: 2px 0;
+      min-height: 28px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    html.embedded .print-question-actions .print-space-presets button:hover:not(:disabled) { color: #0f766e; }
+    html.embedded .print-question-actions .print-space-presets button[aria-pressed="true"] {
+      background: #fff;
+      color: #0f766e;
+      font-weight: 700;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, .14);
+    }
+    html.embedded .print-question-actions .print-space-hint { margin: 0; color: #7b8794; font-size: 11.5px; line-height: 1.4; }
+    html.embedded .print-question-actions .print-space-hint[data-tone="warn"] { color: #b45309; }
+    html.embedded .print-question-actions .print-full {
+      width: 100%;
+      height: 32px;
+      min-height: 0;
+      padding: 0 10px;
+      border: 1px solid #d7dee6;
+      border-radius: 9px;
+      background: #fff;
+      color: #334155;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s, color .15s, border-color .15s;
+    }
+    html.embedded .print-question-actions .print-full:hover:not(:disabled) {
+      border-color: #0f9b83;
+      background: #f0fbf7;
+      color: #0b7a68;
+    }
+    html.embedded .print-question-actions .print-full[aria-pressed="true"] {
+      border-color: #0f9b83;
+      background: #e8f7f2;
+      color: #0b7a68;
+      font-weight: 600;
+    }
+    html.embedded .print-question-actions .print-figure-quick {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+    html.embedded .print-question-actions .print-figure-quick-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    html.embedded .print-question-actions .print-figure-quick-title { color: #0f766e; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+    html.embedded .print-question-actions .print-figure-quick-reset {
+      min-height: 24px;
+      padding: 2px 6px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: #0f766e;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    html.embedded .print-question-actions .print-figure-quick-reset:hover:not(:disabled) { background: #e8f7f2; }
+    html.embedded .print-question-actions .print-figure-seg {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 2px;
+      padding: 3px;
+      border-radius: 10px;
+      background: #f1f5f9;
+    }
+    html.embedded .print-question-actions .print-figure-seg button { min-height: 28px; padding: 2px 0; font-size: 12px; }
+    html.embedded .print-question-actions .print-figure-seg button[aria-pressed="true"] { border-radius: 7px; }
+    html.embedded .print-question-actions .print-figure-widths { gap: 6px; margin-top: 2px; }
+    html.embedded .print-question-actions .print-figure-width-row { font-size: 12px; }
+    html.embedded .print-question-actions .print-figure-width-name { max-width: 76px; color: #475569; }
+    html.embedded .print-question-actions .print-figure-width-mm { height: 28px; border-color: #d7dee6; border-radius: 7px; }
   </style>
 </head>
 <body>

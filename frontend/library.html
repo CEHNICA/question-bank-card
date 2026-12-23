@@ -321,8 +321,8 @@
           <p class="print-options-note">PDF 按右侧分页保存；Word 可继续编辑。选项过长时自动换行，保留完整内容。「制表位对齐（兼容 EE）」导出的 Word 不建表格，放不下的选项自动改为竖排。</p>
           <details class="print-advanced"><summary>更多排版</summary><div class="print-options-body">
             <label class="print-field">正文字号 <select id="printFontSize"><option value="12" selected>12 磅</option><option value="14">14 磅</option><option value="16">16 磅</option></select></label>
-            <label class="print-field">答题留白 <select id="printAnswerSpace"><option value="auto" selected>智能（解答题 30 毫米、选择题不留白）</option><option value="0">不留白（解答题保底 8 毫米）</option><option value="8">极简（8 毫米）</option><option value="12">少量（12 毫米）</option><option value="30">适中（30 毫米）</option><option value="60">较多（60 毫米）</option></select></label>
-            <p class="print-options-note">默认按题型自动：选择题不留白，解答题留 30 毫米。每一道题都能在“调整单题”里单独设成任意毫米数（解答题至少 8 毫米）。</p>
+            <label class="print-field">答题留白 <select id="printAnswerSpace"><option value="auto" selected>智能（解答题 30 毫米、选择题不留白）</option><option value="0">不留白（0 毫米）</option><option value="8">极简（8 毫米）</option><option value="12">少量（12 毫米）</option><option value="30">适中（30 毫米）</option><option value="60">较多（60 毫米）</option></select></label>
+            <p class="print-options-note">默认按题型自动：选择题不留白，解答题留 30 毫米。每一道题都能在“调整单题”里单独设成任意毫米数（包括解答题设成 0，不留白）。</p>
             <label class="library-toggle switch"><input id="printStudentInfo" type="checkbox" checked><span class="switch-track" aria-hidden="true"></span>姓名、班级与得分栏</label>
           </div></details>
           <details class="print-individual"><summary>调整单题</summary><div class="print-options-body">

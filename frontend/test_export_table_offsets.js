@@ -208,7 +208,7 @@ test("同口径：exam-export.js 与 library.js 量出来的表格位置必须�
 test("兜底：调用方没给实测位置时，导出模块自己量一份", () => {
   const paper = fakePaper([fakeStemBlock({ id: "q1", tables: [fakeTable(17.59)] })]);
   const options = { document: "questions" };
-  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "fillMeasured"],
+  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "measureWholeQuestions", "fillMeasured"],
     { options, paper },
     "globalThis.__out = fillMeasured(options, paper);");
   assert.ok(out.measured_table_offsets && out.measured_table_offsets.q1,
@@ -218,7 +218,7 @@ test("兜底：调用方没给实测位置时，导出模块自己量一份", ()
 test("兜底：调用方自己量过的位置不许被覆盖", () => {
   const paper = fakePaper([fakeStemBlock({ id: "q1", tables: [fakeTable(17.59)] })]);
   const options = { measured_table_offsets: { q1: { stem: [12.5] } } };
-  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "fillMeasured"],
+  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "measureWholeQuestions", "fillMeasured"],
     { options, paper },
     "globalThis.__out = fillMeasured(options, paper);");
   assert.deepEqual(out.measured_table_offsets, { q1: { stem: [12.5] } },

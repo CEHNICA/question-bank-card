@@ -185,6 +185,28 @@
     return columns;
   }
 
+  // 预览里哪几道题是**整道**排在同一页上的（没被跨页切成「续」片）。
+  // 预览的分页器把跨页的题切成 .exam-fragment 片；没有这个标记的题目块，
+  // 就是老师看到的一整道题。Word 排版是静态的，不知道预览怎么分的页 ——
+  // 把名单交给它，它就把这些题的题干 / 配图 / 选项链成同页（放不下整道挪到
+  // 下一页），不会再出现题干留在上一页页底、选项图甩到下一页的「半道题」。
+  function measureWholeQuestions(paper) {
+    const blocks = Array.from(paper.querySelectorAll(".print-question"));
+    const split = new Set(blocks
+      .filter(block => block.classList.contains("exam-fragment"))
+      .map(block => block.dataset.questionId)
+      .filter(Boolean));
+    const whole = [];
+    const seen = new Set();
+    for (const block of blocks) {
+      const id = block.dataset.questionId;
+      if (!id || split.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      whole.push(id);
+    }
+    return whole;
+  }
+
   // 预览里每张图在纸面上实际有多宽（毫米）。预览页是 CSS transform 缩放过的，
   // 量到的矩形是缩放后的尺寸，要除掉缩放系数才是纸面宽度。
   function measureFigureWidths(paper) {
@@ -290,6 +312,7 @@
     if (!Object.hasOwn(options, "measured_figure_widths")) options.measured_figure_widths = measureFigureWidths(paper);
     if (!Object.hasOwn(options, "measured_table_offsets")) options.measured_table_offsets = measureTableOffsets(paper);
     if (!Object.hasOwn(options, "measured_answer_splits")) options.measured_answer_splits = measureAnswerSpaceSplits(paper);
+    if (!Object.hasOwn(options, "measured_whole_questions")) options.measured_whole_questions = measureWholeQuestions(paper);
     return options;
   }
 
@@ -636,6 +659,13 @@
         }
         options.measured_answer_splits = kept;
       }
+      // 预览量到的「整题同页」名单同理：只留这次选中的题，编号去重。
+      if (options.measured_whole_questions !== undefined) {
+        const values = Array.isArray(options.measured_whole_questions) ? options.measured_whole_questions : [];
+        options.measured_whole_questions = Array.from(new Set(
+          values.filter(id => typeof id === "string" && selectedIds.has(id))
+        ));
+      }
       if (options.answer_space_overrides) options.answer_space_overrides = Object.fromEntries(Object.entries(options.answer_space_overrides)
         .filter(([id, value]) => selectedIds.has(id)
           && (["none", "small", "medium", "large", "auto"].includes(value)
@@ -695,5 +725,5 @@
   return Object.freeze({ serializeField, serializeFields, selectedAnswer, fileName, paperGroups, paperOrder,
     HANDOUT_INDENT_STEP_MM, HANDOUT_MAX_DEPTH, handoutEntries,
     shortSectionLabel, sectionHeading, DEFAULT_TYPE_SCORES, formatScore, questionScore, totalExamScore,
-    studentHeaderText, questionScorePrefix, download, previewPaper, fillMeasured, measureOptionColumns, measureFigureWidths });
+    studentHeaderText, questionScorePrefix, download, previewPaper, fillMeasured, measureOptionColumns, measureWholeQuestions, measureFigureWidths });
 });

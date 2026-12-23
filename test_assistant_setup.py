@@ -495,6 +495,33 @@ class SetupAgentsTests(unittest.TestCase):
         agents_again = {item["agent"]: item for item in second["agents"]}
         self.assertEqual(agents_again["claude_code"]["status"], "already_linked")
 
+    def test_canonical_skill_sync_backs_up_user_changes_instead_of_deleting(self):
+        canonical = self.root / "data" / "skills" / "tiyouju"
+        first = setup.sync_canonical_skill(self.source, canonical)
+        self.assertEqual(first["status"], "synced")
+        self.assertIsNone(first["backup"])
+        (canonical / "references" / "commands.md").write_text("user edit\n", encoding="utf-8")
+        (canonical / "notes").mkdir()
+        (canonical / "notes" / "我的笔记.md").write_text("keep me\n", encoding="utf-8")
+
+        second = setup.sync_canonical_skill(self.source, canonical)
+        self.assertEqual(second["status"], "synced")
+        backup = Path(second["backup"])
+        self.assertTrue(backup.is_dir())
+        self.assertEqual(backup.parent, canonical.parent)
+        self.assertIn("tiyouju.backup-", backup.name)
+        self.assertEqual((backup / "references" / "commands.md").read_text(encoding="utf-8"), "user edit\n")
+        self.assertEqual((backup / "notes" / "我的笔记.md").read_text(encoding="utf-8"), "keep me\n")
+        self.assertEqual((canonical / "references" / "commands.md").read_text(encoding="utf-8"), "tiyouju skill\n")
+        self.assertFalse((canonical / "notes").exists())
+        self.assertFalse(list(canonical.parent.glob(".tiyouju-old-*")))
+
+        again = setup.sync_canonical_skill(self.source, canonical)
+        self.assertEqual(again["status"], "up_to_date")
+        self.assertIsNone(again["backup"])
+        report = setup.format_setup_agents_report({"canonical": second, "agents": [], "mcp": [], "path": {}})
+        self.assertIn(str(backup), report)
+
     def test_ensure_user_path_appends_once_and_ignores_trailing_slash(self):
         stored = {"val": "C:\\Windows\\System32;D:\\Existing\\", "type": 2}
         broadcasts = []

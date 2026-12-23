@@ -293,7 +293,6 @@
     const overlayIds = [
       "quickLookModal",
       "basketExportModal",
-      "basketPreviewModal",
       "eaglePreferencesModal",
       "tagManagerModal",
       "dedupCenterModal",

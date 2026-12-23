@@ -7,6 +7,7 @@ import math
 import mimetypes
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,6 +57,7 @@ GUIDE_FILES = (
     "SKILL.md",
     "references/assistant-operations.md",
     "references/intake-review.md",
+    "references/fast-intake.md",
     "references/library-operations.md",
     "references/commands.md",
     "references/question-workflow.md",
@@ -67,6 +69,12 @@ GUIDE_FILES = (
 EXIT_ERROR = 1
 EXIT_NOT_RUNNING = 2
 EXIT_NEEDS_USER = 3
+
+# 偶发的 500/502/503/504 多是后台正占着 SQLite（别的会话在写库）或请求没走完，
+# 等一两秒重试通常就过了 —— 以前要助手自己写循环 sleep 重试，现在 Client 默认重试。
+# 想关掉：设环境变量 TIYOUJU_RETRIES=0。
+TRANSIENT_HTTP = {500, 502, 503, 504}
+RETRY_DELAYS = (1.0, 2.0)
 
 
 class CliError(Exception):
@@ -107,30 +115,48 @@ class Client:
         self.url = (url or base_url()).rstrip("/")
         self.agent = agent
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            self.retries = max(0, int(os.environ.get("TIYOUJU_RETRIES", "2")))
+        except ValueError:
+            self.retries = 2
 
     def _open(self, request: urllib.request.Request, timeout: float):
-        try:
-            return self.opener.open(request, timeout=timeout)
-        except urllib.error.HTTPError as error:
-            payload: dict = {}
+        for attempt in range(self.retries + 1):
             try:
-                loaded = json.loads(error.read().decode("utf-8"))
-                if isinstance(loaded, dict):
-                    payload = loaded
-            except (ValueError, UnicodeDecodeError, AttributeError):
-                payload = {}
-            # 错误体不一定叫 error：连接测试失败时后端返回的是完整的探测结果，
-            # 真正的原因在 message 里。先认 error，再认 message，别丢成人话之外的东西。
-            message = payload.get("error") or payload.get("message")
-            error_code = payload.get("code") if isinstance(payload.get("code"), str) else ""
-            details = {key: value for key, value in payload.items() if key not in {"error", "message", "code"}}
-            raise CliError(
-                str(message) if message else f"题有据返回错误 {error.code}", error_code=error_code, details=details
-            ) from None
-        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
-            raise CliError(
-                f"连不上题有据（{self.url}）。软件没有打开的话，运行 `tiyouju start`。", EXIT_NOT_RUNNING
-            ) from error
+                return self.opener.open(request, timeout=timeout)
+            except urllib.error.HTTPError as error:
+                if error.code in TRANSIENT_HTTP and attempt < self.retries:
+                    delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+                    try:
+                        error.close()
+                    except OSError:
+                        pass
+                    print(
+                        f"题有据暂时返回 {error.code}，{delay:g} 秒后重试（{attempt + 1}/{self.retries}）…",
+                        file=sys.stderr,
+                    )
+                    time.sleep(delay)
+                    continue
+                payload: dict = {}
+                try:
+                    loaded = json.loads(error.read().decode("utf-8"))
+                    if isinstance(loaded, dict):
+                        payload = loaded
+                except (ValueError, UnicodeDecodeError, AttributeError):
+                    payload = {}
+                # 错误体不一定叫 error：连接测试失败时后端返回的是完整的探测结果，
+                # 真正的原因在 message 里。先认 error，再认 message，别丢成人话之外的东西。
+                message = payload.get("error") or payload.get("message")
+                error_code = payload.get("code") if isinstance(payload.get("code"), str) else ""
+                details = {key: value for key, value in payload.items() if key not in {"error", "message", "code"}}
+                raise CliError(
+                    str(message) if message else f"题有据返回错误 {error.code}", error_code=error_code, details=details
+                ) from None
+            except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
+                raise CliError(
+                    f"连不上题有据（{self.url}）。软件没有打开的话，运行 `tiyouju start`。", EXIT_NOT_RUNNING
+                ) from error
+        raise CliError("题有据返回错误 500")  # pragma: no cover - loop always returns or raises
 
     def get(self, path: str, timeout: float = 30) -> dict:
         request = urllib.request.Request(self.url + path, headers={"X-QB-Request": "1"})

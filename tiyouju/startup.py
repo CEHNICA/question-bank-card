@@ -355,6 +355,7 @@ def cmd_skill_pack(_client, args) -> dict:
 
 SKILL_TOPICS = {
     "start": "SKILL.md",
+    "fast": "references/fast-intake.md",
     "connect": "references/assistant-operations.md",
     "intake": "references/intake-review.md",
     "library": "references/library-operations.md",

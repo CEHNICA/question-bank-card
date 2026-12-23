@@ -5464,6 +5464,26 @@ $("selectedViewCount").textContent = String(state.basket.length);
     return columns;
   }
 
+  // 预览里哪几道题是整道排在同一页的（没被跨页切成 .exam-fragment 续片）。
+  // 交给 Word：这些题的题干 / 配图 / 选项要链成同页，排不下就整道挪到下一页，
+  // 不能像原来那样把题干留在页底、选项图甩到下一页。口径与 exam-export.js 一致。
+  function measuredWholeQuestions() {
+    const blocks = Array.from(ui.paper.querySelectorAll(".print-question"));
+    const split = new Set(blocks
+      .filter(block => block.classList.contains("exam-fragment"))
+      .map(block => block.dataset.questionId)
+      .filter(Boolean));
+    const whole = [];
+    const seen = new Set();
+    for (const block of blocks) {
+      const id = block.dataset.questionId;
+      if (!id || split.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      whole.push(id);
+    }
+    return whole;
+  }
+
   // 预览里每张图在纸面上实际有多宽（毫米）。老师核对的是屏幕，Word 必须照这个宽度排：
   // 选项里的图会被选项栏宽收口（栏里放不下的图缩到栏宽为止），Word 那边不知道这件事，
   // 照 150dpi 自然尺寸排 —— 屏幕上核对过的那张图，拿到手却大了一圈。
@@ -6163,7 +6183,7 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     $("printIndividualSpace").title = !item ? "先在上面选一道题，才能逐题调整"
       : $("printDocument").value === "answers" ? "输出内容选了「答案与解析」，卷上没有做题的空白"
       : ($("printDocument").value === "combined" && $("printAnswerLayout").value === "inline") ? "答案紧跟在题目后面，不留做题的空白"
-      : "这一题在卷面上留多少空白给学生写过程（解答题至少 8 毫米）";
+      : "这一题在卷面上留多少空白（毫米）给学生写过程（填 0 就是不留白）";
     $("printIndividualBreak").title = !item ? "先在上面选一道题，才能逐题调整"
       : id === printState.firstQuestion ? "第一题本来就在第一页，不用再另起一页"
       : "让这道题从新的一页开始印";
@@ -6571,11 +6591,11 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
       else delete printState.optionOverrides[item.id];
       markDraftDirty(); renderPrint(items);
     });
-    // 留白以毫米为单位。每一道题都能调（不再只有解答题）；解答题有 8 毫米下限。
+    // 留白以毫米为单位。每一道题都能调；解答题也可以调到 0（不再强制保底 8 毫米）。
     // 口径与 ExamLayout.answerSpace() 一致：这里自己算一遍当前值，是因为调整菜单
     // 挂的是题号，取值不能依赖整卷设置；引擎不在手边时用同一套算法兜底。
     const isFreeResponse = item.question_type === "free_response";
-    const spaceFloor = isFreeResponse ? 8 : 0;
+    const spaceFloor = 0;
     const spaceGlobalRaw = $("printAnswerSpace")?.value ?? "auto";
     const spaceGlobal = spaceGlobalRaw === "auto" ? "auto"
       : (Number.isFinite(Number(spaceGlobalRaw)) ? Math.max(0, Math.min(200, Number(spaceGlobalRaw))) : 0);
@@ -6653,7 +6673,7 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
       button.setAttribute("aria-pressed", String(!spaceFollowing && Number(button.dataset.mm) === spaceValue));
     });
     spaceHint.textContent = spaceDisabled ? "这份卷子不留答题空间。"
-      : `${spaceFollowing ? "跟随全卷" : "本题单独设定"}：${spaceValue} 毫米${isFreeResponse ? "（解答题至少 8 毫米）" : ""}。`;
+      : `${spaceFollowing ? "跟随全卷" : "本题单独设定"}：${spaceValue} 毫米。`;
     spaceInput.addEventListener("change", () => applySpace(spaceInput.value));
     spaceWrap.append(spaceRow, spacePresets, spaceHint);
     const pageBreak = node("button", "", printState.questionBreaks.includes(item.id) ? "取消另起页" : "另起一页");
@@ -6799,7 +6819,8 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
       // 带上预览量到的表格位置：表在屏幕上的横向位置随题干长度变，Word 照这个位置摆。
       // 带上预览量到的留白分段：留白在页底会被切开，续页上还要打「第 N 题答题区（续）」，
       // Word 自己算不出该在哪儿切，只能照这个分段写。
-      const options = { ...currentPrintOptions(), option_columns: measuredOptionColumns(), measured_figure_widths: measuredFigureWidths(), measured_table_offsets: measuredTableOffsets(), measured_answer_splits: measuredAnswerSpaceSplits() };
+      // 带上预览量到的整题同页名单：预览里整道在一页的题，Word 也不许拆成半道。
+      const options = { ...currentPrintOptions(), option_columns: measuredOptionColumns(), measured_figure_widths: measuredFigureWidths(), measured_table_offsets: measuredTableOffsets(), measured_answer_splits: measuredAnswerSpaceSplits(), measured_whole_questions: measuredWholeQuestions() };
       if ((format === "print" || format === "pdf") && printState.layoutError) throw new Error(printState.layoutError);
       if ((format === "print" || format === "pdf") && printState.tooWide) throw new Error("有公式超出 A4 正文，请调整本次字号或导出 Word 继续排版");
       if (format === "print") {

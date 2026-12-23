@@ -289,15 +289,19 @@ class ExportOoxmlTests(ExportFixture, TestCase):
                     self.assertEqual(order_problems(data, PARAGRAPH_CONTAINERS), [], "段落属性顺序不合规")
 
     def test_table_properties_keep_the_schema_order(self):
-        """Tables carry their own fixed sequence too (borders, cell widths, rows)."""
+        """Tables carry their own fixed sequence too (borders, cell widths, rows).
+
+        只有命题内容本身带的真表格（题干里的数据表）还会写 <w:tbl>；选择题选项
+        自 3.8.8 起一律走制表位，不再出现在这里。
+        """
         publications, fields = self._paper()
         for layout in ("auto", "four"):
             with self.subTest(layout=layout):
                 data = self._export(publications, fields, print_options={"option_layout": layout})
                 self.assertEqual(order_problems(data, TABLE_CONTAINERS), [], "表格属性顺序不合规")
 
-    def test_the_option_table_borders_sit_before_the_table_look(self):
-        """The compact option table writes w:tblBorders; it has a fixed place."""
+    def test_no_option_layout_writes_an_option_table(self):
+        """自 3.8.8 起任何选项布局都不再建 <w:tbl>：EE（EduEditer）会把表格套成黑框。"""
         choice = self.publication(
             stem="下列说法正确的是（　　）",
             kind="single_choice",
@@ -316,17 +320,35 @@ class ExportOoxmlTests(ExportFixture, TestCase):
                 "options.D": field("第四项"),
             }
         }
-        data = self._export(choice, fields, print_options={"option_layout": "four"})
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            root = etree.fromstring(archive.read("word/document.xml"))
-        tables = list(root.iter("{%s}tbl" % NS["w"]))
-        self.assertTrue(tables, "选择题应当排成一张表")
+        for layout in ("auto", "four", "two", "vertical", "tab"):
+            with self.subTest(layout=layout):
+                data = self._export(choice, fields, print_options={"option_layout": layout})
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    root = etree.fromstring(archive.read("word/document.xml"))
+                tables = list(root.iter("{%s}tbl" % NS["w"]))
+                self.assertEqual(tables, [], f"「{layout}」不能再写出选项表格")
+
+    def test_the_historical_option_table_borders_sit_before_the_table_look(self):
+        """历史表格写入函数（导出主链路已不用它，保留给直接调用方）：w:tblBorders 必须排在 w:tblLook 之前。"""
+        from docx import Document
+
+        item = {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "fields": {
+                f"options.{letter}": [{"type": "text", "segments": [{"type": "text", "raw": text}]}]
+                for letter, text in {"A": "第一项", "B": "第二项", "C": "第三项", "D": "第四项"}.items()
+            },
+            "images": [],
+        }
+        document = Document()
+        export._write_compact_options(document, item, 12, 4)
+        tables = list(document.element.body.iter("{%s}tbl" % NS["w"]))
+        self.assertTrue(tables, "历史表格路径应当真的写出了表格")
         for table in tables:
             names = [local_name(child) for child in table.find("{%s}tblPr" % NS["w"])]
-            if "tblBorders" in names:
-                self.assertLess(
-                    names.index("tblBorders"), names.index("tblLook"), "w:tblBorders 必须排在 w:tblLook 之前"
-                )
+            self.assertIn("tblBorders", names)
+            self.assertIn("tblLook", names)
+            self.assertLess(names.index("tblBorders"), names.index("tblLook"), "w:tblBorders 必须排在 w:tblLook 之前")
 
     def test_a_formula_the_converter_rejects_degrades_instead_of_losing_the_paper(self):
         """A formula the third-party converter cannot read must not fail the export.

@@ -328,6 +328,13 @@ def images_dir(paper: dict, out: str | None) -> Path:
 def card_detail(client: Client, paper_ref: str, card_ref: str, out: str | None = None, images: bool = True) -> dict:
     paper = find_paper(client, paper_ref)
     detail = paper_detail(client, paper)
+    return card_detail_from_detail(client, detail, card_ref, out=out, images=images)
+
+
+def card_detail_from_detail(
+    client: Client, detail: dict, card_ref: str, out: str | None = None, images: bool = True
+) -> dict:
+    """Same as ``card_detail`` but reuses an already-loaded paper detail (多题一次导出时少查几遍库)."""
     question = find_card(detail, card_ref)
     reads = question.get("reads") or {}
     result = {
@@ -376,10 +383,26 @@ def card_detail(client: Client, paper_ref: str, card_ref: str, out: str | None =
 
 
 def cmd_show(client: Client, args) -> dict:
-    return card_detail(client, args.paper, args.card, args.out, images=not args.no_images)
+    raw = getattr(args, "card", None)
+    refs = [str(ref).strip() for ref in raw if str(ref).strip()] if isinstance(raw, (list, tuple)) else [str(raw)]
+    if len(refs) == 1:
+        return card_detail(client, args.paper, refs[0], args.out, images=not args.no_images)
+    # 多题一次看：试卷详情只取一次，逐题导出原卷裁片/候选图编号/配图。
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    cards = [
+        card_detail_from_detail(client, detail, ref, out=args.out, images=not args.no_images)
+        for ref in refs
+        if ref
+    ]
+    return {"paper": paper_summary(detail["paper"]), "cards": cards}
 
 
 def show_card(result: dict) -> str:
+    if isinstance(result.get("cards"), list):
+        paper = result.get("paper") or {}
+        header = f"{short(paper.get('id', ''))} {paper.get('name', '')}：共 {len(result['cards'])} 道题".strip()
+        return header + "\n\n" + "\n\n".join(show_card(card) for card in result["cards"])
     lines = [
         f"第 {result['number']} 题 #{result['id']}  {TYPES.get(result['type'], result['type'])}  "
         f"{approval_label(result) or STATES.get(result['state'], result['state'])}"
@@ -1134,9 +1157,14 @@ def cmd_figures(client: Client, args) -> dict:
 
     from_file = getattr(args, "from_file", None)
     direct_items = getattr(args, "items", None)
+    raw_card = getattr(args, "card", None)
+    if isinstance(raw_card, (list, tuple)):
+        card_refs = [str(ref).strip() for ref in raw_card if str(ref).strip()]
+    else:
+        card_refs = [str(raw_card).strip()] if raw_card else []
     if from_file or direct_items is not None:
         if (
-            getattr(args, "card", None)
+            card_refs
             or getattr(args, "use", None)
             or getattr(args, "keep", False)
             or getattr(args, "none", False)
@@ -1172,12 +1200,59 @@ def cmd_figures(client: Client, args) -> dict:
         resp = client.post(f"/api/papers/{paper['id']}/figure-layout-batch", batch_body)
         return {"batch": True, "saved": int(resp.get("succeeded") or 0) > 0, "paper": paper_summary(paper), **resp}
 
-    card_ref = getattr(args, "card", None)
-    if not card_ref:
+    if not card_refs:
         raise CliError("请指定题号（或用 --from-file 批量提交整卷配图排版）。")
+    if len(card_refs) > 1:
+        # 一次确认多道题「没有配图」：只允许 --none，别的配图动作仍是一题一调。
+        if not getattr(args, "none", False):
+            raise CliError("多个题号只在 --none 批量确认无图时支持；--use/--keep/--replace-figure 请一次传一个题号。")
+        if (
+            getattr(args, "use", None)
+            or getattr(args, "keep", False)
+            or getattr(args, "replace_figure", None)
+            or getattr(args, "add_figure", None)
+            or getattr(args, "caption", None)
+            or getattr(args, "width", None)
+            or getattr(args, "mode", None)
+            or getattr(args, "align", None)
+            or getattr(args, "after", None)
+            or getattr(args, "row", None)
+            or getattr(args, "number", None)
+            or getattr(args, "span_columns", None)
+        ):
+            raise CliError("--none 批量确认无图不能同时带配图选用、换图或版式参数。")
+        detail = paper_detail(client, paper)
+        results: list[dict] = []
+        for ref in card_refs:
+            try:
+                question = find_card(detail, ref)
+                resp = client.post(
+                    f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag}
+                )
+                saved = resp["question"]
+                results.append(
+                    {
+                        "card": ref,
+                        "ok": True,
+                        **card_summary(saved),
+                        "figure_reason": (saved.get("figure_review") or {}).get("reason", ""),
+                    }
+                )
+            except CliError as error:
+                results.append({"card": ref, "ok": False, "error": str(error)})
+        updated = sum(1 for item in results if item["ok"])
+        return {
+            "batch": True,
+            "action": "confirm_no_figure",
+            "saved": updated > 0,
+            "updated": updated,
+            "failed": len(results) - updated,
+            "paper": paper_summary(detail["paper"]),
+            "results": results,
+        }
 
     detail = paper_detail(client, paper)
-    question = find_card(detail, card_ref)
+    question = find_card(detail, card_refs[0])
     captions = parse_captions(getattr(args, "caption", None))
     widths = parse_indexed_values(getattr(args, "width", None), "--width", split_commas=True)
     modes = parse_indexed_values(getattr(args, "mode", None), "--mode", split_commas=True)
@@ -1370,6 +1445,18 @@ def cmd_figures(client: Client, args) -> dict:
 
 
 def show_figures(result: dict) -> str:
+    if result.get("batch") and result.get("action") == "confirm_no_figure":
+        lines = [
+            f"批量确认无图：成功 {result.get('updated', 0)} 道"
+            + (f"，失败 {result.get('failed', 0)} 道" if result.get("failed") else "")
+            + "。"
+        ]
+        for item in result.get("results") or []:
+            if item.get("ok"):
+                lines.append(f"  第 {item.get('number')} 题 #{item.get('id')}：已确认无图")
+            else:
+                lines.append(f"  ! 题 {item.get('card')}：{item.get('error')}")
+        return "\n".join(lines)
     if result.get("batch"):
         lines = [
             f"批量配图排版完成：成功 {result.get('succeeded', 0)} 条，失败 {result.get('failed', 0)} 条"

@@ -12,6 +12,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 - `--json`：输出 JSON。出错时输出 `{"error": "原因", "code": 退出码}`。
 - `--agent 名字`：你是谁。会显示在“××通过”上，默认是“AI 助手”。也可以设环境变量 `TIYOUJU_AGENT`。
 
+偶发 HTTP 500/502/503/504（多为别的会话正占着库）时，客户端自动等 1 秒、2 秒各重试一次（共 2 次，stderr 会提示）；不用自己写 `Start-Sleep` 重试循环。设 `TIYOUJU_RETRIES=0` 可关闭。
+
 退出码：`0` 成功，`1` 出错，`2` 题有据没打开，`3` 需要使用者处理。
 
 `<试卷>` 可以写：试卷编号（前 8 位就够）、`latest`（最近上传的一份），或者名字里的一段。
@@ -37,10 +39,10 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `confirm-structure <试卷> [--wait]` | 任务因题号重启/疑似合订卷停在 `needs_grouping` 时，确认属于同一份资料（先看 `structure.suggested_scopes`），按建议分组继续切题；重复题号分属不同题组；确实是多份资料交用户拆分 |
 | `read-cuts <试卷> [题号…] [--wait]` | 将已切好但仍是原图状态（`source_image`）的题卡提交给内置看图模型队列识读；**普通试卷默认不传题号一次转全部，不要中途问使用者**；`--wait` 可能提前返回，转完用 `cards --summary` 看 `source_image_mode=0` 确认 |
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
-| `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
+| `show <试卷> <题号> [<题号>…] [--out 文件夹] [--no-images]` | 一道或几道题的全部信息；原卷截图、候选图编号截图、配图都存成 PNG。多个题号可一次传（如 `show 期中 3 5 12`），试卷详情只查一次、裁片一次导出 |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
 | `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过拒绝已入库题（已入库题请用 `propose`） |
-| `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
+| `figures <试卷> <题号>… [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] …` | 配图与版式；**多个题号只能配合 `--none` 一次批量确认无图**（如 `figures 期中 16 8 10 13 17 18 --none`，逐题报告成功/失败），其余动作一次一个题号。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本；**可重复传多个**，如 `--replace-figure 1=A.png --replace-figure 2=B.png`，同一次写完多张），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
 | `figures-export (--folder 文件夹 \| --question 题目编号) [--out 目录]` | 批量导出一个题库文件夹（或一道入库题）的原配图到 `原图/`，生成 `manifest.json`、空的 `清稿/` 与使用说明；只读不改题库。MCP：`export_question_figures` |
 | `figures-apply --manifest 清单.json [--dir 清稿目录] [--only 编号…] [--apply]` | 把处理后的图片批量回填题库：默认只预览，`--apply` 才替换并生成新版本（保留旧版本、原图注/槽位/版式）；未变化自动跳过，导出后题库配图有变会报冲突跳过。MCP：`apply_question_figures` |
 | `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
@@ -82,7 +84,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题。用 `skill --help` 查主题名 |
+| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速录卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
 | `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
 | `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 已注册的核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
@@ -340,7 +342,7 @@ tiyouju layout undo latest --json
 - `cut_questions(paper, questions, replace_scope="none", ...)`：助手批量切题，双轨支持直接录入文字或保留原图；严格保护已通过/已入库/已编辑题卡，支持撤销。
 - `edit_question_layout(paper, action="regions"|"renumber"|"split"|"merge"|"undo", ...)`：微调原卷范围、改号、拆合或撤销布局/批量切题操作。
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
-- `list_cards(paper, filter, summary)`、`show_card(paper, card)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要
+- `list_cards(paper, filter, summary)`、`show_card(paper, card | cards)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要；`cards` 数组一次看多道题（如 `cards=["3","5","12"]`，试卷详情只查一次，图片一并返回）
 - `batch_fix_cards(paper, items, force=false)`：批量修改多道草稿题（单次最多 500 条），逐条返回成功/失败明细并严格拒绝已入库题（`published_card_readonly`）
 - `fix_card(paper, card, stem, options, type, answer, analysis, origin, section, links, clear_links)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录；`links` 设置参考链接，`clear_links=true` 清空
 - `set_question_links(ref, links, clear_links)`：查看或设置已入库题的参考链接；不改题面、不生成新版本
@@ -348,7 +350,7 @@ tiyouju layout undo latest --json
 - `export_question_annotations(path)`、`import_question_annotations(path, overwrite=false, dry_run=true)`：轻量导出/导入名称、备注和链接；默认只预览导入
 - `clear_ai_answers(questions | paper | group_id | all, apply=false)`：批量清除 AI 参考答案，默认只预览；执行留批次
 - `regroup_questions(refs, group_id | group_title, dry_run=false)`、`undo_metadata_batch(batch_id)`：变更已入库题的题组归属（保留审核状态），或整批撤销清除/改组
-- `set_figures(paper, card, use | keep | none | replace_figure | add_figure, captions, widths, modes, aligns, anchors, rows, numbers, span_columns, paper_size, columns, from_file, items)`：处理配图与版式。单题可传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`（与 UI 共用清洗语义；同参幂等；越界宽度/未命中锚点/A3 跨栏 wrap 直接报错并返回错误码与候选）；`replace_figure`（如 `{"1":"C:/clean.png"}`）用本地图片替换配图、`add_figure`（如 `{"stem":"C:/clean.png"}`）新增本地配图，可同次传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`/`span_columns`/`captions` 一次生效，已入库题单次生成新版本；整卷批量可省 `card` 传 `items` 或 `from_file` 并支持 `edit_question_layout(action="undo")` 整批回滚
+- `set_figures(paper, card | cards, use | keep | none | replace_figure | add_figure, captions, widths, modes, aligns, anchors, rows, numbers, span_columns, paper_size, columns, from_file, items)`：处理配图与版式。**`cards` 数组 + `none=true` 可一次确认多道题无图**（如 `cards=["8","10","13"], none=true`；其余动作一次一个 `card`）。单题可传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`（与 UI 共用清洗语义；同参幂等；越界宽度/未命中锚点/A3 跨栏 wrap 直接报错并返回错误码与候选）；`replace_figure`（如 `{"1":"C:/clean.png"}`）用本地图片替换配图、`add_figure`（如 `{"stem":"C:/clean.png"}`）新增本地配图，可同次传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`/`span_columns`/`captions` 一次生效，已入库题单次生成新版本；整卷批量可省 `card` 传 `items` 或 `from_file` 并支持 `edit_question_layout(action="undo")` 整批回滚
 - `export_question_figures(folder | question, out_dir)`：只读导出一个题库文件夹（`folder` 名称/ID 或 `paper:`/`book:`）或一道入库题的全部配图到 `out_dir` 的 `原图/`，生成 `manifest.json` 与空的 `清稿/`；不改题库
 - `apply_question_figures(manifest, from_dir, only, apply=false)`：把 `清稿/`（或 `from_dir`）里处理好的图片批量回填；默认只预览不写入，`apply=true` 才替换并给每题生成新版本（保留旧版本与原图注/槽位/版式）；`only` 可按配图编号或题目编号筛选
 - `get_figure_layout(paper, card)`：只读读回本题每张配图的 `index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption` 及锚点候选

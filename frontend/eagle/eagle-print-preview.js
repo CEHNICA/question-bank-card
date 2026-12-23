@@ -25,6 +25,32 @@
   const CHANNEL_OVERRIDES = "qbc:eagle-print-preview-overrides";
   // 预留：父页打开单题答案编辑 —— "qbc:eagle-print-preview-open-solution"
 
+  // 嵌在组卷工作台右侧的 iframe 里：父页头部已经有状态徽章，内部状态条收起来。
+  const EMBEDDED = window.parent !== window;
+  if (EMBEDDED && document.documentElement) document.documentElement.classList.add("embedded");
+
+  // 工作台右栏被拖窄 / 拉宽（改窗口大小、分屏）时，纸面跟着重新缩放，别卡在旧比例。
+  let scaleRaf = 0;
+  function rescalePaper() {
+    cancelAnimationFrame(scaleRaf);
+    scaleRaf = requestAnimationFrame(() => {
+      const paper = document.getElementById("previewPaper");
+      if (paper && paper.dataset.pageCount && window.ExamLayout && typeof window.ExamLayout.scale === "function") {
+        window.ExamLayout.scale(paper);
+      }
+    });
+  }
+  window.addEventListener("resize", rescalePaper);
+
+  // 「调整」面板开着时滚走了，就把面板收起来（免得一张浮层追在视口外飘着）。
+  window.addEventListener("scroll", () => {
+    document.querySelectorAll(".print-question-tools[open]").forEach(tools => {
+      const rect = tools.getBoundingClientRect();
+      const viewportH = window.innerHeight || document.documentElement.clientHeight;
+      if (rect.bottom < 0 || rect.top > viewportH) tools.open = false;
+    });
+  }, { passive: true });
+
   function node(tag, className, text) {
     const element = document.createElement(tag);
     if (className) element.className = className;
@@ -102,11 +128,9 @@
     return row;
   }
 
-  // 留白以毫米为单位。每一道题都能调（不再只有解答题）；解答题有硬下限。
+  // 留白以毫米为单位，每一道题都能调（解答题也可以调到 0，不再强制保底）。
   function spaceControl(item, number, options) {
     const Layout = window.ExamLayout || {};
-    const isFree = item.question_type === "free_response";
-    const floor = isFree ? (Layout.FREE_RESPONSE_MIN || 8) : 0;
     const max = Layout.SPACE_MAX || 200;
     const disabled = options.document === "answers"
       || (options.document === "combined" && options.answer_layout === "inline");
@@ -142,13 +166,8 @@
       if (disabled) return;
       const requested = Math.round(Number(mm));
       if (!Number.isFinite(requested)) return;
-      let value = Math.max(0, Math.min(max, requested));
-      if (isFree && value < floor) {
-        value = floor;
-        state.notes[item.id] = `解答题至少留 ${floor} 毫米，已自动补足。`;
-      } else {
-        delete state.notes[item.id];
-      }
+      const value = Math.max(0, Math.min(max, requested));
+      delete state.notes[item.id];
       state.overrides.answer_space_overrides[item.id] = value;
       pushOverrides();
       render();
@@ -206,12 +225,16 @@
     return wrap;
   }
 
-  // 逐题调整：选项排版 / 解答留白 / 另起一页。
+  // 逐题调整：选项排版 / 解答留白 / 另起一页 / 配图排布。
   // 改动只落在这一次组卷，不动题库原题 —— 和旧版预览里的「调整」一个口径。
   function questionTools(item, number, options) {
     const tools = node("details", "print-question-tools no-print");
-    const toggle = node("summary", "", "调整");
+    const toggle = node("summary", "");
     toggle.setAttribute("aria-label", `第 ${number} 题排版操作`);
+    const tuneIcon = node("span", "pq-tune-icon");
+    tuneIcon.setAttribute("aria-hidden", "true");
+    tuneIcon.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4.5h6.2M11.6 4.5H14M2 11.5h2.4M7.8 11.5H14"/><circle cx="10" cy="4.5" r="1.7"/><circle cx="6.1" cy="11.5" r="1.7"/></svg>';
+    toggle.append(tuneIcon, node("span", "", "调整"));
     tools.append(toggle);
 
     const actions = node("div", "print-question-actions");
@@ -443,16 +466,62 @@
       figurePanel.append(widthList);
     }
 
-    actions.append(layout, space, pageBreak);
+    const basics = node("div", "pq-section");
+    const layoutRow = node("div", "pq-row");
+    layoutRow.append(node("span", "pq-label", "选项"), layout);
+    layoutRow.hidden = Boolean(layout.hidden);
+    const pageRow = node("div", "pq-row");
+    pageRow.append(node("span", "pq-label", "分页"), pageBreak);
+    basics.append(layoutRow, space, pageRow);
+    actions.append(basics);
     if (figurePanel) actions.append(figurePanel);
     tools.append(actions);
     // 改完重排版，面板别自己合上。
     if (state.openTools.has(item.id)) tools.open = true;
     tools.addEventListener("toggle", () => {
-      if (tools.open) state.openTools.add(item.id);
-      else state.openTools.delete(item.id);
+      if (tools.open) {
+        state.openTools.add(item.id);
+        // 同一时间只留一块「调整」面板开着，不然几张浮层叠在一起根本看不清。
+        document.querySelectorAll(".print-question-tools[open]").forEach(other => {
+          if (other !== tools) other.open = false;
+        });
+        placeTools(tools);
+      } else {
+        state.openTools.delete(item.id);
+      }
     });
     return tools;
+  }
+
+  // 面板放不下时翻到按钮上方（classic library.css 里 .print-question-tools.opens-up 已经这么写）；
+  // 上下都放不全就限高、面板自己滚 —— 绝不让它顶出视口被切掉半截。
+  function placeTools(tools) {
+    tools.classList.remove("opens-up");
+    const panel = tools.querySelector(".print-question-actions");
+    if (panel) { panel.style.maxHeight = ""; panel.style.overflowY = ""; }
+    requestAnimationFrame(() => {
+      if (!tools.open) return;
+      const actions = tools.querySelector(".print-question-actions");
+      if (!actions) return;
+      const viewportH = window.innerHeight || document.documentElement.clientHeight;
+      const sum = tools.getBoundingClientRect();
+      const gap = 8, margin = 10;
+      const below = viewportH - sum.bottom - gap - margin;
+      const above = sum.top - gap - margin;
+      const height = actions.offsetHeight;
+      if (height <= below || below >= above) {
+        if (height > below) {
+          actions.style.maxHeight = `${Math.max(140, Math.floor(below))}px`;
+          actions.style.overflowY = "auto";
+        }
+        return;
+      }
+      tools.classList.add("opens-up");
+      if (height > above) {
+        actions.style.maxHeight = `${Math.max(140, Math.floor(above))}px`;
+        actions.style.overflowY = "auto";
+      }
+    });
   }
 
   function pushOverrides() {
@@ -492,15 +561,61 @@
     }
   }
 
+  // 重排版别把用户读到的位置弄丢：记下视口顶端压着的那道题（含续页那一块）和它离视口顶的位移，
+  // 新排版换上去之后再把同一道题放回原处。以前 render() 开头就把 #previewPaper 清空，
+  // iframe 的滚动位置掉回 0——改一个留白数字就被甩回卷首。
+  function captureScrollAnchor(paper) {
+    const scroller = document.scrollingElement || document.documentElement;
+    const top = scroller ? scroller.scrollTop : 0;
+    const anchor = { id: "", continuation: false, offset: 0, top };
+    if (!paper) return anchor;
+    let best = null;
+    let bestTop = -Infinity;
+    paper.querySelectorAll(".print-question, .print-answer-row").forEach(el => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      if (rect.top <= 2 && rect.top > bestTop && rect.bottom > 2) {
+        best = el;
+        bestTop = rect.top;
+      }
+    });
+    if (!best) return anchor;
+    anchor.id = best.dataset.questionId || "";
+    anchor.continuation = best.dataset.continuation === "1";
+    anchor.offset = 2 - bestTop;
+    return anchor;
+  }
+
+  function restoreScrollAnchor(paper, anchor) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return;
+    if (anchor && anchor.id) {
+      const safe = window.CSS && typeof window.CSS.escape === "function"
+        ? window.CSS.escape(anchor.id)
+        : String(anchor.id).replace(/["\\]/g, "\\$&");
+      const matches = Array.from(paper.querySelectorAll(
+        `.print-question[data-question-id="${safe}"], .print-answer-row[data-question-id="${safe}"]`
+      ));
+      const target = (anchor.continuation ? matches.find(el => el.dataset.continuation === "1") : matches.find(el => el.dataset.continuation !== "1"))
+        || matches[0];
+      if (target) {
+        const nextTop = target.getBoundingClientRect().top + scroller.scrollTop - anchor.offset;
+        scroller.scrollTop = Math.max(0, nextTop);
+        return;
+      }
+    }
+    if (anchor && typeof anchor.top === "number" && anchor.top > 0) scroller.scrollTop = anchor.top;
+  }
+
   async function render() {
     const token = ++state.token;
     const paper = document.getElementById("previewPaper");
     if (!paper) return;
     const options = currentOptions();
     const items = state.items || [];
+    const anchor = captureScrollAnchor(paper);
 
     report(items.length ? "正在排版…" : "试题篮是空的。", items.length ? "" : "warn");
-    paper.replaceChildren();
     const spec = window.ExamLayout?.pageSpec ? window.ExamLayout.pageSpec(options) : { paperSpec: "a4", colWidthMm: 178 };
     paper.dataset.paperSpec = spec.paperSpec;
     paper.dataset.colWidthMm = String(spec.colWidthMm);
@@ -508,14 +623,19 @@
     paper.dataset.answerSpace = options.answer_space || "none";
     paper.dataset.document = options.document || "questions";
 
-    paper.append(node("h2", "print-title", state.title || "练习"));
+    // 先把新的一版整个搭在分离的 stage 里：旧纸张一直留在屏幕上，等新排版量完再一次性换上去。
+    // 中间不闪白，滚动位置也不会因为 DOM 被清空而跳回顶部。
+    const stage = node("div", "print-paper");
+    stage.append(node("h2", "print-title", state.title || "练习"));
     if (options.student_info !== false && options.document !== "answers") {
       const infoText = window.ExamExport?.studentHeaderText
         ? window.ExamExport.studentHeaderText(items, options)
         : "姓名 ____________　班级 ____________　得分 ________";
-      paper.append(node("p", "print-info", infoText));
+      stage.append(node("p", "print-info", infoText));
     }
     if (!items.length) {
+      paper.replaceChildren();
+      delete paper.dataset.pageCount;
       post({ type: CHANNEL_RESULT, page_count: 0, warnings: [], error: "" });
       return;
     }
@@ -543,7 +663,7 @@
         const heading = window.ExamExport && typeof window.ExamExport.sectionHeading === "function"
           ? window.ExamExport.sectionHeading(group, index, name, options)
           : name;
-        if (heading) paper.append(node("h3", "print-section", heading));
+        if (heading) stage.append(node("h3", "print-section", heading));
       }
       group.forEach(item => {
         number += 1;
@@ -580,10 +700,10 @@
             blank.style.height = `${space}mm`;
             block.append(blank);
           }
-          paper.append(block);
+          stage.append(block);
           toolMap.set(item.id, { item, number: displayLabel });
           if (options.document === "combined" && options.answer_layout === "inline" && showAnswers && answerContent(item)) {
-            paper.append(answerRow(displayLabel, item, true, displayDepth));
+            stage.append(answerRow(displayLabel, item, true, displayDepth));
           }
         }
         answers.push([displayLabel, item, displayDepth]);
@@ -596,24 +716,32 @@
       if (options.document === "answers") key.classList.add("print-answers-only");
       key.append(node("h3", "print-section", "参考答案与解析"));
       answers.forEach(([index, item, displayDepth]) => key.append(answerRow(index, item, false, displayDepth)));
-      paper.append(key);
+      stage.append(key);
     }
     if (options.document === "answers" && !available) {
-      paper.append(node("p", "helper", "这些题没有答案或解析，请改选题目卷。"));
+      stage.append(node("p", "helper", "这些题没有答案或解析，请改选题目卷。"));
     }
-    paper.append(node("p", "print-footer", `共 ${number} 题`));
-    paper.querySelectorAll("img").forEach(image => { image.loading = "eager"; });
+    stage.append(node("p", "print-footer", `共 ${number} 题`));
+    stage.querySelectorAll("img").forEach(image => { image.loading = "eager"; });
 
     // 分页：源 → 测量 → 一页页的 .exam-page。
     const flow = node("div", "print-flow exam-source");
     flow.style.setProperty("--exam-font-size", `${options.font_size || 12}pt`);
     flow.dataset.answerSpace = options.answer_space || "none";
     flow.dataset.document = options.document || "questions";
-    flow.append(...Array.from(paper.childNodes));
-    paper.append(flow);
+    flow.append(...Array.from(stage.childNodes));
+    stage.append(flow);
+
+    // 量高时把新的一版临时挂进一个看不见的容器（解码图片 / 公式字体都要在文档里才稳），
+    // 量完就撤掉；屏幕上的旧纸张一直没动过。
+    const holder = node("div", "exam-stage-holder");
+    holder.setAttribute("aria-hidden", "true");
+    holder.style.cssText = "position:fixed;left:0;top:0;width:178mm;height:1px;overflow:hidden;opacity:0;pointer-events:none;";
+    document.body.append(holder);
+    holder.append(stage);
 
     try {
-      await waitForAssets(paper);
+      await waitForAssets(stage);
       if (token !== state.token) return;
       if (!window.ExamLayout || typeof window.ExamLayout.paginate !== "function") {
         throw new Error("分页组件未载入，请刷新页面后重试");
@@ -634,8 +762,11 @@
         seen.add(id);
         const entry = toolMap.get(id);
         if (!entry) return;
-        question.append(questionTools(entry.item, entry.number, options));
+        const tools = questionTools(entry.item, entry.number, options);
+        question.append(tools);
+        if (tools.open) placeTools(tools);
       });
+      restoreScrollAnchor(paper, anchor);
 
       const warnings = Array.isArray(result.warnings) ? result.warnings : [];
       const specLabel = spec.paperSpec === "a3_2col" ? "A3 横向双栏" : "A4";
@@ -648,8 +779,11 @@
     } catch (error) {
       if (token !== state.token) return;
       const message = (error && error.message) || "排版失败，请重试";
+      delete paper.dataset.pageCount;
       report(message, "error");
       post({ type: CHANNEL_RESULT, page_count: 0, warnings: [], error: message });
+    } finally {
+      holder.remove();
     }
   }
 

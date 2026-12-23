@@ -90,6 +90,23 @@ def tree_paras(tree):
     return tree.find("w:body", NS).findall("w:p", NS)
 
 
+def paragraph_run_text(paragraph):
+    """A paragraph's visible text with ``<w:tab/>`` kept as ``\\t`` (tab *definitions* are not text)."""
+    tags = {f"{{{NS['w']}}}t", f"{{{NS['w']}}}tab", f"{{{NS['w']}}}br"}
+    parts = []
+    for run in paragraph.findall("w:r", NS):
+        for node in run:
+            if node.tag not in tags:
+                continue
+            if node.tag == f"{{{NS['w']}}}tab":
+                parts.append("\t")
+            elif node.tag == f"{{{NS['w']}}}br":
+                parts.append("\n")
+            else:
+                parts.append(node.text or "")
+    return "".join(parts)
+
+
 def writing_space_twips(paragraphs, start):
     """The writing space that follows paragraph ``start``, in twips.
 
@@ -1199,15 +1216,23 @@ class LibraryExportTests(ExportFixture, TestCase):
     def test_global_and_per_question_columns_and_font_size_safe_fallback(self):
         first = self.publication(kind="single_choice", options=dict.fromkeys("ABCD", "短选项"))
         second = self.publication(kind="single_choice", options=dict.fromkeys("ABCD", "短选项"))
-        # The per-question override still wins, and "four" is honoured: the PDF the
-        # teacher checked prints these four-across, so the download has to agree.
-        # (Until 2026-11-04 Word downgraded every four-option question to 2x2 by
-        # copying a styles.css container query that fitOptions shadows with an
-        # inline style — it can never fire in a browser.)
+        # The per-question override still wins, and "four" is honoured: the PDF
+        # the teacher checked prints these four-across, so the download has to
+        # agree. Since 3.8.8 both are drawn with tab stops (never a <w:tbl>):
+        # EE / EduEditer turns option tables into black boxes.
         options = {"document": "questions", "option_layout": "four", "option_overrides": {str(second.id): "vertical"}}
         result = self.post(self.payload([first, second], print_options=options))
-        tables = document_xml(result.content).findall(".//w:tbl", NS)
-        self.assertEqual([len(table.findall("w:tblGrid/w:gridCol", NS)) for table in tables], [4])
+        tree = document_xml(result.content)
+        self.assertIsNone(tree.find(".//w:tbl", NS), "「一行四个」和每题覆盖都不许再建选项表格")
+        self.assertEqual(
+            [
+                text
+                for text in (paragraph_run_text(p) for p in tree_paras(tree))
+                if text.startswith(("A.", "B.", "C.", "D."))
+            ],
+            ["A.\t短选项\tB.\t短选项\tC.\t短选项\tD.\t短选项", "A.\t短选项", "B.\t短选项", "C.\t短选项", "D.\t短选项"],
+            "第一题全局 four 四栏制表位一行；第二题被覆盖成竖排，每个选项各占一段",
+        )
         first.content["options"] = dict.fromkeys("ABCD", "长" * 14)  # wide enough to react to the font size
         first.save(update_fields=["content"])
         columns = []
@@ -1217,10 +1242,13 @@ class LibraryExportTests(ExportFixture, TestCase):
                     [first], print_options={"document": "questions", "option_layout": "four", "font_size": size}
                 )
             )
-            table = document_xml(result.content).find(".//w:tbl", NS)
-            columns.append(len(table.findall("w:tblGrid/w:gridCol", NS)) if table is not None else 0)
-            self.assertIn(f'w:val="{size * 2}"'.encode(), etree.tostring(document_xml(result.content)))
-        self.assertEqual(columns, [2, 0], "a bigger font must still fall back: two columns, then one per line")
+            tree = document_xml(result.content)
+            self.assertIsNone(tree.find(".//w:tbl", NS), f"字号 {size}：放不下也不能退回表格")
+            # 一行四栏 → 两栏两行 → 竖排：数第一段（A 开头）里挤了几个标签就是几栏。
+            first_row = next(paragraph_run_text(p) for p in tree_paras(tree) if paragraph_run_text(p).startswith("A."))
+            columns.append(sum(letter + "." in first_row for letter in "ABCD"))
+            self.assertIn(f'w:val="{size * 2}"'.encode(), etree.tostring(tree))
+        self.assertEqual(columns, [2, 1], "a bigger font must still fall back: two columns, then one per line")
 
     def test_per_question_answer_space_override_matches_the_global_setting_it_copies(self):
         first = self.publication(kind="free_response", stem="第一题专用题干标记")
@@ -1250,8 +1278,8 @@ class LibraryExportTests(ExportFixture, TestCase):
         self.assertNotEqual(
             writing_space("第一题专用题干标记", only_second), writing_space("第一题专用题干标记", large)
         )
-        # 解答题有 8 毫米下限：全卷不留白也给它留两行，不能全挤没。
-        self.assertIsNotNone(writing_space("第二题专用题干标记", none))
+        # 解答题也可以不留白（0 毫米）：全卷设 0 时它确实是 0，第二题的单题覆盖照旧生效。
+        self.assertIsNone(writing_space("第二题专用题干标记", none))
         self.assertIsNotNone(writing_space("第二题专用题干标记", only_second))
 
     def test_writing_space_takes_any_millimetre_value_and_keeps_a_floor_for_answers(self):
@@ -1280,9 +1308,19 @@ class LibraryExportTests(ExportFixture, TestCase):
         self.assertAlmostEqual(
             writing_space("选择题任意毫米标记", {"document": "questions", "answer_space": 18}), 18, delta=0.2
         )
-        # 解答题保底 8 毫米：全卷不留白也给它留两行。
+        # 解答题也可以不留白（0 毫米）：原来的 8 毫米强制保底已取消。
+        self.assertIsNone(
+            writing_space("解答题任意毫米标记", {"document": "questions", "answer_space": 0}),
+            "A free-response question can be set to zero writing space",
+        )
         self.assertAlmostEqual(
-            writing_space("解答题任意毫米标记", {"document": "questions", "answer_space": 0}), 8, delta=0.2
+            writing_space(
+                "解答题任意毫米标记",
+                {"document": "questions", "answer_space": 0, "answer_space_overrides": {str(answer.id): 8}},
+            ),
+            8,
+            delta=0.2,
+            msg="An explicit 8 mm override still lands on paper",
         )
         # 单题覆盖任意毫米。
         self.assertAlmostEqual(
@@ -1315,14 +1353,21 @@ class LibraryExportTests(ExportFixture, TestCase):
     def test_five_options_and_wide_forced_four_never_drop_or_shrink_content(self):
         pub = self.publication(kind="single_choice", options=dict.fromkeys("ABCDE", "短选项"))
         result = self.post(self.payload([pub], print_options={"document": "questions", "option_layout": "four"}))
-        xml = document_xml(result.content)
-        table = xml.find(".//w:tbl", NS)
-        self.assertEqual(len(table.findall("w:tblGrid/w:gridCol", NS)), 2)
+        tree = document_xml(result.content)
+        self.assertIsNone(tree.find(".//w:tbl", NS), "五个选项的「一行四个」也不能建表")
         # 标签和正文之间是一个制表位（Word 里标签和正文各占一列），
-        # 不是硬敲的空格 —— 所以纸上取到的文本是「A.短选项」。
-        texts = ["".join(cell.itertext()) for cell in table.findall(".//w:tr/w:tc", NS)]
-        for letter in "ABCDE":
-            self.assertIn(f"{letter}.短选项", texts, f"{letter} 这个选项的内容不在纸上")
+        # 选项之间再一个制表位跳下一栏 —— 纸上的文字取到的是「A.短选项」。
+        # 五个选项排不下四栏：制表位从四降两栏（A B / C D / E），一个都不丢、不缩小。
+        rows = [
+            paragraph_run_text(p)
+            for p in tree_paras(tree)
+            if paragraph_run_text(p).startswith(("A.", "B.", "C.", "D.", "E."))
+        ]
+        self.assertEqual(
+            rows,
+            ["A.\t短选项\tB.\t短选项", "C.\t短选项\tD.\t短选项", "E.\t短选项"],
+            "五个选项：四栏放不下就降两栏，五个选项一个都不能少",
+        )
         pub.content["options"] = dict.fromkeys("ABCD", "长选项" * 30)
         pub.save(update_fields=["content"])
         result = self.post(
@@ -1653,21 +1698,27 @@ class LibraryExportTests(ExportFixture, TestCase):
         self.assertIn("A.", "".join(xml.itertext()))
         self.assertEqual(len(xml.findall(".//a:blip", NS)), 1)
 
-    def test_four_short_options_auto_uses_four_columns_and_complex_options_keep_vertical(self):
+    def test_four_short_options_auto_uses_tabs_and_complex_options_keep_vertical(self):
         # Four short options: one row of four. This is what the preview and the PDF
         # have always shown — styles.css turns four columns into two only under a
         # 680px container query, and exam-layout.js fitOptions writes an inline
         # grid-template-columns on every option list, which outranks it.
+        # "auto" draws that row with tab stops, not a borderless table: EE
+        # (EduEditer) paints every table it opens with solid black borders.
         pub = self.publication(kind="single_choice", options=dict.fromkeys("ABCD", "离线选项"))
         result = self.post(self.payload([pub], print_options={"document": "questions"}))
         xml = document_xml(result.content)
-        table = xml.find(".//w:tbl", NS)
-        self.assertIsNotNone(table)
-        self.assertEqual(len(table.findall("w:tr", NS)), 1)
-        self.assertEqual(len(table.findall("w:tblGrid/w:gridCol", NS)), 4)
-        self.assertEqual(table.find("w:tblPr/w:tblBorders/w:top", NS).get(f"{{{NS['w']}}}val"), "nil")
-        for paragraph in table.findall("w:tr", NS)[-1].findall(".//w:p", NS):
-            self.assertEqual(paragraph.find("w:pPr/w:keepNext", NS).get(f"{{{NS['w']}}}val"), "0")
+        self.assertIsNone(xml.find(".//w:tbl", NS), "auto must not build a table for four short options")
+        rows = [
+            p
+            for p in tree_paras(xml)
+            if paragraph_run_text(p).startswith("A.") and paragraph_run_text(p).count("\t") >= 3
+        ]
+        self.assertEqual(len(rows), 1, "four short options stay on one row")
+        self.assertEqual(paragraph_run_text(rows[0]), "A.\t离线选项\tB.\t离线选项\tC.\t离线选项\tD.\t离线选项")
+        stops = [int(tab.get(f"{{{NS['w']}}}pos")) for tab in rows[0].findall("w:pPr/w:tabs/w:tab", NS)]
+        self.assertEqual(len(stops), 7, "four label→body tabs plus three next-column tabs")
+        self.assertEqual(stops, sorted(stops), "tab stops must be declared in ascending position order")
         # Wide, multi-line or diagram options still fall back to one per line.
         for mutation in (
             lambda: pub.content["options"].update(A="长" * 37),
@@ -1683,6 +1734,8 @@ class LibraryExportTests(ExportFixture, TestCase):
     def test_four_option_figures_use_the_same_two_columns_as_the_preview(self):
         # Diagrams on the choices are the case that reads worst when it drifts:
         # the preview shows them 2x2 and the download used to show four lines.
+        # "auto" draws the same 2x2 with tab stops — a label row "A. B." followed
+        # by a picture row, twice — and builds no table (EE paints tables black).
         pub = self.publication(kind="single_choice", options=dict.fromkeys("ABCD", ""))
         folder = self.root / "library" / str(pub.id)
         folder.mkdir(parents=True, exist_ok=True)
@@ -1696,13 +1749,23 @@ class LibraryExportTests(ExportFixture, TestCase):
         response = self.post(self.payload([pub], print_options={"document": "questions"}))
         self.assertEqual(response.status_code, 200, response.content[:200])
         tree = document_xml(response.content)
-        table = tree.find(".//w:tbl", NS)
-        self.assertIsNotNone(table, "four option diagrams must lay out as 2x2, not one per line")
-        self.assertEqual(len(table.findall("w:tblGrid/w:gridCol", NS)), 2)
-        self.assertEqual(len(table.findall("w:tr", NS)), 2)
-        self.assertEqual(len(table.findall(".//a:blip", NS)), 4)
+        self.assertIsNone(tree.find(".//w:tbl", NS), "four option diagrams must not become a table")
+        self.assertEqual(len(tree.findall(".//a:blip", NS)), 4)
+        rows = [paragraph_run_text(p) for p in tree_paras(tree)]
+        self.assertIn("A.\tB.", rows, "two columns: A and B share the label row")
+        self.assertIn("C.\tD.", rows, "two columns: C and D share the second label row")
+        picture_rows = [p for p in tree_paras(tree) if p.findall(".//a:blip", NS)]
+        self.assertEqual([len(p.findall(".//a:blip", NS)) for p in picture_rows], [2, 2], "2x2, not one per line")
         for letter in "ABCD":
             self.assertIn(letter + ".", "".join(tree.itertext()))
+        # At 150 dpi a 240px diagram is 40.64mm wide, which fits a two-column cell
+        # unscaled (no preview measurement was sent, so the natural size stands).
+        extents = tree.xpath(
+            "//*[local-name()='extent' and namespace-uri()='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing']/@cx"
+        )
+        self.assertEqual(len(extents), 4)
+        for width in extents:
+            self.assertAlmostEqual(int(width) / 36000, 240 * 25.4 / 150, delta=0.05)
         # A diagram too wide for two columns still goes one per line. Asking for
         # two columns explicitly is what makes the download say it could not.
         Image.new("RGB", (900, 300), "red").save(folder / "figure-1.png")
@@ -1727,23 +1790,24 @@ class LibraryExportTests(ExportFixture, TestCase):
         # 4 栏时图在预览里被正文列收口（Chrome 实测 2026-11-17）：
         # 「A.」比「B.」宽，A 那一行的正文列就窄一点点。
         body_width = {"A": 30.646, "B": 30.882, "C": 30.882, "D": 30.646}
-        for mode, columns, want in (
-            ("four", 4, [body_width[letter] for letter in "ABCD"]),
-            ("two", 2, [natural] * 4),
-            ("vertical", 0, [natural] * 4),
-            ("auto", 4, [body_width[letter] for letter in "ABCD"]),
+        # 自 3.8.8 起「一行四个 / 两行两个 / 竖排 / 自动」都不再建选项表格：
+        # 纯图选项也进制表位网格（标签一行、图在正文列的制表位另起一行），
+        # 因为表格在 EE（EduEditer）里会被套上默认边框变成黑框，单元格还会
+        # 限制老师在 Word 里手动调图的大小排布。放不下或竖排也只写段落。
+        for mode, want, label_rows in (
+            ("auto", [body_width[letter] for letter in "ABCD"], ["A.\tB.\tC.\tD."]),
+            # 200px 的图放得进 178mm/4 栏（被正文列收口），显式 "four" 仍是四栏。
+            ("four", [body_width[letter] for letter in "ABCD"], ["A.\tB.\tC.\tD."]),
+            ("two", [natural] * 4, ["A.\tB.", "C.\tD."]),
+            ("vertical", [natural] * 4, []),
         ):
-            # A 200px diagram fits a 178mm/4 column, so "four" and "auto" keep four
-            # columns and every label and image survives. Only the explicit "two"
-            # and "vertical" reduce.
             with self.subTest(mode=mode):
                 response = self.post(
                     self.payload([pub], print_options={"document": "questions", "option_layout": mode})
                 )
                 self.assertEqual(response.status_code, 200, response.content[:100])
                 tree = document_xml(response.content)
-                table = tree.find(".//w:tbl", NS)
-                self.assertEqual(len(table.findall("w:tblGrid/w:gridCol", NS)) if table is not None else 0, columns)
+                self.assertIsNone(tree.find(".//w:tbl", NS), f"{mode}: 选项不论怎么排都不能再建表，EE 会把它变成黑框")
                 self.assertEqual(len(tree.findall(".//a:blip", NS)), 4)
                 for letter in "ABCD":
                     self.assertIn(letter + ".", "".join(tree.itertext()))
@@ -1753,6 +1817,18 @@ class LibraryExportTests(ExportFixture, TestCase):
                 self.assertEqual(len(extents), len(want))
                 for width, expected in zip(extents, want):
                     self.assertAlmostEqual(int(width) / 36000, expected, delta=0.05)
+                rows = [paragraph_run_text(p) for p in tree_paras(tree)]
+                for expected in label_rows:
+                    self.assertIn(expected, rows, f"{mode}: 标签要落在同一段制表位行上")
+                picture_rows = [p for p in tree_paras(tree) if p.findall(".//a:blip", NS)]
+                if mode in ("auto", "four"):
+                    self.assertEqual(len(picture_rows), 1, "all four diagrams share one picture row")
+                elif mode == "two":
+                    self.assertEqual(
+                        [len(p.findall(".//a:blip", NS)) for p in picture_rows],
+                        [2, 2],
+                        "「两行两个」的图也按两行两列钉在制表位上",
+                    )
 
         # A wide image downgrades the requested grid and is never shrunk just
         # to preserve the number of columns. The transport explains the change.
@@ -2351,9 +2427,12 @@ class LibraryExportTests(ExportFixture, TestCase):
         self.assertIsNone(tree.find(".//w:tbl", NS), "a scanned page keeps one picture per line")
         self.assertEqual(len(tree.findall(".//a:blip", NS)), 4)
 
-    def test_stem_and_option_figures_each_get_their_own_grid(self):
+    def test_stem_figures_keep_their_grid_and_option_figures_use_tabs(self):
         # The stem row and the option grid are separate: each follows the
         # preview for its own area, and neither swallows the other's pictures.
+        # The stem row is still a borderless layout table; the options are now
+        # tab-stop rows (labels "A. B." then one picture row), so EE sees only
+        # one table in this paper and it holds pictures, not choice options.
         pub = self.publication(kind="single_choice", options=dict.fromkeys("ABCD", ""))
         folder = self.root / "library" / str(pub.id)
         folder.mkdir(parents=True, exist_ok=True)
@@ -2369,15 +2448,17 @@ class LibraryExportTests(ExportFixture, TestCase):
         tree = document_xml(response.content)
         self.assertEqual(len(tree.findall(".//a:blip", NS)), 8)
         tables = tree.findall(".//w:tbl", NS)
-        self.assertEqual(len(tables), 2, "one grid for the stem figures, one for the options")
-        # Four 240px stem diagrams fit on one line in the preview, so they do
-        # here too; the four option diagrams still answer to the option grid.
+        self.assertEqual(len(tables), 1, "only the four stem diagrams stay a layout table; options use tab stops")
+        # Four 240px stem diagrams fit on one line in the preview, so they do here too.
         self.assertEqual(len(tables[0].findall("w:tblGrid/w:gridCol", NS)), 4)
-        self.assertEqual(len(tables[1].findall("w:tblGrid/w:gridCol", NS)), 2)
-        for table in tables:
-            self.assertEqual(len(table.findall(".//a:blip", NS)), 4)
+        self.assertEqual(len(tables[0].findall(".//a:blip", NS)), 4)
         self.assertEqual(len(tables[0].findall("w:tr", NS)), 1)
-        self.assertEqual(len(tables[1].findall("w:tr", NS)), 2)
+        # The four option diagrams: two columns, label row then picture row, twice.
+        rows = [paragraph_run_text(p) for p in tree_paras(tree)]
+        self.assertIn("A.\tB.", rows)
+        self.assertIn("C.\tD.", rows)
+        picture_rows = [p for p in tree_paras(tree) if p.findall(".//a:blip", NS)]
+        self.assertEqual([len(p.findall(".//a:blip", NS)) for p in picture_rows], [2, 2])
 
     def test_inline_missing_solution_does_not_emit_a_separate_placeholder(self):
         complete = self.publication(answer="2", analysis="有答案的过程")

@@ -1632,17 +1632,9 @@
     function syncExportPaperLabels() {
       const spec = document.getElementById('exportPaperSpec')?.value || 'a4';
       const isA3 = spec === 'a3_2col';
-      const prevBtnLbl = document.getElementById('exportPreviewBtnLabel');
       const pdfBtnLbl = document.getElementById('exportPdfBtnLabel');
-      const previewPdfLbl = document.getElementById('previewExportPdfLabel');
-      const previewPdfHint = document.getElementById('previewExportPdfHint');
-      const modalTitle = document.getElementById('basketPreviewModalTitle');
       const statusLine = document.getElementById('exportStatusLine');
-      if (prevBtnLbl) prevBtnLbl.textContent = isA3 ? '👁 预览 A3 双栏试卷' : '👁 预览 A4 试卷';
-      if (pdfBtnLbl) pdfBtnLbl.textContent = isA3 ? '📄 导出 PDF（A3 双栏）' : '📄 导出 PDF（A4 分页）';
-      if (previewPdfLbl) previewPdfLbl.textContent = isA3 ? '导出 PDF（A3 双栏）' : '导出 PDF';
-      if (previewPdfHint) previewPdfHint.textContent = isA3 ? '按预览分页的 A3 双栏文件' : '按预览分页的 A4 文件';
-      if (modalTitle) modalTitle.textContent = isA3 ? '👁 A3 双栏试卷预览' : '👁 A4 试卷预览';
+      if (pdfBtnLbl) pdfBtnLbl.textContent = isA3 ? '导出 PDF（A3 双栏）' : '导出 PDF（A4）';
       if (statusLine && !statusLine.dataset.customStatus) {
         statusLine.textContent = isA3
           ? '排版与内容由题库正式排版引擎完成：A3 横向双栏（可配正反镜像密封线），Word 与 PDF 三端一致。'
@@ -1670,7 +1662,10 @@
       updateScoringUiSummary();
       renderBasketModalList();
       updateBasketBadges();
+      switchComposePanel('questions');
       modal.classList.remove('hidden');
+      // 打开就是组卷工作台：右侧实时预览立刻按试题篮排一遍（题目原文与 iframe 并行加载）。
+      if (typeof openComposeWorkspacePreview === 'function') void openComposeWorkspacePreview();
     }
 
     function closeBasketExportModal() {
@@ -1678,32 +1673,51 @@
       if (modal) modal.classList.add('hidden');
     }
 
+    // 旧预览弹窗已并入组卷工作台；保留空实现给旧的 Esc / 调用点兜底。
+    function closeBasketPreviewModal() {}
+
+    // 左侧面板切换：题目清单 / 排版设置（右边预览始终在）。
+    function switchComposePanel(panel) {
+      const showSettings = panel === 'settings';
+      const questionsTab = document.getElementById('composeTabQuestions');
+      const settingsTab = document.getElementById('composeTabSettings');
+      const questionsPane = document.getElementById('composePanelQuestions');
+      const settingsPane = document.getElementById('composePanelSettings');
+      [[questionsTab, !showSettings], [settingsTab, showSettings]].forEach(([tab, active]) => {
+        if (!tab) return;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (questionsPane) questionsPane.classList.toggle('hidden', showSettings);
+      if (settingsPane) settingsPane.classList.toggle('hidden', !showSettings);
+    }
+
     function setPreviewStatus(text, tone) {
       const badge = document.getElementById('previewStatusBadge');
       const line = document.getElementById('previewStatusLine');
       if (badge) {
         badge.textContent = text;
-        badge.className = 'pvm-badge ' + (tone === 'error'
+        badge.className = 'cwe-badge ' + (tone === 'error'
           ? 'bg-rose-100 text-rose-700'
           : tone === 'ok' ? 'bg-emerald-100 text-emerald-700'
           : tone === 'warn' ? 'bg-amber-100 text-amber-800'
           : 'bg-slate-100 text-slate-600');
       }
-      if (line && tone === 'error') {
-        line.textContent = text;
-        line.className = 'pvm-status-line text-rose-600 font-medium';
+      // 预览区上方那行：只有出错时把错误原因钉在那里，恢复正常就还原成提示语。
+      if (line) {
+        if (tone === 'error') {
+          line.textContent = text;
+          line.className = 'pvm-status-line text-rose-600 font-medium';
+        } else {
+          line.textContent = '右边实时预览：看到的分页就是导出的分页。每题右上角「调整」只影响这次组卷。';
+          line.className = 'pvm-status-line';
+        }
       }
-    }
-
-    function closeBasketPreviewModal() {
-      closePreviewExportMenu();
-      const modal = document.getElementById('basketPreviewModal');
-      if (modal) modal.classList.add('hidden');
     }
 
     function refreshBasketPreview() {
       setPreviewStatus('正在重新排版…', '');
-      postPreviewPayload();
+      if (typeof refreshComposePreview === 'function') void refreshComposePreview();
     }
 
     function switchExportGroupMode(mode) {
@@ -1722,42 +1736,83 @@
           ? 'text-rose-600'
           : tone === 'ok' ? 'text-emerald-700' : 'text-slate-500');
       }
-      const previewStatus = document.getElementById('previewStatusLine');
-      if (previewStatus && tone) {
-        previewStatus.innerText = text;
-        previewStatus.className = 'pvm-status-line ' + (tone === 'error'
-          ? 'text-rose-600 font-medium'
-          : tone === 'ok' ? 'text-emerald-700 font-medium' : 'text-slate-500');
-      }
+      // 导出结果只写在顶栏状态条里；预览区上方那行留给排版状态，别被导出回执盖掉。
     }
 
     function setExportBusy(busy) {
-      ['exportPdfBtn', 'exportWordBtn', 'exportSplitBtn', 'previewExportWordBtn', 'previewExportPdfBtn'].forEach(id => {
+      ['exportPdfBtn', 'exportWordBtn', 'exportSplitBtn'].forEach(id => {
         const btn = document.getElementById(id);
-        if (btn) btn.disabled = Boolean(busy);
+        if (btn) {
+          btn.disabled = Boolean(busy);
+          if (busy) btn.setAttribute('aria-busy', 'true');
+          else btn.removeAttribute('aria-busy');
+        }
       });
-      // 导出中：触发按钮置灰、菜单不再展开，文字换成「导出中…」，避免重复点击。
+      // 导出中：触发按钮置灰、菜单不再展开，避免重复点击。
       const menu = document.getElementById('exportMenu');
       const trigger = document.getElementById('exportMenuTrigger');
-      const triggerLabel = document.getElementById('exportMenuTriggerLabel');
       if (menu) {
         if (busy) menu.setAttribute('data-busy', '1');
         else menu.removeAttribute('data-busy');
       }
       if (trigger) trigger.disabled = Boolean(busy);
-      if (triggerLabel) triggerLabel.textContent = busy ? '⏳ 导出中…' : '📤 导出';
+    }
 
-      // 预览弹窗的导出菜单同进同退：忙时收起并锁住触发按钮。
-      const previewMenu = document.getElementById('previewExportMenu');
-      const previewTrigger = document.getElementById('previewExportMenuTrigger');
-      const previewTriggerLabel = document.getElementById('previewExportMenuTriggerLabel');
-      if (busy) closePreviewExportMenu();
-      if (previewMenu) {
-        if (busy) previewMenu.setAttribute('data-busy', '1');
-        else previewMenu.removeAttribute('data-busy');
+    // ── 导出中的显眼提示 ────────────────────────────────────────────────
+    // 以前点「导出 PDF」只有顶栏底下那行 11px 小字在变，一跑十几秒看着像卡死。
+    // 现在：右侧预览盖一层毛玻璃进度卡（标题 + 当前步骤 + 转圈），顶栏 PDF 按钮改成
+    // 「正在导出…」，并且每秒报一次已用时间——超过 3 秒补一句「没有卡住」。
+    let exportProgressTimer = 0;
+    let exportProgressStart = 0;
+    let exportProgressSticky = '';
+    function exportFormatLabel(format) {
+      return format === 'docx' ? 'Word' : format === 'split' ? '题目卷与答案卷' : 'PDF';
+    }
+    function restoreExportPdfBtnLabel() {
+      const spec = document.getElementById('exportPaperSpec')?.value || 'a4';
+      const pdfBtnLbl = document.getElementById('exportPdfBtnLabel');
+      if (pdfBtnLbl) pdfBtnLbl.textContent = spec === 'a3_2col' ? '导出 PDF（A3 双栏）' : '导出 PDF（A4）';
+    }
+    function setExportProgressDetail(text) {
+      const line = document.getElementById('composeExportDetail');
+      if (line && text) line.textContent = text;
+    }
+    function setExportProgress(active, format, detail) {
+      const modal = document.getElementById('basketExportModal');
+      const overlay = document.getElementById('composeExportOverlay');
+      const title = document.getElementById('composeExportTitle');
+      const line = document.getElementById('composeExportDetail');
+      if (active) {
+        exportProgressStart = Date.now();
+        exportProgressSticky = '';
+        if (modal) modal.classList.add('cwe-exporting');
+        if (overlay) {
+          overlay.classList.remove('hidden');
+          overlay.dataset.format = format || 'pdf';
+        }
+        if (title) title.textContent = `正在导出 ${exportFormatLabel(format)}…`;
+        if (line) line.textContent = detail || '正在按右侧预览的排版生成文件，请稍候';
+        const pdfBtnLbl = document.getElementById('exportPdfBtnLabel');
+        if (pdfBtnLbl) pdfBtnLbl.textContent = '正在导出…';
+        clearInterval(exportProgressTimer);
+        exportProgressTimer = window.setInterval(() => {
+          const activeOverlay = document.getElementById('composeExportOverlay');
+          const detailLine = document.getElementById('composeExportDetail');
+          if (!detailLine || !activeOverlay || activeOverlay.classList.contains('hidden')) return;
+          if (exportProgressSticky) return;
+          const sec = Math.round((Date.now() - exportProgressStart) / 1000);
+          if (sec >= 25) detailLine.textContent = `已用 ${sec} 秒，还在生成（题多、配图多时 PDF 会比较慢）…`;
+          else if (sec >= 3) detailLine.textContent = `已用 ${sec} 秒，正在生成文件（公式与图片要逐页渲染，请稍候，没有卡住）`;
+        }, 1000);
+      } else {
+        clearInterval(exportProgressTimer);
+        exportProgressTimer = 0;
+        if (modal) modal.classList.remove('cwe-exporting');
+        if (overlay) overlay.classList.add('hidden');
+        const pdfBtn = document.getElementById('exportPdfBtn');
+        if (pdfBtn) pdfBtn.removeAttribute('aria-busy');
+        restoreExportPdfBtnLabel();
       }
-      if (previewTrigger) previewTrigger.disabled = Boolean(busy);
-      if (previewTriggerLabel) previewTriggerLabel.textContent = busy ? '⏳ 导出中…' : '📤 导出';
     }
 
     function convertQuestionDataToExportItem(q, idx) {

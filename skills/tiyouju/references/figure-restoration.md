@@ -148,3 +148,15 @@ tiyouju figures <试卷> <题号> --add-figure stem=清稿\q98_清稿.png
 - 未入库的草稿题直接替换题卡配图；已入库题走题库编辑链路，生成新的题库版本（旧版本保留，新图冻进新版本），按返回的 `version` 核对即可，不需要再让用户去桌面端「修改题目 → 配图」手动换。
 - `--replace-figure` / `--add-figure` 支持同次附带 `--width`、`--mode`、`--align`、`--after`、`--row`、`--number`、`--span-columns` 一次生效（已入库题亦支持同次改 `--caption`；未传时保留原图注与版式，仅与 `--use`/`--keep`/`--none` 互斥）。
 - 换完用 `tiyouju show <试卷> <题号> --out <目录>` 打开新配图确认已是清稿图，再交付。
+
+## 提速要点（2026-12-22 实测）
+
+- **不要做整页清稿**：实测整页 AI 清稿会把印刷公式改错（第 1 题选项标号 C 丢、D→B、3/5→3/3；第 4 题指数 1/5→1/3），不保真；只清「配图」。
+- **清图分级**：带文字/刻度/阴影/标注的图先清；纯曲线线稿（无字）原裁片可读就先入库，以后要清随时 `--replace-figure` 补。
+- **元素清单只照裁片写**：题干文字不算数——裁片里没有的元素（如题干提到的「太阳图形」）绝不能写进清单，否则模型会多画一个，白白返工一轮。
+- **一次生成多张**：`image_edit` 的 `request_list` 一次放多张独立请求；下载、对照、上传各一步做完；对照用 `figure_compare.py batch` 拼一张图看。
+- **写回可一次多张**：`tiyouju figures <试卷> <题号> --replace-figure 1=A.png --replace-figure 2=B.png …` 重复传多个 `--replace-figure`（同一题多张一次写完，保留原槽位与图注）；多题/大批量用 `figures-apply`。
+- **残余底灰要漂白**：生成图若底部留有极淡的原卷文字残影（灰度 ≥ 232），把 ≥232 的像素设为纯白再写回；写回前用 `show` 复查。
+- **取图可一次多题**：`tiyouju show <试卷> 3 5 12 --out show` 一次导出多题裁片；MCP `show_card(paper, cards=[…])` 同理。
+- **失败别换轮**：`--replace-figure` 偶发 500（别的会话占库）客户端会自动按 1s、2s 重试 2 次（`TIYOUJU_RETRIES=0` 可关闭）；重试仍失败再等一会儿。
+- **多题确认无图一次做完**：`tiyouju figures <试卷> 16 8 10 13 17 18 --none --json --agent 豆包`（MCP `set_figures(cards=[…], none=true)`），逐题报告成功/失败。

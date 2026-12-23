@@ -17851,7 +17851,7 @@
           // 首页与顶栏搜索框均只接受纯文本；剪贴板里是图片时直接承接截图录题，兑现提示文案
           if (!isSearchBar || !imageFiles.length) return;
         }
-        if (document.querySelector('#unifiedEditModal:not(.hidden), #communityPublishModal:not(.hidden), #communityImportModal:not(.hidden), #basketExportModal:not(.hidden), #basketPreviewModal:not(.hidden), #eaglePreferencesModal:not(.hidden), dialog[open]')) {
+        if (document.querySelector('#unifiedEditModal:not(.hidden), #communityPublishModal:not(.hidden), #communityImportModal:not(.hidden), #basketExportModal:not(.hidden), #eaglePreferencesModal:not(.hidden), dialog[open]')) {
           return;
         }
         if (!imageFiles.length) return;
@@ -18072,7 +18072,6 @@
           closeFolderPickerModal();
           closeImageLightboxModal();
           closeBasketExportModal();
-          closeBasketPreviewModal();
           closeTagManagerModal();
           closeQuickLookModal();
           closeOriginalPaperModal();

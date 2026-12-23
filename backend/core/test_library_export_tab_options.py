@@ -13,8 +13,9 @@ import zipfile
 
 from django.test import SimpleTestCase, TestCase
 from lxml import etree
+from PIL import Image
 
-from . import library_export as export
+from . import library, library_export as export
 from .library_drafts import DraftError, _print_options
 from .test_library_export import ExportFixture
 from .test_library_export_ooxml import NS, PARAGRAPH_CONTAINERS, order_problems
@@ -104,9 +105,25 @@ class TabOptionColumnsTests(SimpleTestCase):
         fields = {f"options.{key}": [text_block(LONG)] for key in "ABCD"}
         self.assertEqual(export._tab_option_columns(item(fields=fields), options_for()), 1)
 
-    def test_an_option_figure_falls_back_to_vertical(self):
+    def test_an_option_figure_stays_in_the_row_via_tab_stops(self):
+        """纯图选项（标签一行、图另起一行）也能进制表位行，四张图照样排一行。"""
         images = [{"slot": "B", "bytes": b"", "size": (100, 100)}]
+        self.assertEqual(export._tab_option_columns(item(images=images), options_for()), 4)
+
+    def test_an_option_with_text_plus_figure_falls_back_to_vertical(self):
+        images = [{"slot": "B", "bytes": b"", "size": (100, 100)}]
+        fields = {f"options.{key}": [text_block("短")] for key in "ABCD"}
+        self.assertEqual(export._tab_option_columns(item(fields=fields, images=images), options_for()), 1)
+
+    def test_an_option_figure_with_caption_falls_back_to_vertical(self):
+        images = [{"slot": "B", "bytes": b"", "size": (100, 100), "caption": "图 1"}]
         self.assertEqual(export._tab_option_columns(item(images=images), options_for()), 1)
+
+    def test_a_preview_that_says_vertical_is_not_upgraded(self):
+        """预览量出来是竖排的题，制表位只降不升 —— 不能在纸上排成两栏。"""
+        fields = {f"options.{key}": [text_block("短")] for key in "ABCD"}
+        question = "11111111-1111-4111-8111-111111111111"
+        self.assertEqual(export._tab_option_columns(item(fields=fields), options_for(option_columns={question: 1})), 1)
 
     def test_a_nested_table_or_multi_paragraph_option_falls_back_to_vertical(self):
         fields = {f"options.{key}": [text_block("短")] for key in "ABCD"}
@@ -228,7 +245,133 @@ class TabOptionExportTests(ExportFixture, TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(len(set(positions)), 4)
 
-    def test_auto_layout_still_uses_the_compact_table(self):
-        """对照组：不改选项时还是原来的表格路径 —— 说明上面「没有表」是 tab 档的功劳。"""
+    def test_auto_layout_uses_tabs_instead_of_tables(self):
+        """默认「自动排版」也走制表位：一个选项表都不建，EE 打开才不会成黑框。"""
         root, _data = self._export(self._choice(), {"option_layout": "auto"})
-        self.assertTrue(list(root.iter(W + "tbl")), "自动排版四个短选项仍应排成一张表")
+        self.assertEqual(list(root.iter(W + "tbl")), [], "自动排版四个短选项不该再排成一张表")
+        tabbed = option_row_paragraphs(root)
+        self.assertEqual(len(tabbed), 1, "四个短选项应排在同一行")
+        self.assertEqual(run_text(tabbed[0]), "A.\t第一项\tB.\t第二项\tC.\t第三项\tD.\t第四项")
+
+    def test_only_the_rows_before_the_last_carry_the_preview_row_gap(self):
+        """段后距跟表格路径同口径：行间 0.1em（12 磅 → 24 twips）；末行先归 0，
+        再由 _question_gap 抬到题块间距 8 磅（160 twips），不是从 Normal 继承的 3 磅。"""
+        root, _data = self._export(self._choice(dict.fromkeys("ABCD", MEDIUM)), {"option_layout": "auto"})
+        rows = option_row_paragraphs(root)
+        self.assertEqual(len(rows), 2, "四个中等长度选项排两行")
+        after = [int(p.find("w:pPr/w:spacing", NS).get(W + "after")) for p in rows]
+        self.assertEqual(after, [24, 160], "第一行顶出行间距，末行只剩题块间距 8 磅")
+
+    def test_preview_columns_that_the_text_cannot_fit_fall_back_to_vertical_without_a_table(self):
+        """预览量出 4 栏、制表位估算 20 字放不下时：退竖排 —— 也不能退回表格。
+
+        无框表格在 EE（EduEditer）里会被当成表格套上默认边框变成黑框，所以
+        「制表位排不下就退表格」那条旧路已经废除：宁可竖排，也不要表格。
+        """
+        choice = self._choice(dict.fromkeys("ABCD", LONG))
+        question = str(choice.id)
+        root, _data = self._export(choice, {"option_layout": "auto", "option_columns": {question: 4}})
+        self.assertEqual(list(root.iter(W + "tbl")), [], "制表位放不下时宁可退竖排，也不能退回表格（EE 会套上黑框）")
+        for paragraph in body_paragraphs(root):
+            self.assertLessEqual(run_text(paragraph).count("\t"), 1, "退竖排后每个选项各占一段")
+        texts = [run_text(p) for p in body_paragraphs(root)]
+        positions = [next(i for i, text in enumerate(texts) if text.startswith(f"{letter}.")) for letter in "ABCD"]
+        self.assertEqual(len(set(positions)), 4)
+        self.assertIn(f"A.\t{LONG}", texts[positions[0]])
+
+    def test_explicit_four_layout_uses_tabs_instead_of_tables(self):
+        """显式「一行四个」跟自动排版一样走制表位：短选项四栏一行，绝不建表。"""
+        root, _data = self._export(self._choice(), {"option_layout": "four"})
+        self.assertEqual(list(root.iter(W + "tbl")), [], "「一行四个」不能再建表，EE 会把表格变成黑框")
+        tabbed = option_row_paragraphs(root)
+        self.assertEqual(len(tabbed), 1, "四个短选项应排在同一行")
+        self.assertEqual(run_text(tabbed[0]), "A.\t第一项\tB.\t第二项\tC.\t第三项\tD.\t第四项")
+        self.assertEqual(len(tab_stops_twips(tabbed[0])), 7, "四个选项一行：4 个正文位 + 3 个跳栏位")
+
+    def test_explicit_two_layout_uses_tabs_instead_of_tables(self):
+        """显式「两行两个」：两行制表位（A B / C D），每行 3 个制表位，不建表。"""
+        root, _data = self._export(self._choice(), {"option_layout": "two"})
+        self.assertEqual(list(root.iter(W + "tbl")), [], "「两行两个」不能再建表")
+        rows = option_row_paragraphs(root)
+        self.assertEqual(
+            [run_text(p) for p in rows],
+            ["A.\t第一项\tB.\t第二项", "C.\t第三项\tD.\t第四项"],
+            "两行两个：第一行 A B、第二行 C D，靠制表位跳栏",
+        )
+        self.assertEqual([len(tab_stops_twips(p)) for p in rows], [3, 3], "两栏一行：2 个正文位 + 1 个跳栏位")
+
+    def test_explicit_four_and_two_drop_down_without_a_table_when_text_is_long(self):
+        """字数一多，「一行四个 / 两行两个」也只降栏（4 → 2 → 竖排），绝不退回表格。"""
+        medium_root, _data = self._export(self._choice(dict.fromkeys("ABCD", MEDIUM)), {"option_layout": "four"})
+        self.assertEqual(list(medium_root.iter(W + "tbl")), [], "显式四栏放不下也不能退回表格")
+        self.assertEqual(
+            [run_text(p) for p in option_row_paragraphs(medium_root)],
+            [f"A.\t{MEDIUM}\tB.\t{MEDIUM}", f"C.\t{MEDIUM}\tD.\t{MEDIUM}"],
+            "显式四栏放不下 12 字选项时降到两栏两行，不建表",
+        )
+        for layout in ("four", "two"):
+            with self.subTest(layout=layout):
+                root, _data = self._export(self._choice(dict.fromkeys("ABCD", LONG)), {"option_layout": layout})
+                self.assertEqual(list(root.iter(W + "tbl")), [], "放不下就退竖排，不能退回表格")
+                for paragraph in body_paragraphs(root):
+                    self.assertLessEqual(run_text(paragraph).count("\t"), 1, "竖排后每个选项各自一段")
+                texts = [run_text(p) for p in body_paragraphs(root)]
+                positions = [
+                    next(i for i, text in enumerate(texts) if text.startswith(f"{letter}.")) for letter in "ABCD"
+                ]
+                self.assertEqual(len(set(positions)), 4, "竖排时 A→D 各占一段")
+                self.assertIn(f"A.\t{LONG}", texts[positions[0]])
+
+    def test_option_image_row_uses_tab_stops_and_no_table(self):
+        """四个选项都是图：标签一行、图各占一个正文列制表位，全程不建表。"""
+        choice = self._choice(options={"A": "", "B": "", "C": "", "D": ""})
+        folder = self.root / "library" / str(choice.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        figures = []
+        for index, slot in enumerate("ABCD"):
+            target = folder / f"figure-{index + 1}.png"
+            Image.new("RGB", (240, 200), "red").save(target)
+            figures.append({"slot": slot, "file": target.name, "page_idx": 0, "bbox": [0, 0, 100, 100]})
+        choice.content["figures"] = figures
+        choice.content_hash = library.content_hash(choice.content)
+        choice.save(update_fields=["content", "content_hash"])
+        question = str(choice.id)
+        root, data = self._export(
+            choice,
+            {
+                "option_layout": "auto",
+                "option_columns": {question: 4},
+                "measured_figure_widths": {question: {letter: [30.65] for letter in "ABCD"}},
+            },
+        )
+        self.assertEqual(list(root.iter(W + "tbl")), [], "四个选项都是图时也不该建表")
+        paragraphs = body_paragraphs(root)
+        label_rows = [p for p in paragraphs if run_text(p).startswith("A.") and run_text(p).count("\t") >= 3]
+        self.assertEqual(len(label_rows), 1, "标签 A. B. C. D. 应在同一行")
+        self.assertEqual(
+            run_text(label_rows[0]), "A.\tB.\tC.\tD.", "纯图选项的标签行只有标签，标签之间只有跳栏的制表位"
+        )
+        self.assertEqual(len(tab_stops_twips(label_rows[0])), 3, "标签行只登记 3 个「跳下一栏」的制表位，没有正文位")
+        picture_paragraphs = [p for p in paragraphs if p.findall(".//" + W + "drawing")]
+        self.assertEqual(len(picture_paragraphs), 1, "四个选项的图应在同一段里（同一行）")
+        picture = picture_paragraphs[0]
+        self.assertEqual(run_text(picture), "\t\t\t\t")
+        stops_mm = [twips * 25.4 / 1440 for twips in tab_stops_twips(picture)]
+        self.assertEqual(len(stops_mm), 4)
+        column_mm = export._option_column_width_mm(4, 178.0)
+        stride = column_mm + export.OPTION_COLUMN_GAP_MM
+        for index, letter in enumerate("ABCD"):
+            self.assertAlmostEqual(
+                stops_mm[index],
+                export.OPTION_LIST_INDENT_MM + index * stride + export._option_label_indent_mm(letter, 12),
+                delta=0.05,
+                msg=f"{letter} 的图应钉在「栏首 + 标签宽 + 0.3em」那一列",
+            )
+        extent_ns = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"
+        extents = picture.findall(".//" + extent_ns)
+        self.assertEqual(len(extents), 4)
+        for extent in extents:
+            self.assertAlmostEqual(
+                int(extent.get("cx")) / 36000, 30.65, delta=0.05, msg="图宽应被正文列收口到预览实测的 30.65 毫米"
+            )
+        self.assertEqual(order_problems(data, PARAGRAPH_CONTAINERS), [], "制表位和段落属性要符合 schema 顺序")

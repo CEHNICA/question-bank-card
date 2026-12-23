@@ -494,8 +494,8 @@
       #originalPaperModal .op-zoom-btn { min-width: 32px; }
       /* 图片灯箱 */
       #imageLightboxModal button { min-width: 32px; min-height: 32px; }
-      /* A4 试卷预览弹窗：头部「重新排版 / ✕」与底部导出按钮 */
-      #basketPreviewModal button { min-width: 32px; min-height: 32px; }
+      /* 组卷工作台（含原 A4 试卷预览）：所有按钮触摸目标 ≥32px */
+      #basketExportModal button { min-width: 32px; min-height: 32px; }
       /* 文件夹树分组标题行的「+」小按钮：w-4 h-4 = 16×16，手机上根本点不准
          （390px 抽屉展开态实测 3 个都是 16×16）→ 抬到 32px。
          用 class 钩子 .eagle-tree-action-btn 定位：Tailwind 是本地预编译产物，
@@ -4417,18 +4417,42 @@
     #basketExportModal > div {
       max-height: 100%;
     }
-    #basketPreviewModal .pvm-shell {
+    /* ===== 组卷工作台（单界面）：左 400px 清单/设置，右实时试卷预览，顶上直接导出 =====
+       2026-12-22 合并：原来的「试题篮弹窗」+「A4 预览弹窗」两步取消，打开试题篮即工作台。 */
+    #basketExportModal .cwe-shell {
+      width: min(1560px, 100%);
       height: 100%;
       max-height: 100%;
+      display: flex; flex-direction: column;
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;
+      box-shadow: 0 24px 70px -12px rgba(15, 23, 42, .45);
     }
+    #basketExportModal .cwe-head {
+      position: relative; z-index: 20; flex: 0 0 auto;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 11px 16px 11px 20px; border-bottom: 1px solid #e8edf3;
+      background: linear-gradient(180deg, #fff 0%, #f8fafc 100%);
+    }
+    #basketExportModal .cwe-head-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+    #basketExportModal .cwe-title { font-size: 14px; font-weight: 700; color: #1e293b; white-space: nowrap; }
+    #basketExportModal .cwe-count {
+      flex: none; padding: 2px 9px; border-radius: 999px;
+      background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857;
+      font-size: 11px; font-weight: 700; line-height: 1.6; white-space: nowrap;
+    }
+    #basketExportModal .cwe-badge {
+      display: inline-block; max-width: 320px; padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; line-height: 1.6;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 0 1 auto; min-width: 0;
+    }
+    #basketExportModal .cwe-actions { display: flex; align-items: center; gap: 8px; flex: none; }
     #basketExportModal .bkm-head,
-    #basketPreviewModal .pvm-head,
-    #basketExportModal .bkm-status,
-    #basketPreviewModal .pvm-status {
-      flex: 0 0 auto;
-    }
+    #basketExportModal .bkm-status { flex: 0 0 auto; }
     #basketExportModal .bkm-actions { display: flex; align-items: center; gap: 8px; }
-    #basketExportModal .bkm-btn {
+    #basketExportModal .bkm-btn,
+    #basketExportModal .cwe-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       min-height: 32px; padding: 0 12px; border-radius: 8px;
       border: 1px solid #cbd5e1; background: #fff; color: #1e293b;
@@ -4436,15 +4460,29 @@
       cursor: pointer; text-decoration: none;
       transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
     }
-    #basketExportModal .bkm-btn:hover { background: #f1f5f9; }
-    #basketExportModal .bkm-btn:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
-    #basketExportModal .bkm-btn:disabled { opacity: .55; cursor: not-allowed; }
-    #basketExportModal .bkm-btn-primary { background: #059669; border-color: #059669; color: #fff; box-shadow: 0 1px 2px rgba(5, 150, 105, .25); }
-    #basketExportModal .bkm-btn-primary:hover { background: #047857; border-color: #047857; }
+    #basketExportModal .bkm-btn:hover,
+    #basketExportModal .cwe-btn:hover { background: #f1f5f9; }
+    #basketExportModal .bkm-btn:focus-visible,
+    #basketExportModal .cwe-btn:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
+    #basketExportModal .bkm-btn:disabled,
+    #basketExportModal .cwe-btn:disabled { opacity: .55; cursor: not-allowed; }
+    #basketExportModal .bkm-btn-primary,
+    #basketExportModal .cwe-btn-primary { background: #059669; border-color: #059669; color: #fff; box-shadow: 0 1px 2px rgba(5, 150, 105, .25); }
+    #basketExportModal .bkm-btn-primary:hover,
+    #basketExportModal .cwe-btn-primary:hover { background: #047857; border-color: #047857; }
+    #basketExportModal .cwe-btn-quiet { border-color: transparent; background: transparent; color: #475569; padding: 0 8px; }
+    #basketExportModal .cwe-btn-quiet:hover { background: #f1f5f9; border-color: #e2e8f0; }
     #basketExportModal .bkm-btn-soft { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
     #basketExportModal .bkm-btn-soft:hover { background: #d1fae5; }
     #basketExportModal .bkm-btn-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
     #basketExportModal .bkm-btn-warn:hover { background: #fef3c7; }
+    #basketExportModal .cwe-close {
+      width: 32px; height: 32px; min-width: 32px; padding: 0; border: 0; border-radius: 8px;
+      background: transparent; color: #94a3b8; font-size: 16px; line-height: 1;
+      cursor: pointer; transition: background .15s ease, color .15s ease;
+    }
+    #basketExportModal .cwe-close:hover { background: #f1f5f9; color: #475569; }
+    #basketExportModal .cwe-close:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
     #basketExportModal .bkm-caret { font-size: 10px; opacity: .85; transition: transform .15s ease; }
     #basketExportModal .bkm-menu:hover .bkm-caret,
     #basketExportModal .bkm-menu[data-open] .bkm-caret { transform: rotate(180deg); }
@@ -4491,101 +4529,130 @@
       #basketExportModal .bkm-caret { animation: none; transition: none; }
     }
 
-    /* ===== A4 试卷预览弹窗：操作全部收进右上角，导出合成一个折叠菜单 =====
-       原来「导出 Word / 导出 PDF / 关闭」压在弹窗右下角，软件全屏时会被任务栏盖住；
-       现在标题栏右侧只留「重新排版 / 导出 / ✕」，导出菜单向下展开，状态条紧跟标题栏。 */
-    #basketPreviewModal .pvm-head {
-      position: relative; z-index: 20;
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 12px 20px; border-bottom: 1px solid #e8edf3;
-      background: linear-gradient(180deg, #fff 0%, #f8fafc 100%);
+    /* ===== 组卷工作台主体：左侧标签面板 + 右侧预览 ===== */
+    #basketExportModal .cwe-body {
+      flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden;
     }
-    #basketPreviewModal .pvm-head-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    #basketPreviewModal .pvm-title { font-size: 14px; font-weight: 700; color: #1e293b; white-space: nowrap; }
-    #basketPreviewModal .pvm-badge {
-      display: inline-block; max-width: 280px; padding: 2px 9px; border-radius: 999px;
-      font-size: 11px; line-height: 1.6;
-      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    #basketExportModal .cwe-side {
+      flex: 0 0 clamp(320px, 32vw, 420px); width: clamp(320px, 32vw, 420px);
+      min-height: 0; display: flex; flex-direction: column;
+      border-right: 1px solid #e8edf3; background: #fff;
     }
-    #basketPreviewModal .pvm-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-    #basketPreviewModal .pvm-btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      min-height: 32px; padding: 0 12px; border-radius: 8px;
-      border: 1px solid #cbd5e1; background: #fff; color: #1e293b;
-      font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
-      cursor: pointer; transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
+    #basketExportModal .cwe-tabs {
+      flex: 0 0 auto; display: flex; gap: 4px; padding: 8px 12px 0;
+      border-bottom: 1px solid #eef2f7; background: #f8fafc;
     }
-    #basketPreviewModal .pvm-btn:hover { background: #f1f5f9; }
-    #basketPreviewModal .pvm-btn:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
-    #basketPreviewModal .pvm-btn:disabled { opacity: .55; cursor: not-allowed; }
-    #basketPreviewModal .pvm-btn-primary {
-      background: #059669; border-color: #059669; color: #fff;
-      box-shadow: 0 1px 3px rgba(5, 150, 105, .28);
+    #basketExportModal .cwe-tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 12px 9px; margin-bottom: -1px;
+      border: 1px solid transparent; border-bottom: 0; border-radius: 9px 9px 0 0;
+      background: transparent; color: #64748b; font-size: 12px; font-weight: 600;
+      cursor: pointer; white-space: nowrap; transition: color .12s ease, background .12s ease;
     }
-    #basketPreviewModal .pvm-btn-primary:hover { background: #047857; border-color: #047857; }
-    #basketPreviewModal .pvm-close {
-      width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px;
-      background: transparent; color: #94a3b8; font-size: 16px; line-height: 1;
-      cursor: pointer; transition: background .15s ease, color .15s ease;
+    #basketExportModal .cwe-tab:hover { color: #1e293b; background: #f1f5f9; }
+    #basketExportModal .cwe-tab:focus-visible { outline: 2px solid #10b981; outline-offset: -2px; }
+    #basketExportModal .cwe-tab.is-active {
+      background: #fff; color: #047857; border-color: #e8edf3;
+      box-shadow: 0 1px 0 #fff inset;
     }
-    #basketPreviewModal .pvm-close:hover { background: #f1f5f9; color: #475569; }
-    #basketPreviewModal .pvm-close:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
-    #basketPreviewModal .pvm-caret { font-size: 10px; opacity: .85; transition: transform .15s ease; }
-    #basketPreviewModal .pvm-menu { position: relative; }
-    #basketPreviewModal .pvm-menu[data-open] .pvm-caret { transform: rotate(180deg); }
-    #basketPreviewModal .pvm-menu-panel {
-      position: absolute; right: 0; top: calc(100% + 8px); z-index: 40;
-      display: none; min-width: 250px;
+    #basketExportModal .cwe-tab-count {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 18px; height: 17px; padding: 0 5px; border-radius: 999px;
+      background: #ecfdf5; color: #047857; font-size: 10.5px; font-weight: 700;
+      font-variant-numeric: tabular-nums;
     }
-    #basketPreviewModal .pvm-menu[data-open]:not([data-busy]) .pvm-menu-panel {
-      display: block; animation: pvm-menu-in .12s ease-out;
+    #basketExportModal .cwe-pane {
+      flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+      padding: 12px; overflow: hidden;
     }
-    #basketPreviewModal .pvm-menu-inner {
-      padding: 6px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff;
-      box-shadow: 0 18px 40px -12px rgba(15, 23, 42, .30), 0 3px 10px rgba(15, 23, 42, .08);
+    #basketExportModal .cwe-pane.hidden { display: none; }
+    #basketExportModal .cwe-pane-head {
+      flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 8px;
     }
-    #basketPreviewModal .pvm-menu-item {
-      display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-      padding: 9px 10px; border: 0; border-radius: 8px; background: transparent;
-      color: #1e293b; cursor: pointer; transition: background .12s ease;
+    #basketExportModal .cwe-list {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px;
+      overscroll-behavior: contain;
     }
-    #basketPreviewModal .pvm-menu-item:hover,
-    #basketPreviewModal .pvm-menu-item:focus-visible { background: #ecfdf5; outline: none; }
-    #basketPreviewModal .pvm-menu-item:disabled { opacity: .5; cursor: not-allowed; }
-    #basketPreviewModal .pvm-menu-copy b { display: block; font-size: 12.5px; font-weight: 600; }
-    #basketPreviewModal .pvm-menu-copy small { display: block; margin-top: 2px; font-size: 11px; color: #64748b; }
-    #basketPreviewModal .pvm-menu-icon { width: 24px; flex: none; font-size: 18px; text-align: center; }
-    @keyframes pvm-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+    #basketExportModal .cwe-settings { overflow-y: auto; overscroll-behavior: contain; }
 
-    #basketPreviewModal .pvm-status {
-      display: flex; align-items: center; gap: 12px;
-      padding: 8px 20px; border-bottom: 1px solid #eef2f7; background: #fbfdff;
-      color: #64748b;
+    #basketExportModal .cwe-preview-pane {
+      flex: 1 1 auto; min-width: 0; min-height: 0;
+      display: flex; flex-direction: column; background: #eef1f5;
     }
-    #basketPreviewModal #previewStatusLine {
+    #basketExportModal .cwe-preview-head {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+      padding: 7px 16px; border-bottom: 1px solid #e2e8f0; background: #fbfdff;
+      color: #64748b; min-height: 40px;
+    }
+    #basketExportModal #previewStatusLine {
       flex: 1 1 auto; min-width: 0; margin: 0;
       font-size: 11px; line-height: 1.6;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    #basketPreviewModal .pvm-folder {
+    #basketExportModal .cwe-preview-head .pvm-folder {
       flex: none; min-height: 28px; padding: 0 10px; border-radius: 7px;
       border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;
       font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
-    #basketPreviewModal .pvm-folder:hover { background: #d1fae5; }
-    #basketPreviewModal .pvm-folder.hidden { display: none; }
-    #basketPreviewModal .pvm-canvas { flex: 1 1 auto; min-height: 0; overflow: hidden; background: #eef1f5; }
-
-    @media (max-width: 600px) {
-      #basketPreviewModal .pvm-head { flex-wrap: wrap; gap: 8px; }
-      #basketPreviewModal .pvm-head-title { flex: 1 1 100%; }
-      #basketPreviewModal .pvm-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
-      #basketPreviewModal .pvm-title { white-space: normal; }
+    #basketExportModal .cwe-preview-head .pvm-folder:hover { background: #d1fae5; }
+    #basketExportModal .cwe-preview-head .pvm-folder.hidden { display: none; }
+    #basketExportModal .cwe-preview-canvas {
+      position: relative;
+      flex: 1 1 auto; min-height: 0; overflow: hidden; background: #eef1f5;
     }
-    @media (prefers-reduced-motion: reduce) {
-      #basketPreviewModal .pvm-menu-panel,
-      #basketPreviewModal .pvm-caret { animation: none; transition: none; }
+    #basketExportModal .cwe-preview-canvas iframe { display: block; width: 100%; height: 100%; border: 0; }
+
+    /* 导出中：盖在预览上的进度卡 + 顶栏按钮上的小转圈。 */
+    #basketExportModal .cwe-export-overlay {
+      position: absolute; inset: 0; z-index: 4;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(241, 245, 249, .72);
+      -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+      cursor: progress;
+    }
+    #basketExportModal .cwe-export-overlay.hidden { display: none; }
+    #basketExportModal .cwe-export-card {
+      display: flex; align-items: center; gap: 14px;
+      max-width: min(440px, calc(100% - 40px));
+      padding: 16px 22px 16px 18px;
+      border: 1px solid rgba(15, 118, 110, .22);
+      border-radius: 14px;
+      background: #fff;
+      box-shadow: 0 22px 48px -16px rgba(15, 23, 42, .35), 0 2px 8px rgba(15, 23, 42, .08);
+    }
+    #basketExportModal .cwe-export-spinner {
+      flex: none; width: 28px; height: 28px; border-radius: 50%;
+      border: 3px solid #d1fae5; border-top-color: #0f766e;
+      animation: cwe-export-spin .8s linear infinite;
+    }
+    @keyframes cwe-export-spin { to { transform: rotate(360deg); } }
+    #basketExportModal .cwe-export-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    #basketExportModal .cwe-export-text strong { color: #0f172a; font-size: 14px; font-weight: 700; letter-spacing: .01em; }
+    #basketExportModal .cwe-export-text span { color: #64748b; font-size: 12px; line-height: 1.5; }
+    #basketExportModal .cwe-btn[aria-busy="true"] { position: relative; cursor: progress; }
+    #basketExportModal .cwe-btn[aria-busy="true"]::after {
+      content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px;
+      vertical-align: -1px; border-radius: 50%;
+      border: 2px solid currentColor; border-top-color: transparent;
+      animation: cwe-export-spin .8s linear infinite;
+    }
+
+    /* 窄屏（≤768px）组卷工作台：左栏在上（限高可滚），右侧预览在下（给固定可视高度可滚）。
+       必须写在上面 .cwe-* 基础规则之后才压得住同特异性的宽屏规则。 */
+    @media (max-width: 768px) {
+      #basketExportModal .cwe-body { flex-direction: column; overflow-y: auto; }
+      #basketExportModal .cwe-side {
+        display: flex; flex-direction: column; flex: 0 0 auto;
+        width: 100%; height: 44vh; max-height: 44vh; overflow: hidden;
+        border-right: none; border-bottom: 1px solid #e8edf3;
+      }
+      #basketExportModal .bkm-col-right.cwe-preview-pane {
+        display: flex; flex-direction: column; width: 100%;
+        height: 56vh; min-height: 360px; overflow: hidden;
+      }
+      #basketExportModal .cwe-head { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+      #basketExportModal .cwe-actions { flex-wrap: wrap; }
     }
 
 /* 问题脉络：属性栏不占行标题图标 + 右键一级飞出 + 浮层管理弹窗 + 悬浮预览 */
@@ -4733,14 +4800,14 @@
 .relations-dialog-form button[type="submit"]:hover { background: #065f46; }
 
     @media (max-width: 640px) {
-      /* A4 试卷预览：窄屏下说明文字原来被 truncate 削剩「预览与导…」，
-         徽章也被削成「A4 · 共 1…」→ 都改成完整显示（说明最多两行）。 */
-      #basketPreviewModal .pvm-status { flex-wrap: wrap; row-gap: 6px; padding: 8px 14px; }
-      #basketPreviewModal #previewStatusLine {
+      /* 组卷工作台：窄屏下说明文字与徽章都完整显示，不再被 truncate 削掉。 */
+      #basketExportModal .cwe-preview-head { flex-wrap: wrap; row-gap: 6px; padding: 8px 14px; }
+      #basketExportModal .cwe-preview-head #previewStatusLine {
         flex: 1 1 100%; white-space: normal; text-overflow: clip;
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
       }
-      #basketPreviewModal #previewStatusBadge { white-space: normal; }
+      #basketExportModal #previewStatusBadge { white-space: normal; max-width: none; }
+      #basketExportModal .cwe-head-title { flex-wrap: wrap; row-gap: 4px; }
     }
 
 #communityFieldsDialog {

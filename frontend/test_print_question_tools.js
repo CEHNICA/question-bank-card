@@ -45,7 +45,7 @@ assert.equal(context.printState.optionOverrides.a, "vertical");
 spaceInputOf(tool).value = "20"; spaceInputOf(tool).events.change();
 assert.equal(context.printState.answerSpaceOverrides.a, 20, "A single question can take any millimetre value");
 spacePresetsOf(tool).children[1].events.click();
-assert.equal(context.printState.answerSpaceOverrides.a, 8, "A free-response question keeps an 8 mm floor even when the teacher asks for none");
+assert.equal(context.printState.answerSpaceOverrides.a, 0, "A free-response question can be set to zero space (no forced 8 mm floor any more)");
 spacePresetsOf(tool).children[0].events.click();
 assert.equal(Object.hasOwn(context.printState.answerSpaceOverrides, "a"), false);
 assert.equal(dirty, 4); assert.equal(rendered, 4);

@@ -486,7 +486,7 @@ window.__qbPdfStatus = {ready:false};
   source.dataset.paperSpec=o.paper_spec||'a4';source.dataset.sealLine=o.seal_line?'1':'0';
   const node=(tag,cls,text)=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   // 留白口径必须和 exam-layout.js 的 answerSpace() 一致（预览看到的 = 导出的）：
-  // auto = 选择题不留白、解答题 30 毫米；数值 = 毫米数；解答题下限 8 毫米。
+  // auto = 选择题不留白、解答题 30 毫米；数值 = 毫米数（解答题也可以设成 0，不再强制保底）。
   const spaceMm=(value,type)=>{
     if(value==='auto')return type==='free_response'?30:0;
     if(typeof value==='number'&&isFinite(value))return Math.max(0,Math.min(200,value));
@@ -545,13 +545,13 @@ window.__qbPdfStatus = {ready:false};
       if(displayDepth>0)block.dataset.handoutDepth=String(displayDepth);
       if(displayDepth>0&&hNote)block.prepend(node('div','print-handout-note',hNote));
       block.dataset.questionId=item.id;
+      block.dataset.questionType=item.type;
       const stemHead=block.querySelector('.qb-stem-body')||block.querySelector('.qb-stem');
       if(o.origin && item.content.origin && stemHead)stemHead.prepend(node('span','print-origin','（'+item.content.origin+'）'));
       if(scorePrefixes[item.id] && stemHead)stemHead.prepend(node('span','print-score',scorePrefixes[item.id]));
       const overrides=o.answer_space_overrides||{};
       const raw=Object.prototype.hasOwnProperty.call(overrides,item.id)?overrides[item.id]:o.answer_space;
-      let mm=spaceMm(raw,item.type);
-      if(item.type==='free_response'&&mm<8)mm=8;
+      const mm=spaceMm(raw,item.type);
       if(mm>0&&!inline){
         const blank=node('div','print-answer-space');blank.dataset.answerSpace=String(mm);
         blank.style.height=mm+'mm';block.append(blank);
@@ -658,6 +658,12 @@ def _html_document(captured, title, options):
                     ),
                     **({"row_group": image["row_group"]} if image.get("row_group") else {}),
                     **({"bbox": image["bbox"]} if image.get("bbox") else {}),
+                    # 题卡/预览都按这几个字段定配图的位置与宽度：少了 layout，纸面上本该
+                    # 左右环绕的图会被当成整行大图（版面变高、分页和预览对不上）；少了
+                    # width_mm / align，老师设过的毫米数和整行对齐也到不了 PDF。
+                    **({"layout": image["layout"]} if image.get("layout") else {}),
+                    **({"width_mm": image["width_mm"]} if image.get("width_mm") is not None else {}),
+                    **({"align": image["align"]} if image.get("align") else {}),
                 }
                 for image in resolved_images
             ]

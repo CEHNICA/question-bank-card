@@ -28,11 +28,12 @@ from .assistant import (
     cmd_workbench,
 )
 from .capabilities import cmd_lan_status, discover
-from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper
+from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper, paper_detail
 from .figures_batch import cmd_figures_apply, cmd_figures_export
 from .folders import SORT_MODES
 from .ingest import (
     card_detail,
+    card_detail_from_detail,
     cmd_approve,
     cmd_batch_fix,
     cmd_cards,
@@ -123,7 +124,7 @@ def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, di
 
 
 CORE_INSTRUCTIONS = (
-    "题有据。按需用 capabilities 查询当前工具和版本，skill_guide 按主题读取本机操作指南。"
+    "题有据。按需用 capabilities 查询当前工具和版本，skill_guide 按主题读取本机操作指南（整卷快录先读 topic=fast）。"
     "读题用 locate_question，批改用 read_onenote_note，录题前先读 intake。"
     "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
     "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
@@ -132,6 +133,11 @@ CORE_INSTRUCTIONS = (
 
 MCP_INSTRUCTIONS = (
     "遇到版本差异先用 capabilities 按当前档位查找可用工具。lan_status 只读检查局域网，不能代开共享。\n"
+    "整卷快录（同一份照片 19 题从上传到入库压到 15 分钟内）：先 skill_guide(topic='fast') 读一屏流水线，然后 "
+    "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
+    "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
+    "set_figures(cards=[...], none=true) 一次确认多题无图、set_figures(replace_figure={'1': A, ...}) 一次换多张清稿图 → "
+    "approve_cards(green=true) → publish_paper → update_paper_folder 改名。客户端 HTTP 500/502/503/504 会自动等 1s/2s 重试 2 次，不必自己写 sleep 循环。\n"
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
     '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
     "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
@@ -176,7 +182,7 @@ CARD = {"type": "string", "description": '题号，例如 "9"；题号重复时�
 MCP_TOOLS = [
     (
         "skill_guide",
-        "按主题读安装版操作指南。start 导航，connect 版本与局域网，intake 录题，library 题库，onenote-review 批改。",
+        "按主题读安装版操作指南。start 导航，fast 快速录卷（整卷一屏流水线），connect 版本与局域网，intake 录题，question 逐题工作流，figures 配图清稿，library 题库，onenote-review 批改。",
         _schema({"topic": {"type": "string", "enum": list(SKILL_TOPICS)}}),
     ),
     (
@@ -248,8 +254,21 @@ MCP_TOOLS = [
     ),
     (
         "show_card",
-        "看一道题：读出的文字、疑点、识读记录，以及原卷截图（有候选图时另给一张标了 图1、图2… 的截图）和配图。",
-        _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
+        "看一道或几道题：读出的文字、疑点、识读记录，以及原卷截图（有候选图时另给一张标了 图1、图2… 的截图）和配图。"
+        "一次看多道题传 cards 数组（试卷详情只查一次，裁片/配图一次导出），配清图时省往返。",
+        _schema(
+            {
+                "paper": PAPER,
+                "card": CARD,
+                "cards": {
+                    "type": "array",
+                    "items": CARD,
+                    "minItems": 2,
+                    "description": "一次看多道题（与 card 二选一），如 [\"3\", \"5\", \"12\"]",
+                },
+            },
+            ["paper"],
+        ),
     ),
     (
         "fix_card",
@@ -347,11 +366,18 @@ MCP_TOOLS = [
     (
         "set_figures",
         "处理配图与配图版式：单题传 card + (use/keep/none/replace_figure/add_figure 或直接传 widths/modes/aligns/anchors/rows/numbers/span_columns)；"
+        "确认无图可传 cards 数组 + none=true 一次处理多题；"
         '整卷批量排版可不传 card 而传 items 或 from_file（支持 edit_question_layout(action="undo") 整批回滚）。',
         _schema(
             {
                 "paper": PAPER,
                 "card": CARD,
+                "cards": {
+                    "type": "array",
+                    "items": CARD,
+                    "minItems": 2,
+                    "description": "多题一次确认无图（只能配合 none=true），与 card 二选一，如 [\"8\", \"10\", \"13\"]",
+                },
                 "use": {"type": "array", "items": {"type": "string"}},
                 "keep": {"type": "boolean"},
                 "none": {"type": "boolean"},
@@ -1277,6 +1303,15 @@ def _ns(**values) -> argparse.Namespace:
     return argparse.Namespace(**{**defaults, **values})
 
 
+def _card_image_paths(result: dict) -> list[str]:
+    images = result.get("images") or {}
+    paths = images.get("question_images") or [
+        images.get("candidates") or images.get("crop"),
+        *(images.get("figures") or []),
+    ]
+    return [path for path in paths if path]
+
+
 def mcp_call(
     client: Client, name: str, arguments: dict, *, profile: str | None = None
 ) -> tuple[dict | list, list[str]]:
@@ -1325,13 +1360,27 @@ def mcp_call(
             client, _ns(paper=a.get("paper", ""), filter=a.get("filter") or "all", summary=bool(a.get("summary")))
         ), []
     if name == "show_card":
-        result = card_detail(client, a.get("paper", ""), a.get("card", ""))
-        images = result.get("images") or {}
-        paths = images.get("question_images") or [
-            images.get("candidates") or images.get("crop"),
-            *(images.get("figures") or []),
-        ]
-        return result, [path for path in paths if path]
+        if a.get("cards") is not None:
+            if a.get("card"):
+                raise CliError("card 和 cards 只传一个。")
+            cards = a.get("cards")
+            if not isinstance(cards, list) or not cards:
+                raise CliError("cards 必须是非空的题号数组。")
+            refs = [str(ref) for ref in cards]
+        elif a.get("card") not in (None, ""):
+            refs = [str(a.get("card"))]
+        else:
+            raise CliError("请提供 card 或 cards。")
+        if len(refs) == 1:
+            result = card_detail(client, a.get("paper", ""), refs[0])
+            return result, _card_image_paths(result)
+        paper = find_paper(client, a.get("paper", ""))
+        detail = paper_detail(client, paper)
+        results = [card_detail_from_detail(client, detail, ref) for ref in refs]
+        paths: list[str] = []
+        for item in results:
+            paths.extend(_card_image_paths(item))
+        return {"paper": paper_summary(detail["paper"]), "cards": results}, paths
     if name == "fix_card":
         options = a.get("options") or {}
         return cmd_fix(
@@ -1377,11 +1426,19 @@ def mcp_call(
                     raise CliError(f"{label} 的值格式不正确。")
             return out
 
+        card_arg = a.get("card")
+        if a.get("cards") is not None:
+            if card_arg:
+                raise CliError("card 和 cards 只传一个。")
+            cards = a.get("cards")
+            if not isinstance(cards, list) or not cards:
+                raise CliError("cards 必须是非空的题号数组。")
+            card_arg = [str(ref) for ref in cards]
         return cmd_figures(
             client,
             _ns(
                 paper=a.get("paper", ""),
-                card=a.get("card"),
+                card=card_arg,
                 use=a.get("use") or [],
                 keep=bool(a.get("keep")),
                 none=bool(a.get("none")),

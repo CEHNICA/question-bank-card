@@ -25,8 +25,8 @@ assert.equal(layout.answerSpaceMm(25), 25);
 assert.equal(layout.answerSpaceMm("auto", "free_response"), 30);
 assert.equal(layout.answerSpaceMm("auto", "single_choice"), 0);
 assert.equal(layout.answerSpace("free_response", "a", { document: "questions", answer_space: "small" }), 12);
-assert.equal(layout.answerSpace("free_response", "a", { document: "questions", answer_space: "small", answer_space_overrides: { a: "none" } }), 8,
-  "A free-response question keeps an 8 mm floor even when the teacher asks for none");
+assert.equal(layout.answerSpace("free_response", "a", { document: "questions", answer_space: "small", answer_space_overrides: { a: "none" } }), 0,
+  "A free-response question can be set to zero space (the old 8 mm floor is gone)");
 assert.equal(layout.answerSpace("free_response", "a", { document: "combined", answer_layout: "appendix", answer_space_overrides: { a: "large" } }), 60);
 assert.equal(layout.answerSpace("free_response", "a", { document: "questions", answer_space_overrides: { a: 25 } }), 25,
   "An arbitrary millimetre value reaches the paper");
@@ -41,7 +41,8 @@ assert.equal(layout.answerSpace("single_choice", "a", { document: "questions", a
   "A choice question can be given room to write");
 assert.equal(layout.answerSpace("free_response", "a", { document: "questions", answer_space: "auto" }), 30,
   "The smart setting gives a free-response question 30 mm");
-assert.equal(layout.answerSpace("free_response", "a", {}), 8, "A free-response question keeps its floor even without a setting");
+assert.equal(layout.answerSpace("free_response", "a", {}), 0, "Without a setting a free-response question stays without extra space");
+assert.equal(layout.FREE_RESPONSE_MIN, 0, "Free-response space has no forced floor any more");
 assert.equal(layout.answerSpace("single_choice", "a", {}), 0, "Without a setting a choice question stays blank");
 for (const [first, expected] of [
   [{ nodeType: 3, textContent: "如图，求 " }, "inline"],
@@ -295,6 +296,30 @@ sample=formula(1800,674,18);assert.equal(layout.fitFormulas(sample.root),1);asse
 sample=formula(100,674,18);assert.equal(layout.fitFormulas(sample.root),0);
 console.log("Shared A4 formula fit retains readable minimum width and reports overflow: OK");
 
+// 环绕图的题干是 flow-root 里的行内 span：clientWidth === 0，但包围盒宽度可用。
+// 不能把“量不到”当成“放不下”，否则第 3 题的小分数也会被标成超宽并让 PDF 导出 422。
+{
+  const inlineField = (rectWidth, rectHeight = 17) => ({
+    clientWidth: 0,
+    getBoundingClientRect: () => ({ width: rectWidth, height: rectHeight }),
+  });
+  const inlineRoot = (widest, field) => {
+    const math = { dataset: {}, style: { removeProperty: () => {}, setProperty: () => {} } };
+    const html = { children: [{ getBoundingClientRect: () => ({ width: widest }) }] };
+    math.querySelector = () => html;
+    const span = { querySelector: selector => (selector === ".katex" ? math : null), closest: () => field };
+    return { root: { ownerDocument: { defaultView: { getComputedStyle: () => ({ fontSize: "18px" }) } }, querySelectorAll: selector => (selector === ".katex" ? [math] : [span]) }, math };
+  };
+  let s = inlineRoot(17, inlineField(402));
+  assert.equal(layout.fitFormulas(s.root), 0, "行内 btn 题干预留小分数不该被标超宽");
+  assert.equal(s.math.dataset.examMathOverflow, undefined);
+  s = inlineRoot(5000, inlineField(402));
+  assert.equal(layout.fitFormulas(s.root), 1, "行内题干里真正放不下的长公式仍要报超宽");
+  s = inlineRoot(17, inlineField(0));
+  assert.equal(layout.fitFormulas(s.root), 0, "彻底量不到宽度（0×0）时跳过，不冤枉成超宽");
+}
+console.log("Inline stem fields fall back to their bounding box for the formula fit: OK");
+
 // A question that runs onto the next page has both page ends inside the same
 // .qb-stem-body, and cloneContents() only returns what the range covers — the
 // shared ancestors are dropped. The fragment must put them back: only
@@ -353,8 +378,16 @@ console.log("Shared A4 formula fit retains readable minimum width and reports ov
   assert.ok(floor, "答题区切分必须有一个下限，没有下限就会切出 0~1mm 的碎片");
   const pixels = Number(floor[1]);
   assert.ok(pixels >= 60, `下限 ${pixels}px 不够一行（20mm≈76px），等于没修`);
-  assert.match(source, /if \(available < MIN_WRITABLE\) \{ newPage\(\); continue; \}/,
-    "剩余空间低于下限时必须整块换页，而不是切一小块留在当前页");
+  assert.match(source, /remaining <= available \+ \.5 \? remaining : Math\.max\(0, available\)/,
+    "本页放得下整段留白就直接放：不再因为不足两行把一截小留白甩到下一页");
+  assert.match(source, /if \(!hasMore\) \{[\s\S]{0,420}?return;\s*\}/,
+    "卷末最后一块内容放不下的留白不能另开一页——否则卷末会多出一张只有「第 N 题答题区（续）」的空白页");
+  assert.doesNotMatch(source, /if \(remaining < MIN_WRITABLE\)/,
+    "中间题的留白沿用原规则：切出来的碎屑不足一行不要，整段换页");
+  assert.match(source, /compose\(node\.cloneNode\(true\), hasQuestion && options\.question_breaks\.includes\(node\.dataset\.questionId\), flowHasMore\(childIndex\)\)/,
+    "要把「这道题后面还有没有内容」传给 compose / writingSpace");
+  assert.match(source, /if \(allocated < MIN_WRITABLE\) \{ newPage\(\); continue; \}/,
+    "整段留白本页只剩一道缝时，必须整块换页，而不是切一小块留在当前页");
   assert.doesNotMatch(source, /if \(available <= \.5\) \{ newPage\(\); continue; \}/,
     "旧的 0.5px 下限会把 1mm 碎片照切不误");
   console.log("Answer space is never sliced below one text line: OK");

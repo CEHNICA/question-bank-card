@@ -216,6 +216,21 @@ class TiyoujuCliTests(LiveServerTestCase):
         self.assertIn("候选图编号", text)
         self.assertIn("几次识读", text)
 
+    def test_show_multiple_cards_in_one_call(self):
+        out = self.temp / "batch_show"
+        code, shown = run_json("show", "期中", "1", "2", "3", "--out", str(out))
+        self.assertEqual(code, 0, shown)
+        self.assertEqual([card["number"] for card in shown["cards"]], [1, 2, 3])
+        self.assertEqual(shown["paper"]["name"], "期中卷.pdf")
+        for card in shown["cards"]:
+            self.assertTrue(Path(card["images"]["crop"]).is_file())
+        self.assertTrue(Path(shown["cards"][1]["images"]["candidates"]).is_file())
+        code, text, _err = run("show", "期中", "1", "3", "--out", str(out))
+        self.assertEqual(code, 0)
+        self.assertIn("共 2 道题", text)
+        self.assertIn("第 1 题", text)
+        self.assertIn("第 3 题", text)
+
     def test_fix_figures_approve_and_publish_as_an_assistant(self):
         stem = self.temp / "2.txt"
         stem.write_text("如图，求 $y$ 的值。", encoding="utf-8")
@@ -250,6 +265,28 @@ class TiyoujuCliTests(LiveServerTestCase):
         self.assertEqual(set(PublishedQuestion.objects.values_list("review_source", flat=True)), {"ai"})
         code, found = run_json("library", "--review", "ai")
         self.assertEqual(found["total"], 3)
+
+    def test_figures_none_multiple_cards_in_one_call(self):
+        code, result = run_json("figures", "期中", "1", "3", "--none", "--agent", "豆包")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["batch"])
+        self.assertEqual(result["action"], "confirm_no_figure")
+        self.assertEqual((result["updated"], result["failed"]), (2, 0))
+        self.assertEqual([item["figure_status"] for item in result["results"]], ["confirmed_no_figure"] * 2)
+        self.q1.refresh_from_db()
+        self.q3.refresh_from_db()
+        self.assertEqual(self.q1.figure_review["status"], "confirmed_no_figure")
+        self.assertEqual(self.q3.figure_review["status"], "confirmed_no_figure")
+        code, text, _err = run("figures", "期中", "1", "3", "--none")
+        self.assertEqual(code, 0)
+        self.assertIn("批量确认无图：成功 2 道", text)
+        code, failed = run_json("figures", "期中", "1", "9", "--none")
+        self.assertEqual(code, 0, failed)
+        self.assertEqual((failed["updated"], failed["failed"]), (1, 1))
+        self.assertFalse(failed["results"][1]["ok"])
+        code, rejected = run_json("figures", "期中", "1", "2", "--use", "1")
+        self.assertEqual(code, 1, rejected)
+        self.assertIn("--none", rejected["error"])
 
     def test_figures_replace_and_add_with_local_images(self):
         """清稿图换进题卡：草稿题原地替换，入库后走题库编辑器生成新版本。"""
@@ -618,6 +655,41 @@ class TiyoujuCliTests(LiveServerTestCase):
         self.assertEqual(self.q1.approval_agent, "cherry-studio")
         self.assertTrue(replies[5]["result"]["isError"])
         self.assertEqual(replies[6]["error"]["code"], -32601)
+
+    def test_mcp_batch_show_none_and_fast_topic(self):
+        tool = next(tool for tool in cli.MCP_TOOLS if tool[0] == "show_card")
+        self.assertIn("cards", tool[2]["properties"])
+        self.assertEqual(tool[2]["required"], ["paper"])
+        figures_tool = next(tool for tool in cli.MCP_TOOLS if tool[0] == "set_figures")
+        self.assertIn("cards", figures_tool[2]["properties"])
+        skill_tool = next(tool for tool in cli.MCP_TOOLS if tool[0] == "skill_guide")
+        self.assertIn("fast", skill_tool[2]["properties"]["topic"]["enum"])
+
+        client = cli.Client(self.live_server_url, agent="mcp-batch")
+        shown, paths = cli.mcp_call(client, "show_card", {"paper": "期中", "cards": ["1", "2"]})
+        self.assertEqual([card["number"] for card in shown["cards"]], [1, 2])
+        self.assertEqual(len(paths), 2)  # 第 1 题裁片 + 第 2 题候选图编号截图
+        self.assertTrue(any(path.endswith("-candidates.png") for path in paths))
+        self.assertTrue(all(Path(path).is_file() for path in paths))
+        single, single_paths = cli.mcp_call(client, "show_card", {"paper": "期中", "card": "2"})
+        self.assertEqual(single["number"], 2)
+        self.assertTrue(single_paths)
+        with self.assertRaises(cli.CliError):
+            cli.mcp_call(client, "show_card", {"paper": "期中"})
+
+        result, _ = cli.mcp_call(client, "set_figures", {"paper": "期中", "cards": ["1", "3"], "none": True})
+        self.assertTrue(result["batch"])
+        self.assertEqual(result["updated"], 2)
+        self.q1.refresh_from_db()
+        self.q3.refresh_from_db()
+        self.assertEqual(self.q1.figure_review["status"], "confirmed_no_figure")
+        self.assertEqual(self.q3.figure_review["status"], "confirmed_no_figure")
+        with self.assertRaises(cli.CliError):
+            cli.mcp_call(client, "set_figures", {"paper": "期中", "cards": ["1", "3"], "keep": True})
+
+        guide, _ = cli.mcp_call(client, "skill_guide", {"topic": "fast"})
+        self.assertEqual(guide["topic"], "fast")
+        self.assertIn("快速录卷", guide["guide"])
 
     def test_status_names_the_free_keys_still_missing(self):
         nothing = {"QB_MODEL_PREFERENCES_FILE": str(self.temp / "prefs.json")}
@@ -1294,6 +1366,51 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 self.assertEqual(code_sp, 0)
                 self.assertTrue(sp_data["verified"])
                 self.assertTrue(Path(sp_data["path"]).is_file())
+
+    def test_transient_5xx_is_retried_then_reported(self):
+        client = cli.Client("http://127.0.0.1:9", agent="retry-test")
+
+        def failure():
+            return urllib.error.HTTPError("http://127.0.0.1:9", 500, "err", {}, io.BytesIO(b""))
+
+        ok_reply = mock.MagicMock()
+        ok_reply.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with (
+            mock.patch.object(client.opener, "open", side_effect=[failure(), failure(), ok_reply]) as opened,
+            mock.patch.object(cli.core.time, "sleep") as slept,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(client.get("/api/health"), {"ok": True})
+        self.assertEqual(opened.call_count, 3)
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [1.0, 2.0])
+        self.assertIn("1 秒后重试", stderr.getvalue())
+
+        with (
+            mock.patch.object(client.opener, "open", side_effect=[failure(), failure(), failure()]) as opened,
+            mock.patch.object(cli.core.time, "sleep") as slept,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaises(cli.CliError) as raised:
+                client.post("/api/questions/x/figure-review", {"decision": "none"})
+        self.assertEqual(raised.exception.code, cli.EXIT_ERROR)
+        self.assertIn("500", str(raised.exception))
+        self.assertEqual(opened.call_count, 3)
+        self.assertEqual(slept.call_count, 2)
+
+        with mock.patch.dict(os.environ, {"TIYOUJU_RETRIES": "0"}):
+            client = cli.Client("http://127.0.0.1:9", agent="retry-test")
+        self.assertEqual(client.retries, 0)
+        with mock.patch.object(client.opener, "open", side_effect=[failure()]) as opened:
+            with self.assertRaises(cli.CliError):
+                client.get("/api/health")
+        self.assertEqual(opened.call_count, 1)
+
+    def test_fast_skill_topic_is_available_offline(self):
+        with mock.patch.object(cli, "Client", side_effect=AssertionError("offline command")):
+            code, payload = run_json("skill", "--topic", "fast")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["topic"], "fast")
+        self.assertIn("快速录卷", payload["guide"])
 
     def test_show_onenote_formats_notebook_and_section_aliases(self):
         import tiyouju.library as cli_lib

@@ -93,21 +93,40 @@ def _captured():
     ]
 
 
-def _options(columns):
+def _options(columns, layout=None):
+    value = {"document": "questions", "question_breaks": []}
+    if layout:
+        value["option_layout"] = layout
     options = library_drafts._print_options(
-        {"document": "questions", "question_breaks": []},
-        {"answer_layout": "appendix", "answer_space": "none", "student_info": True},
-        ids=[CHOICE],
+        value, {"answer_layout": "appendix", "answer_space": "none", "student_info": True}, ids=[CHOICE]
     )
     options["option_columns"] = {CHOICE: columns}
     return options
 
 
-def _document(columns):
-    payload = export._document(_captured(), "表格行高对照卷", _options(columns), "questions")
+def _document(columns, layout=None):
+    payload = export._document(_captured(), "表格行高对照卷", _options(columns, layout), "questions")
     from docx import Document
 
     return Document(io.BytesIO(payload))
+
+
+def _compact_document(columns):
+    """直接调历史表格写入函数 ``_write_compact_options``（自 3.8.8 起导出主链路已不走它，
+    所有选项布局都走制表位），用来守住表格路径自己的段后距规矩。"""
+    from docx import Document
+
+    item = {
+        "id": CHOICE,
+        "fields": {
+            f"options.{letter}": _text(value)
+            for letter, value in {"A": "x > 1", "B": "x < 1", "C": "x = 1", "D": "x ≥ 1"}.items()
+        },
+        "images": [],
+    }
+    document = Document()
+    export._write_compact_options(document, item, 12, columns)
+    return document
 
 
 def _twips(paragraph):
@@ -159,25 +178,30 @@ class PreviewOptionGapFactsTests(SimpleTestCase):
 
 
 class OptionTableRowSpacingTests(SimpleTestCase):
-    """多栏：选项在表格里，单元格段落的段后距必须显式写死。"""
+    """历史表格路径（``_write_compact_options``）：直接调它，守住单元格段后距的规矩。
+
+    自 3.8.8 起导出主链路不再调用它 —— 显式「一行四个 / 两行两个」也改走制表位
+    （表格在 EE / EduEditer 里会被套上默认边框变成黑框）。函数保留作历史对照，
+    表格路径的段后距口径仍然要跟预览一致。
+    """
 
     def test_a_single_row_of_options_has_no_space_after(self):
         """四个选项排成一行：预览里没有行间距，Word 也不能有段后距。"""
-        document = _document(4)
+        document = _compact_document(4)
         values = _row_after_twips(document, 0, 0)
         self.assertTrue(values)
         self.assertEqual(set(values), {0}, values)
 
     def test_the_first_row_of_a_two_row_table_carries_the_row_gap(self):
         """四个选项排两行：预览行距 0.1em，靠段后距顶出来。"""
-        document = _document(2)
+        document = _compact_document(2)
         values = _row_after_twips(document, 0, 0)
         self.assertTrue(values)
         self.assertEqual(set(values), {ROW_GAP_TWIPS}, values)
 
     def test_the_last_row_of_a_two_row_table_has_no_space_after(self):
         """末行不能有段后距：表格底要多出来，后面全被顶下去。"""
-        document = _document(2)
+        document = _compact_document(2)
         values = _row_after_twips(document, 0, 1)
         self.assertTrue(values)
         self.assertEqual(set(values), {0}, values)
@@ -185,12 +209,47 @@ class OptionTableRowSpacingTests(SimpleTestCase):
     def test_no_option_cell_inherits_the_normal_space_after(self):
         """回归：任何一个选项格子都不能还挂着 Normal 的 3 磅。"""
         for columns in (1, 2, 4):
-            document = _document(columns)
+            document = _compact_document(columns)
+            self.assertTrue(_option_tables(document), "历史表格路径应当真的写出了表格")
             for table in _option_tables(document):
                 for row in table.rows:
                     for cell in row.cells:
                         for paragraph in cell.paragraphs:
                             self.assertNotEqual(_twips(paragraph), NORMAL_AFTER_TWIPS)
+
+
+class AutoTabRowSpacingTests(SimpleTestCase):
+    """默认 auto 走制表位：选项段落同样把段后距写死，不继承 Normal 的 3 磅。
+
+    口径跟表格路径一致：行与行之间 0.1em（24 twips），末行 0 —— 末行还留
+    段后距的话，整块选项会比预览高 1.2 磅，下面的题一路被顶下去。
+    """
+
+    def test_auto_builds_no_table_and_never_inherits_the_normal_space_after(self):
+        for columns in (2, 4):
+            document = _document(columns)
+            self.assertEqual(len(document.tables), 0, "auto 不该再为选项建表（EE 会画成黑框）")
+            rows = [p for p in document.paragraphs if re.match(r"^[A-D]\.", p.text.strip())]
+            self.assertTrue(rows, [p.text for p in document.paragraphs])
+            for paragraph in rows:
+                self.assertNotEqual(_twips(paragraph), NORMAL_AFTER_TWIPS, paragraph.text)
+
+    def test_only_the_rows_before_the_last_carry_the_row_gap(self):
+        # 末行自身的段后距归 0 后，会被 _question_gap 抬到题块间距 8 磅（160 twips）；
+        # 关键是它不是从 Normal 继承来的 3 磅，所以两行之间只多出 0.1em 那一份。
+        two_rows = [p for p in _document(2).paragraphs if re.match(r"^[A-D]\.", p.text.strip())]
+        self.assertEqual([_twips(p) for p in two_rows], [ROW_GAP_TWIPS, 160])
+        one_row = [p for p in _document(4).paragraphs if re.match(r"^[A-D]\.", p.text.strip())]
+        self.assertEqual([_twips(p) for p in one_row], [160], "单行选项自身不带行间距，只剩题块间距 8 磅")
+
+    def test_explicit_four_and_two_layouts_follow_the_same_rules_on_tab_rows(self):
+        """显式「一行四个 / 两行两个」也走制表位：不建表，段后距口径跟 auto 一字不差。"""
+        for layout, columns, expected in (("four", 4, [160]), ("two", 2, [ROW_GAP_TWIPS, 160])):
+            with self.subTest(layout=layout):
+                document = _document(columns, layout)
+                self.assertEqual(len(document.tables), 0, f"显式 {layout} 不该再为选项建表（EE 会画成黑框）")
+                rows = [p for p in document.paragraphs if re.match(r"^[A-D]\.", p.text.strip())]
+                self.assertEqual([_twips(p) for p in rows], expected)
 
 
 class SingleColumnOptionSpacingTests(SimpleTestCase):

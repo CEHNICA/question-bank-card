@@ -12,10 +12,16 @@
   // 留白统一用毫米数。旧草稿存的是 none/small/medium/large，这里继续认。
   const writingSpace = Object.freeze({ none: 0, small: 12, medium: 30, large: 60 });
   const SPACE_MAX = 200;
-  // 解答题保底：再挤也得给学生留两行，否则卷面看着是糊的。
-  const FREE_RESPONSE_MIN = 8;
+  // 解答题留白允许调到 0（不留白）——不再强制保底；「智能」档下解答题默认留 30 毫米。
+  const FREE_RESPONSE_MIN = 0;
   // 「智能」档下解答题留多少。
   const AUTO_FREE_RESPONSE = 30;
+  // 题卡里显式左右环绕的配图写死了 CSS 宽：clamp(140px, 38%, 320px)（styles.css）。
+  // 纸面没写死毫米数的环绕图照着用同一个默认宽度，否则 150dpi 自然尺寸常常超过 58% 栏宽，
+  // 一进「智能兜底」就被打回整行：题卡上图文左右并排，卷面上却变成一张占满整行的大图。
+  function stemFloatWidthMm(colWidthMm) {
+    return Math.min(Math.max(140 * 25.4 / 96, colWidthMm * 0.38), 320 * 25.4 / 96);
+  }
   const positions = new Set(["left", "center", "right"]);
   const figureLayouts = new Set(["auto", "block", "left", "right"]);
   function pageSpec(options = {}) {
@@ -93,7 +99,7 @@
     return 0;
   }
   // 某题最终留白多少毫米。返回数字，0 = 不留白。
-  // 每道题都能有留白（不再只有解答题）；解答题有 8 毫米硬下限。
+  // 每道题都能有留白（不再只有解答题）；解答题也可以设成 0（FREE_RESPONSE_MIN 为 0，不再兜底）。
   function answerSpace(type, id, options = {}) {
     if (options.document === "answers"
       || (options.document === "combined" && options.answer_layout === "inline")) return 0;
@@ -306,9 +312,15 @@
       const math = span.querySelector(".katex"), html = math?.querySelector(".katex-html");
       if (!html) return;
       const field = span.closest(".qb-stem-body, .qb-option-body, .qb-analysis, .print-answer-row > div") || span.parentElement;
-      const available = field.clientWidth - 6;
+      // 环绕图的题干里 .qb-stem-body 是行内 span（贴合浮动图片绕排），行内元素
+      // 的 clientWidth 恒为 0，不能拿它当版心宽度 —— 之前会被算成“公式超宽”
+      // 而拦住整个 PDF 导出（哪怕只是 \frac{2\pi}{3} 这样的小公式）。行内时
+      // 退回包围盒宽度（等于文字绕排时最宽一行的可用宽度）。
+      const rectWidth = typeof field.getBoundingClientRect === "function" ? field.getBoundingClientRect().width : 0;
+      const available = (field.clientWidth || rectWidth) - 6;
+      if (available <= 0) return;
       const widest = Math.max(0, ...Array.from(html.children, base => base.getBoundingClientRect().width));
-      if (!available || widest <= available + 1) return;
+      if (widest <= available + 1) return;
       const size = parseFloat((root.ownerDocument?.defaultView || globalThis).getComputedStyle(math).fontSize);
       const fitted = size * available / widest;
       if (Number.isFinite(fitted) && fitted >= 12) math.style.setProperty("--print-math-size", `${fitted}px`);
@@ -449,6 +461,15 @@
         throw new Error("公式字体未能载入，请刷新组卷页面后重试。");
       }
       applyFigureOverrides(work, options);
+      // 选项栏数先在配图定尺寸之前定下来：样式表里的容器查询在 178mm 正文宽下
+      // 会先把 cols-4 折成两栏，真正的栏数是这里写进 inline style 的。不先定栏，
+      // 选项配图量到的是「两栏时」的栏宽（约 283px），等会儿变四栏就只剩 116px，
+      // 行内 height 却还按 283px 那档留着 —— 又是一段大空白。
+      work.querySelectorAll(".print-question").forEach(question => {
+        alignQuestionNumber(question);
+        fitOptions(question, options, warnings);
+      });
+      const floatCapPx = stemFloatWidthMm(spec.colWidthMm) * MM;
       await Promise.all(Array.from(work.querySelectorAll("img"), async image => {
         image.loading = "eager";
         if (typeof image.decode === "function") {
@@ -460,8 +481,23 @@
         const imageScale = Math.min(chosenWidth > 0 ? Math.max(5, Math.min(chosenWidth, 178)) * MM / image.naturalWidth : 96 / 150,
           BODY_WIDTH / image.naturalWidth, 210 * MM / image.naturalHeight);
         const colScale = Math.min(imageScale, colWidthPx / image.naturalWidth);
-        image.style.width = `${image.naturalWidth * colScale}px`;
-        image.style.height = `${Math.max(1, Math.round(image.naturalHeight * colScale))}px`;
+        // 显式左右环绕的题干配图、又没写死毫米数时，默认按题卡的 clamp(140px, 38%, 320px) 收窄，
+        // 它才真的浮得起来（不然大图超过栏宽 58% 会被下面的「智能兜底」打回整行）。
+        const floatScale = image.closest && image.closest(".qb-stem > .qb-figure.is-print-float") && !(chosenWidth > 0)
+          ? Math.min(colScale, floatCapPx / image.naturalWidth)
+          : colScale;
+        // 选项配图住在选项栏里，不是正文整栏：四栏选项里一格只有 30 毫米左右。
+        // 以前一律按正文 178 毫米给图片定尺寸，CSS 的 max-width:100% 把宽度夹回栏宽，
+        // 行内 height 却还是按整栏算的（四栏里 657px 高）—— object-fit:contain 把
+        // 图片缩在中间，上下各留一大段空白，选项一题就撑掉大半页。量它自己那一格
+        // 真正能用的宽度，宽高同比例缩，才不会留白，分页也才准。
+        const optionFigure = image.closest(".qb-option") ? image.closest(".qb-figure") : null;
+        const figureWidthPx = optionFigure && optionFigure.clientWidth > 0
+          ? Math.min(colWidthPx, optionFigure.clientWidth)
+          : colWidthPx;
+        const fittedScale = Math.min(floatScale, figureWidthPx / image.naturalWidth);
+        image.style.width = `${image.naturalWidth * fittedScale}px`;
+        image.style.height = `${Math.max(1, Math.round(image.naturalHeight * fittedScale))}px`;
       }));
       // 纸面环绕智能兜底：若显式左右环绕图超过栏宽 58% 或剩余文字宽度不足 40mm（或图高于 140mm），
       // 自动退回整行，保证预览、PDF 与 Word 导出 1:1 一致且不会挤压成细长条。
@@ -475,6 +511,13 @@
         const hPx = parseFloat(img.style.height) || 0;
         if (wPx > maxWrapWidthPx + 0.5 || hPx > maxWrapHeightPx + 0.5 || maxWrapWidthPx < 20 * MM) {
           fig.classList.remove("is-print-float", "is-float-left", "is-float-right");
+          // 退回整行的图按普通整行图的 150dpi 自然尺寸重新摆，别留着环绕档收窄过的宽度
+          // （Word 那边退回整行也是自然尺寸，两边必须一致）。
+          if (!(Number(img.dataset.figureWidth) > 0) && img.naturalWidth > 0) {
+            const blockScale = Math.min(96 / 150, BODY_WIDTH / img.naturalWidth, 210 * MM / img.naturalHeight, colWidthPx / img.naturalWidth);
+            img.style.width = `${img.naturalWidth * blockScale}px`;
+            img.style.height = `${Math.max(1, Math.round(img.naturalHeight * blockScale))}px`;
+          }
           const nextEl = stem.nextElementSibling;
           let row = nextEl?.classList?.contains("qb-figures") ? nextEl : null;
           if (!row) {
@@ -571,7 +614,10 @@
       }
       newSheet();
       let pending = [], hasQuestion = false;
-      function writingSpace(blank, question) {
+      // 拆题时留在下一页的「尾巴」至少得有三行高（约 84px），不然宁愿整道题换页 ——
+      // 否则卷末会出现一张只印着「19.（续）(3)…」加答题区的孤零零的页。
+      const ORPHAN_MIN = 84;
+      function writingSpace(blank, question, hasMore = true) {
         const MIN_WRITABLE = 76;
         let remaining = height(blank.cloneNode(true));
         while (remaining > .01) {
@@ -585,24 +631,41 @@
           }
           const previousHeight = height(owner.cloneNode(true));
           const available = bodyHeightPx - used - (existing ? 0 : previousHeight);
-          if (available < MIN_WRITABLE) { newPage(); continue; }
-          const allocated = Math.min(remaining, available);
-          const piece = blank.cloneNode(false);
-          piece.style.height = `${allocated}px`;
-          owner.append(piece);
-          const nextHeight = height(owner.cloneNode(true));
-          if (existing) used += nextHeight - previousHeight;
-          else add(owner, nextHeight);
-          remaining -= allocated;
-          if (remaining > .01) newPage();
+          // 这一截留白本页还放得下就直接放 —— 哪怕不足两行，也不为它单开一页。
+          const allocated = remaining <= available + .5 ? remaining : Math.max(0, available);
+          if (allocated < remaining - .5) {
+            if (!hasMore) {
+              // 卷末最后一块内容：不为这截留白另开一张只有「第 N 题答题区（续）」的空白页，
+              // 本页能放下多少就垫多少，剩下不留（老师把留白调到 0 更是一点都不留）。
+              if (allocated > 0 && existing) {
+                const piece = blank.cloneNode(false);
+                piece.style.height = `${allocated}px`;
+                owner.append(piece);
+                used += height(owner.cloneNode(true)) - previousHeight;
+              }
+              return;
+            }
+            if (allocated < MIN_WRITABLE) { newPage(); continue; }
+          }
+          if (allocated > 0) {
+            const piece = blank.cloneNode(false);
+            piece.style.height = `${allocated}px`;
+            owner.append(piece);
+            const nextHeight = height(owner.cloneNode(true));
+            if (existing) used += nextHeight - previousHeight;
+            else add(owner, nextHeight);
+            remaining -= allocated;
+          }
+          if (remaining > .5) newPage();
+          else break;
         }
       }
-      function compose(node, forceBreak = false) {
+      function compose(node, forceBreak = false, hasMore = true) {
         const blank = node.matches(".print-question") && Array.from(node.children).find(child => child.matches(".print-answer-space"));
         if (blank && (options.pagination === "compact" || height(node.cloneNode(true)) > bodyHeightPx + .5)) {
           blank.remove();
-          compose(node, forceBreak);
-          writingSpace(blank, node);
+          compose(node, forceBreak, hasMore);
+          writingSpace(blank, node, hasMore);
           return;
         }
         const h = height(node.cloneNode(true));
@@ -616,6 +679,12 @@
         const points = boundaries(node, bodyHeightPx);
         let start = 0, continued = false;
         while (start < points.length - 1) {
+          // 换到新的一页后整道题放得下：原样放整题，不要走 slice/fragment()。
+          // 切片会把完整的一道题也套上 .exam-fragment，导出端（exam-export.js /
+          // library.js 的实测函数）会把它当成「跨页续片」跳过，于是这道题的
+          // 实测栏数 / 图宽 / 表位全缺，Word 只能自己猜 —— 第 5 题（四个选项图）
+          // 在「两行两个」下因此被猜成竖排，跟预览的两栏对不上。
+          if (!continued && start === 0 && h <= bodyHeightPx - used + .5) { add(node, h); return; }
           let low = start + 1, high = points.length - 1, best = start, bestHeight = 0;
           while (low <= high) {
             const middle = Math.floor((low + high) / 2);
@@ -626,6 +695,12 @@
           }
           if ((best === start || (!continued && bestHeight < 42)) && used) { newPage(); continue; }
           if (best === start) throw new Error(`${describe(node)}有完整公式或图表无法放进 A4，请调整字号或导出 Word 排版`);
+          // 别把一小截尾巴（不到三行、单独一小问）甩到下一页：整道题在新的一页放得下，就整道挪过去。
+          if (!continued && best < points.length - 1 && used && h <= bodyHeightPx + .5
+              && height(fragment(node, points, best, points.length - 1, true)) < ORPHAN_MIN) {
+            newPage();
+            continue;
+          }
           const piece = fragment(node, points, start, best, continued);
           if (!piece.textContent.trim() && !piece.querySelector("img, .print-answer-space")) { start = best; continue; }
           add(piece, bestHeight); start = best; continued = true;
@@ -633,7 +708,13 @@
         }
       }
       const countText = work.querySelector(".print-footer")?.textContent || "";
-      Array.from(work.children).forEach(node => {
+      const flowChildren = Array.from(work.children);
+      // 这道题后面还有没有内容（题目 / 附加答案行 / 答案卷）：卷末那一段留白不能为了它
+      // 单开一页（见 writingSpace 的 !hasMore 分支）。
+      const flowHasMore = (index) => flowChildren.slice(index + 1).some(el =>
+        el.matches(".print-question") || el.matches(".print-answer-row")
+        || (el.matches(".print-answers") && el.querySelector(".print-answer-row")));
+      flowChildren.forEach((node, childIndex) => {
         if (node.matches(".print-footer")) return;
         if (node.matches(".print-section")) { pending.push(node.cloneNode(true)); return; }
         if (node.matches(".print-answers")) {
@@ -643,7 +724,7 @@
           });
           return;
         }
-        if (node.matches(".print-question")) { compose(node.cloneNode(true), hasQuestion && options.question_breaks.includes(node.dataset.questionId)); hasQuestion = true; }
+        if (node.matches(".print-question")) { compose(node.cloneNode(true), hasQuestion && options.question_breaks.includes(node.dataset.questionId), flowHasMore(childIndex)); hasQuestion = true; }
         else if (node.matches(".print-answer-row")) compose(node.cloneNode(true));
         else atomic(node.cloneNode(true));
       });
@@ -695,5 +776,5 @@
     });
     return factor;
   }
-  return { paginate, scale, normalize, pageSpec, keepWhole, requestedColumns, answerSpace, answerSpaceMm, spaceMm, normalizeSpace, alignQuestionNumber, fitFormulas, applyFigureOverrides, figureSettings, PAGE_WIDTH, BODY_WIDTH, BODY_HEIGHT, SPACE_MAX, FREE_RESPONSE_MIN, AUTO_FREE_RESPONSE };
+  return { paginate, scale, normalize, pageSpec, keepWhole, requestedColumns, answerSpace, answerSpaceMm, spaceMm, normalizeSpace, alignQuestionNumber, fitFormulas, applyFigureOverrides, figureSettings, stemFloatWidthMm, PAGE_WIDTH, BODY_WIDTH, BODY_HEIGHT, SPACE_MAX, FREE_RESPONSE_MIN, AUTO_FREE_RESPONSE };
 });

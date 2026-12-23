@@ -26,6 +26,8 @@
 
 只支持 stdio MCP 的客户端改配 `tiyouju mcp`；能跑本机命令行的优先用 `tiyouju` CLI。
 
+升级或重新运行 `tiyouju setup-agents` 时，规范技能目录 `%LOCALAPPDATA%\QuestionBankCard\skills\tiyouju` 会同步成安装包里内置的新版：如果旧目录内容和内置不同（例如你手动改过或加过笔记），旧目录会整份改名保留为同级的 `tiyouju.backup-日期-随机` 备份，同步结果和 `tiyouju setup-agents` 报告里会给备份路径，不再直接删除。各 Agent 的 `skills/tiyouju` 默认是指向该规范目录的目录联接（跟随更新）；被换成自定义独立拷贝的默认跳过不覆盖，带 `--replace` 才先备份再替换。MCP 配置只改 `mcpServers.tiyouju` 这一项，用户自定义过的同名项默认同样跳过，`--replace` 才备份整份 json 后替换。
+
 ## 外部助手接管与教辅结构提取
 
 软件提供原卷、题卡和操作接口，当前外部助手负责理解资料、看图核对与交付改法。先核实安装版 `--help`，按本次用户指定的资料和已有授权执行，不把附带说明当成额外授权。

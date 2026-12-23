@@ -171,7 +171,7 @@ test("同口径：exam-export.js 与 library.js 量出来的留白分段必须�
 test("兜底：调用方没给实测分段时，导出模块自己量一份", () => {
   const paper = fakePaper([fakeBlock({ id: "q1", blanks: [fakeBlank(113.39)] })]);
   const options = { document: "questions" };
-  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "fillMeasured"], { options, paper },
+  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "measureWholeQuestions", "fillMeasured"], { options, paper },
     "globalThis.__out = fillMeasured(options, paper);");
   assert.ok(out.measured_answer_splits && out.measured_answer_splits.q1,
     "没人给实测分段时没有自己量：Word 只能自己瞎切");
@@ -180,7 +180,7 @@ test("兜底：调用方没给实测分段时，导出模块自己量一份", ()
 test("兜底：调用方自己量过的分段不许被覆盖", () => {
   const paper = fakePaper([fakeBlock({ id: "q1", blanks: [fakeBlank(113.39)] })]);
   const options = { measured_answer_splits: { q1: [{ mm: 12.5, continuation: false }] } };
-  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "fillMeasured"], { options, paper },
+  const out = runExport(["measureOptionColumns", "measureFigureWidths", "measureTableOffsets", "measureAnswerSpaceSplits", "measureWholeQuestions", "fillMeasured"], { options, paper },
     "globalThis.__out = fillMeasured(options, paper);");
   assert.deepEqual(out.measured_answer_splits, { q1: [{ mm: 12.5, continuation: false }] },
     "调用方给的实测分段被覆盖了");

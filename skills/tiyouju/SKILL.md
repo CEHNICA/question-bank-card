@@ -5,7 +5,7 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 
 ## 按任务读取
 
-用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
+用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，整卷快录用 `fast`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
 
 ## 先匹配本机版本
 
@@ -26,5 +26,6 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 - 安装升级、助手接入、权限和命令选择见 [助手操作](references/assistant-operations.md)。安装收尾见 [安装设置](references/install-finish.md)。
 - 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。导入试卷前先在 [录卷前一次性确认清单](references/intake-review.md#录卷前一次性确认清单含配图清稿) 里问清配图是否清稿、通道、范围和去向，不要中途打断。已入库题的修改原则上先交提案，由用户采纳（用户明确要求的清稿换图除外，见配图清稿）。云识读按该次资料的上传授权执行。
 - 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表，或让豆包等 Agent 批量处理一个题库文件夹或一道题的配图并替换时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题；批量用 `figures-export` 导出 → Agent 处理并放进 `清稿/` → `figure_compare.py` 出对照 → 默认先 `figures-apply` 预览，用户确认后才加 `--apply` 写回题库（单题也可继续用 `figures --replace-figure`）。
+- 录题提速、一屏流水线（4 页 19 题压到 15 分钟内：整页通读 → 一次改字 → 清图与改字并行 → 一次 approve --green 收尾；`show` 多题一次导出、`figures 多题 --none` 批量确认无图、500 自动重试）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。
 - 外部助手接管与教辅结构提取见 [教辅结构](references/book-structure.md)。
 - 目录整理、统计查重、组卷和备份见 [题库操作](references/library-operations.md)。参数与 MCP 工具见 [命令手册](references/commands.md)。

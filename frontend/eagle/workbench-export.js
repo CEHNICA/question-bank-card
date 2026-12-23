@@ -115,6 +115,9 @@
 
       const mBadge = document.getElementById('basketModalCountBadge');
       if (mBadge) mBadge.innerText = `${count} 题`;
+
+      const tabCount = document.getElementById('composeQuestionTabCount');
+      if (tabCount) tabCount.innerText = String(count);
     }
 
     // ================= B7 组卷预览：真 A4 预览（与导出同一套引擎） =================
@@ -125,10 +128,47 @@
     // pageCount 是预览排出来的页数。导出 PDF 时把它一起送回后台：后台排出来
     // 对不上就拒发 —— 老师印的必须是他刚在屏幕上看过的那一份卷子。
     const previewState = { ready: false, items: [], pageCount: 0 };
+    // 组卷工作台里那块内嵌实时预览的调度状态：当前渲染的是哪批题（itemsKey）、
+    // 最后一次发给 iframe 的完整载荷（payloadKey，导出前用来判断要不要先同步）、
+    // 序号（连续改设置时只认最新一次）以及导出前等排版结果的等待者。
+    const composePreview = { itemsKey: '', payloadKey: '', seq: 0, timer: null, waiters: [] };
     const basketGuidingState = { idsKey: '', edges: [], missingCount: 0, loading: false };
+    const basketCacheState = { attemptedKey: '', loading: false };
 
     function basketIdsKey() {
       return Array.from(basketQuestionIds).map(String).join(',');
+    }
+
+    // 试题篮里的题还没进本地缓存时（刚开机，题库列表还在后台分批加载），按 id 补拉一遍 ——
+    // 否则左侧「题目清单」会空白一片，只剩右边的预览在动。
+    async function ensureBasketQuestionsCached(missingIds) {
+      const key = missingIds.map(String).join(',');
+      if (!key || basketCacheState.loading || basketCacheState.attemptedKey === key) return;
+      basketCacheState.loading = true;
+      basketCacheState.attemptedKey = key;
+      try {
+        const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(key)}&slim=1`, {
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+          cache: 'no-store'
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        let added = 0;
+        (data.items || []).forEach(raw => {
+          if (!questionsData.some(x => String(x.id) === String(raw.id))) {
+            questionsData.push(convertLibraryListItem(raw, questionsData.length));
+            added += 1;
+          }
+        });
+        if (added > 0 && isComposeWorkspaceOpen()) {
+          basketCacheState.attemptedKey = '';
+          renderBasketModalList({ skipGuidingRefresh: true });
+        }
+      } catch (e) {
+        // 静默兜底：拉不到就等题库列表自己加载完
+      } finally {
+        basketCacheState.loading = false;
+      }
     }
 
     async function refreshBasketGuidingSummary() {
@@ -240,45 +280,113 @@
       return frame;
     }
 
+    function isComposeWorkspaceOpen() {
+      const modal = document.getElementById('basketExportModal');
+      return Boolean(modal && !modal.classList.contains('hidden'));
+    }
+
+    function composePayloadKey(items, options, title) {
+      return JSON.stringify({
+        ids: (items || []).map(item => String(item.id)),
+        options,
+        title
+      });
+    }
+
     function postPreviewPayload() {
       const frame = document.getElementById('eaglePreviewFrame');
       if (!frame || !frame.contentWindow || !previewState.ready) return;
       const title = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
+      const options = collectExportPrintOptions();
+      composePreview.payloadKey = composePayloadKey(previewState.items, options, title);
       frame.contentWindow.postMessage({
         type: 'qbc:eagle-print-preview',
         items: previewState.items,
         guidingEdges: basketGuidingState.edges || [],
-        options: collectExportPrintOptions(),
+        options,
         title
       }, '*');
     }
 
-    async function openBasketPreview() {
-      if (basketQuestionIds.size === 0) {
-        showToast('试题篮为空，请先选题再预览！', 'error');
+    function waitForPreviewResult(timeoutMs = 8000) {
+      return new Promise(resolve => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const index = composePreview.waiters.indexOf(done);
+          if (index >= 0) composePreview.waiters.splice(index, 1);
+          resolve();
+        };
+        const timer = setTimeout(done, timeoutMs);
+        composePreview.waiters.push(done);
+      });
+    }
+
+    // 组卷工作台右侧的实时预览：打开工作台、增删/调序题目、改排版设置都走这一个入口。
+    // 题没变就只把排版设置重发给 iframe，不重复请求原文；换题了才重新 loadExportItems。
+    async function refreshComposePreview() {
+      if (!isComposeWorkspaceOpen()) return;
+      const ids = Array.from(basketQuestionIds).map(String);
+      const idsKey = ids.join(',');
+      ensurePreviewFrameLoaded();
+      if (!ids.length) {
+        composePreview.seq += 1;
+        composePreview.itemsKey = '';
+        composePreview.payloadKey = '';
+        previewState.items = [];
+        previewState.pageCount = 0;
+        setPreviewStatus('试题篮是空的，先去选题吧', '');
+        postPreviewPayload();
         return;
       }
-      const modal = document.getElementById('basketPreviewModal');
-      if (!modal) return;
-      closePreviewExportMenu();
-      modal.classList.remove('hidden');
-      // 先把预览页拉起来，跟读取题目原文并行跑，别等题取回来才开始排版。
-      ensurePreviewFrameLoaded();
-      previewState.pageCount = 0;
-      setPreviewStatus('正在读取题目原文…', '');
+      const seq = ++composePreview.seq;
+      const haveItems = composePreview.itemsKey === idsKey && previewState.items.length === ids.length;
       try {
-        const items = await loadExportItems(Array.from(basketQuestionIds));
-        previewState.items = items;
+        let items = previewState.items;
+        if (!haveItems) {
+          setPreviewStatus('正在读取题目原文…', '');
+          items = await loadExportItems(ids);
+          if (seq !== composePreview.seq || !isComposeWorkspaceOpen()) return;
+          previewState.items = items;
+          composePreview.itemsKey = idsKey;
+        }
         setPreviewStatus(`正在排版 ${items.length} 道题…`, '');
         postPreviewPayload();
       } catch (error) {
+        if (seq !== composePreview.seq) return;
+        previewState.items = [];
+        previewState.pageCount = 0;
+        composePreview.itemsKey = '';
+        composePreview.payloadKey = '';
         const message = error && error.message ? error.message : '读取题目失败';
         setPreviewStatus(message, 'error');
         showToast(message, 'error');
       }
     }
 
-    // 排版设置改了，预览跟着改 —— 预览和设置栏得同时看得到才对得上。
+    // 打开组卷工作台时调用：先把预览页拉起来，跟读取题目原文并行跑。
+    async function openBasketPreview() {
+      ensurePreviewFrameLoaded();
+      return refreshComposePreview();
+    }
+
+    // 组卷工作台右侧实时预览入口（openBasketPreview 的语义化别名）。
+    function openComposeWorkspacePreview() {
+      return openBasketPreview();
+    }
+
+    // 左侧清单增删/调序后，把右侧预览同步过去（60ms 合并连续点击）。
+    function scheduleComposePreviewSync() {
+      if (!isComposeWorkspaceOpen()) return;
+      const idsKey = Array.from(basketQuestionIds).map(String).join(',');
+      if (idsKey === composePreview.itemsKey && previewState.items.length === basketQuestionIds.size) return;
+      clearTimeout(composePreview.timer);
+      composePreview.timer = setTimeout(() => { void refreshComposePreview(); }, 60);
+    }
+
+    // 排版设置改了，右侧预览跟着改 —— 设置栏和预览同时看得见才对得上。
     function onExportOptionsChanged() {
       // 选了「自定义…」才把毫米输入框放出来。
       const select = document.getElementById('exportAnswerSpace');
@@ -286,12 +394,18 @@
       if (select && custom) custom.classList.toggle('hidden', select.value !== 'custom');
       syncExportPaperLabels();
       updateScoringUiSummary();
-      const modal = document.getElementById('basketPreviewModal');
-      // 预览没开着的时候改设置，屏幕上那份卷已经作废了，页数也跟着作废。
+      // 工作台没开着的时候改设置，屏幕上那份卷已经作废了，页数也跟着作废。
       // 不作废的话，导出会拿旧页数去跟后台对不上，白白把老师挡在门外。
-      if (!modal || modal.classList.contains('hidden')) { previewState.pageCount = 0; return; }
-      setPreviewStatus('正在按新设置排版…', '');
-      postPreviewPayload();
+      if (!isComposeWorkspaceOpen()) { previewState.pageCount = 0; return; }
+      if (!basketQuestionIds.size) return;
+      const idsKey = Array.from(basketQuestionIds).map(String).join(',');
+      if (composePreview.itemsKey === idsKey && previewState.items.length === basketQuestionIds.size) {
+        previewState.pageCount = 0;
+        setPreviewStatus('正在按新设置排版…', '');
+        postPreviewPayload();
+      } else {
+        void refreshComposePreview();
+      }
     }
 
     window.addEventListener('message', (event) => {
@@ -305,11 +419,18 @@
         // 题还没取回来就别先发一个空篮子过去 —— 预览页会把「试题篮是空的」
         // 当成真的结果报上来，状态栏会闪一下假消息。
         if (previewState.items.length) postPreviewPayload();
+        else if (isComposeWorkspaceOpen() && basketQuestionIds.size) void refreshComposePreview();
         return;
       }
       if (data.type === 'qbc:eagle-print-preview-result') {
         previewState.pageCount = Number(data.page_count) || 0;
+        const waiters = composePreview.waiters.splice(0);
+        waiters.forEach(done => done());
         if (data.error) { setPreviewStatus(data.error, 'error'); return; }
+        if (!previewState.pageCount && !previewState.items.length) {
+          setPreviewStatus('试题篮是空的，先去选题吧', '');
+          return;
+        }
         const warnings = Array.isArray(data.warnings) ? data.warnings : [];
         const specLabel = (document.getElementById('exportPaperSpec')?.value === 'a3_2col') ? 'A3 双栏' : 'A4';
         setPreviewStatus(
@@ -342,6 +463,7 @@
             <p class="text-[11px] text-slate-400 mt-1">在题库浏览中点击试题右下角「+ 试题篮」即可加入组卷</p>
           </div>
         `;
+        scheduleComposePreviewSync();
         return;
       }
 
@@ -353,6 +475,11 @@
       const basketList = Array.from(basketQuestionIds)
         .map(id => questionsData.find(q => String(q.id) === String(id)))
         .filter(Boolean);
+      if (basketList.length < basketQuestionIds.size) {
+        const loadedIds = new Set(basketList.map(q => String(q.id)));
+        const missingIds = Array.from(basketQuestionIds).map(String).filter(id => !loadedIds.has(id));
+        void ensureBasketQuestionsCached(missingIds);
+      }
       const undecided = basketList.filter(q => !q.questionTypeCode || q.questionTypeCode === 'unknown');
       const recentUsed = basketList.filter(q => isQuestionUsedWithinDays(q, 30));
       const scoringEnabled = Boolean(document.getElementById('exportScoringEnabled')?.checked);
@@ -454,6 +581,7 @@
       container.innerHTML = missingGuidingBanner + recentUsedBanner + alertBanner + rowsHtml;
       updateScoringUiSummary();
       triggerKaTeX(container);
+      scheduleComposePreviewSync();
     }
 
     async function persistLibraryQuestionType(qid, newType) {
@@ -864,13 +992,40 @@
       }
       const title = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
       const ids = Array.from(basketQuestionIds);
+      const formatLabel = typeof exportFormatLabel === 'function' ? exportFormatLabel(format) : (format === 'pdf' ? 'PDF' : 'Word');
       setExportBusy(true);
+      if (typeof setExportProgress === 'function') {
+        setExportProgress(true, format, `正在读取 ${ids.length} 道题的原文…`);
+      }
       setExportOpenFolderVisible(false);
       setExportSetFolderVisible(false);
-      setExportStatus('正在读取题目原文并排版，请稍等…');
+      setExportStatus(`正在导出 ${formatLabel}：正在读取题目原文并排版，请稍等…`);
       try {
         const items = await loadExportItems(ids);
-        setExportStatus(`正在排版 ${items.length} 道题…`);
+        // 点「导出」就直接出文件，但先确保右侧预览排的是同一份卷：
+        // Word 的实测栏数 / 图宽来自这份预览，PDF 的页数核对也要它。
+        // 预览还没跟上（刚改完设置、刚换题）就先同步一次，最多等 8 秒，超时也照常导出。
+        if (isComposeWorkspaceOpen()) {
+          try {
+            previewState.items = items;
+            composePreview.itemsKey = ids.map(String).join(',');
+            const optionsNow = collectExportPrintOptions();
+            const titleNow = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
+            const wantKey = composePayloadKey(items, optionsNow, titleNow);
+            if (previewState.ready && (composePreview.payloadKey !== wantKey || previewState.pageCount <= 0)) {
+              setPreviewStatus(`正在同步预览再导出（${items.length} 道题）…`, '');
+              setExportStatus(`正在导出 ${formatLabel}：先把最新排版同步到预览…`);
+              if (typeof setExportProgressDetail === 'function') setExportProgressDetail('正在把最新的排版设置同步到预览…');
+              const settled = waitForPreviewResult(8000);
+              postPreviewPayload();
+              await settled;
+            }
+          } catch (syncError) { /* 预览同步失败不拦导出：后端仍按同一套排版引擎排版 */ }
+        }
+        setExportStatus(`正在导出 ${formatLabel}：正在排版 ${items.length} 道题并生成文件…`);
+        if (typeof setExportProgressDetail === 'function') {
+          setExportProgressDetail(`正在排版 ${items.length} 道题（公式与配图不少，通常要几秒）…`);
+        }
         // 看过预览才把页数带过去：后台排出来不是同一份卷，就拒发并让老师重新预览。
         // 篮里换了题、或者预览早就作废了，这种不带，免得白挡老师一次。
         const previewIds = previewState.items.map((item) => String(item.id));
@@ -878,6 +1033,13 @@
         const previewMatches = previewIds.length === currentIds.length
           && previewIds.every((id) => currentIds.includes(id));
         const printOpts = collectExportPrintOptions();
+        if (typeof setExportProgressDetail === 'function') {
+          setExportProgressDetail(format === 'pdf'
+            ? '正在按预览的分页生成 PDF（逐页渲染公式与配图）…'
+            : format === 'split'
+              ? '正在生成题目卷与答案卷两个文档，并打成压缩包…'
+              : '正在生成可继续编辑的 Word 文档…');
+        }
         const result = await window.ExamExport.download(items, {
           title,
           print_options: { ...printOpts, guiding_edges: basketGuidingState.edges },
@@ -892,12 +1054,15 @@
         }
         const count = result.question_count || items.length;
         const suffix = result.warning ? `（${result.warning}）` : '';
+        const pageNote = format === 'pdf' && previewState.pageCount > 0 && previewMatches
+          ? `，共 ${previewState.pageCount} 页`
+          : '';
         if (result.saved) {
-          setExportStatus(`已导出 ${count} 道题${suffix}，文件在 ${result.path}`, 'ok');
+          setExportStatus(`已导出 ${formatLabel}：${count} 道题${pageNote}${suffix}，文件在 ${result.path}`, 'ok');
           setExportOpenFolderVisible(true);
         } else {
           setExportStatus(
-            `已导出 ${count} 道题${suffix}：${result.filename}。文件由浏览器下载，通常在系统的“下载”文件夹（请看浏览器的下载记录）；想让文件直接保存到指定位置，请先设置导出文件夹。`,
+            `已导出 ${formatLabel}：${count} 道题${pageNote}${suffix}，文件 ${result.filename} 由浏览器下载，通常在系统的“下载”文件夹（请看浏览器的下载记录）；想让文件直接保存到指定位置，请先设置导出文件夹。`,
             'ok'
           );
           setExportOpenFolderVisible(false);
@@ -908,78 +1073,14 @@
         const message = error && error.message ? error.message : '导出失败，请重试';
         setExportOpenFolderVisible(false);
         setExportSetFolderVisible(false);
-        setExportStatus(message, 'error');
+        setExportStatus(`${formatLabel} 没导出：${message}`, 'error');
         showToast(message, 'error');
       } finally {
         setExportBusy(false);
+        if (typeof setExportProgress === 'function') setExportProgress(false, format);
       }
     }
 
-
-    // 预览弹窗右上角的「导出」菜单：默认折叠，点一下展开 Word / PDF 两项。
-    // 与试题篮里的菜单分开写：那边是鼠标悬停展开，这边用点击，免得鼠标移向
-    // 「重新排版」或「✕」时菜单自己弹出来挡住预览。
-    function setPreviewExportMenuOpen(open) {
-      const menu = document.getElementById('previewExportMenu');
-      const trigger = document.getElementById('previewExportMenuTrigger');
-      if (!menu || !trigger) return;
-      const shouldOpen = Boolean(open) && !menu.hasAttribute('data-busy');
-      if (shouldOpen) menu.setAttribute('data-open', '1');
-      else menu.removeAttribute('data-open');
-      trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
-    }
-
-    function closePreviewExportMenu() {
-      setPreviewExportMenuOpen(false);
-    }
-
-    function previewExportFromMenu(format) {
-      closePreviewExportMenu();
-      void runBasketExport(format);
-    }
-
-    function initPreviewExportMenu() {
-      const menu = document.getElementById('previewExportMenu');
-      const trigger = document.getElementById('previewExportMenuTrigger');
-      if (!menu || !trigger || menu.dataset.ready) return;
-      menu.dataset.ready = '1';
-
-      trigger.addEventListener('click', () => {
-        setPreviewExportMenuOpen(!menu.hasAttribute('data-open'));
-      });
-      trigger.addEventListener('keydown', (event) => {
-        if (event.key !== 'ArrowDown') return;
-        event.preventDefault();
-        setPreviewExportMenuOpen(true);
-        const first = menu.querySelector('.pvm-menu-item:not(:disabled)');
-        if (first) first.focus();
-      });
-      menu.addEventListener('click', (event) => {
-        if (event.target.closest('.pvm-menu-item')) closePreviewExportMenu();
-      });
-      menu.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape') return;
-        closePreviewExportMenu();
-        trigger.focus();
-        event.stopPropagation();
-      });
-      const shell = document.querySelector('#basketPreviewModal .pvm-shell');
-      if (shell) {
-        // 弹窗外壳的 onclick 会 stopPropagation，document 上的「点外面收起」收不到；
-        // 标题、状态条、预览区这些壳内区域也得能把菜单收起来。
-        shell.addEventListener('click', (event) => {
-          if (!menu.contains(event.target)) closePreviewExportMenu();
-        });
-      }
-      document.addEventListener('click', (event) => {
-        if (!menu.contains(event.target)) closePreviewExportMenu();
-      });
-    }
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initPreviewExportMenu);
-    } else {
-      initPreviewExportMenu();
-    }
 
     // 「导出」折叠菜单：悬停 / 键盘聚焦由 CSS 展开；这里补三件事——
     // 1) 选了一项后立刻收起（鼠标仍停在上面时 :hover 会让它一直开着）；

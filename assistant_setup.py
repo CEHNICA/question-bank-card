@@ -554,26 +554,26 @@ def sync_canonical_skill(source: Path, canonical: Path) -> dict:
             return {
                 "status": "up_to_date",
                 "path": str(canonical),
+                "backup": None,
                 "changed": False,
                 "file_count": sum(not k.endswith("/") for k in expected),
             }
     stage = _unique_path(parent, ".tiyouju-install-")
-    old_copy: Path | None = None
+    backup: Path | None = None
     try:
         shutil.copytree(source, stage)
         if _manifest(stage) != expected:
             raise SetupError("规范技能同步校验失败。")
         if canonical.exists():
-            old_copy = _unique_path(parent, ".tiyouju-old-")
-            _rename(canonical, old_copy)
+            # 旧目录可能含用户自己加的笔记或修改：整份改名留作备份，绝不直接删掉。
+            backup = _unique_path(parent, "tiyouju.backup-")
+            _rename(canonical, backup)
         try:
             _rename(stage, canonical)
         except Exception:
-            if old_copy is not None and not canonical.exists():
-                _rename(old_copy, canonical)
+            if backup is not None and not canonical.exists():
+                _rename(backup, canonical)
             raise
-        if old_copy is not None and old_copy.exists():
-            shutil.rmtree(old_copy, ignore_errors=True)
     except OSError as error:
         raise SetupError(f"同步规范技能失败：{error}") from error
     finally:
@@ -581,6 +581,7 @@ def sync_canonical_skill(source: Path, canonical: Path) -> dict:
     return {
         "status": "synced",
         "path": str(canonical),
+        "backup": str(backup) if backup else None,
         "changed": True,
         "file_count": sum(not k.endswith("/") for k in expected),
     }
@@ -1042,6 +1043,8 @@ def setup_agents(
 def format_setup_agents_report(result: dict) -> str:
     canonical = result.get("canonical") or {}
     lines = [f"规范技能目录：{canonical.get('path', '')}（{canonical.get('status', '')}）"]
+    if canonical.get("backup"):
+        lines.append(f"规范技能旧版已整份备份：{canonical.get('backup')}（含之前的改动，可从这里取回；确认不需要可删除）")
     skill_zip = result.get("skill_zip") or {}
     if skill_zip.get("path"):
         lines.append(f"技能压缩包：{skill_zip.get('path')}（{skill_zip.get('status', '')}，可用于豆包/WorkBuddy/MiniMax 直接拖入导入）")

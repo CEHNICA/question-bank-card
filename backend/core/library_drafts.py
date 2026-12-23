@@ -55,6 +55,13 @@ PRINT_DEFAULTS = {
     # Word 排版是静态的，自己不知道该在哪儿切、也不知道该打这行标题，
     # 只能照这里量好的来 —— 老师核对的是屏幕上那份。
     "measured_answer_splits": {},
+    # 预览里整道题排在同一页（没被跨页切成「续」片）的题目编号名单。
+    # 预览把一道题从中间拆到两页时（题干在页底、配图在下一页），Word 靠自己的
+    # 段落流也会拆；反过来，预览里整道在一页的题（比如四个选项图的第 5 题），
+    # 老师看到的是完整一题，Word 不能把题干留在上一页页底、选项图甩到下一页。
+    # Word 排版是静态的、不知道预览怎么分的页，只能照这份实测名单把整题内容的
+    # 段落链成同页（keepNext/keepLines）；名单里没有的题仍按紧凑流程可拆。
+    "measured_whole_questions": [],
     "question_breaks": [],
     "answer_layout": "inline",
     "answer_space_overrides": {},
@@ -231,7 +238,7 @@ def question_score_prefix(
 # 留白（answer_space）有两种形态：
 #
 #   "auto"  按题型自动 —— 选择题不留白，解答题留 30 毫米。
-#   数字     毫米数，0 到 200。0 表示不留白（解答题另有 8 毫米下限）。
+#   数字     毫米数，0 到 200。0 表示不留白（解答题也可以设成 0，不再强制保底）。
 #
 # 旧草稿存的是 none/small/medium/large，这里继续认，落到毫米数上。
 LEGACY_SPACES = {"none": 0, "small": 12, "medium": 30, "large": 60}
@@ -239,8 +246,8 @@ SPACE_MAX_MM = 200
 # 一道题的留白最多被切成几段（页底一段 + 每张续页一段）。留白最大 200 毫米，
 # 版心一页 261 毫米，所以实际最多切两段；留个余量给以后更小的版心。
 ANSWER_SPLIT_MAX_PIECES = 10
-# 解答题保底：再挤也得给学生留两行（和前端 exam-layout.js 的 FREE_RESPONSE_MIN 一致）。
-FREE_RESPONSE_MIN_MM = 8
+# 解答题留白不再强制保底（老师可以调到 0）；符号保留给同一套口径的调用方。
+FREE_RESPONSE_MIN_MM = 0
 # 「智能」档下解答题留多少（对应前端 AUTO_FREE_RESPONSE）。
 AUTO_FREE_RESPONSE_MM = 30
 
@@ -613,6 +620,16 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
         raise DraftError("单题留白实测分段的题目编号不正确：" + str(error)) from None
     if len(split_keys) != len(splits):
         raise DraftError("单题留白实测分段的题目编号不能重复")
+    # 预览里整道题排在同一页的题目名单：只收当前选中的题目编号，不许重复。
+    whole_questions = result["measured_whole_questions"]
+    if not isinstance(whole_questions, list) or len(whole_questions) > 500:
+        raise DraftError("整题同页实测名单应为题目编号列表，最多 500 题")
+    try:
+        whole_keys = normalize_ids(whole_questions)
+    except BrowseError as error:
+        raise DraftError("整题同页实测名单的题目编号不正确：" + str(error)) from None
+    if len(whole_keys) != len(whole_questions):
+        raise DraftError("整题同页实测名单的题目编号不能重复")
     if (
         selected is not None
         and (
@@ -624,6 +641,7 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
             | set(measured_keys)
             | set(table_keys)
             | set(split_keys)
+            | set(whole_keys)
             | set(qscore_keys)
         )
         - selected
@@ -638,6 +656,7 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
     result["measured_figure_widths"] = dict(zip(measured_keys, measured_clean.values()))
     result["measured_table_offsets"] = dict(zip(table_keys, tables_clean.values()))
     result["measured_answer_splits"] = dict(zip(split_keys, splits_clean.values()))
+    result["measured_whole_questions"] = whole_keys
     return result
 
 
