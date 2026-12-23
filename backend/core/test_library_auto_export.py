@@ -19,7 +19,7 @@ from django.urls import path
 from lxml import etree
 
 from . import library_auto_export, library_drafts
-from .test_library_export import ExportFixture, NS, field
+from .test_library_export import NS, ExportFixture, field
 
 urlpatterns = [path("api/library/export-auto", library_auto_export.export_auto_view)]
 
@@ -40,10 +40,7 @@ def auto_fields(publication):
 class AutoExportTests(ExportFixture, TestCase):
     def post(self, payload):
         return self.client.post(
-            "/api/library/export-auto",
-            json.dumps(payload),
-            content_type="application/json",
-            HTTP_X_QB_REQUEST="1",
+            "/api/library/export-auto", json.dumps(payload), content_type="application/json", HTTP_X_QB_REQUEST="1"
         )
 
     def test_docx_export_needs_no_rendered_fields_from_the_caller(self):
@@ -83,12 +80,7 @@ class AutoExportTests(ExportFixture, TestCase):
         expected = {str(pub.id): auto_fields(pub)}
         with mock.patch.object(library_auto_export, "_serialize_fields", return_value=expected):
             response = self.post(
-                {
-                    "ids": [str(pub.id)],
-                    "title": "分卷",
-                    "format": "split",
-                    "print_options": {"document": "questions"},
-                }
+                {"ids": [str(pub.id)], "title": "分卷", "format": "split", "print_options": {"document": "questions"}}
             )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response["Content-Type"].startswith("application/zip"))
@@ -132,10 +124,7 @@ class AutoExportTests(ExportFixture, TestCase):
 class AutoExportBrowserTests(ExportFixture, TestCase):
     def post(self, payload):
         return self.client.post(
-            "/api/library/export-auto",
-            json.dumps(payload),
-            content_type="application/json",
-            HTTP_X_QB_REQUEST="1",
+            "/api/library/export-auto", json.dumps(payload), content_type="application/json", HTTP_X_QB_REQUEST="1"
         )
 
     def test_real_browser_typesets_formulas_for_both_pdf_and_docx(self):
@@ -160,7 +149,10 @@ class AutoExportBrowserTests(ExportFixture, TestCase):
         docx = self.post({**payload, "format": "docx"})
         self.assertEqual(docx.status_code, 200, docx.content[:300])
         self.assertEqual(docx["X-Question-Count"], "2")
-        self.assertEqual(docx["Content-Type"].split(";")[0], "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        self.assertEqual(
+            docx["Content-Type"].split(";")[0],
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
         with zipfile.ZipFile(io.BytesIO(docx.content)) as archive:
             tree = etree.fromstring(archive.read("word/document.xml"))
         self.assertNotEqual(tree.findall(".//m:oMath", NS), [], "公式必须以 OMML 写入 Word")

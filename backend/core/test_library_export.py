@@ -1987,7 +1987,7 @@ class LibraryExportTests(ExportFixture, TestCase):
                     self.assertLessEqual(sum(column_mm), 178, f"{label} line {number}: the row runs off the page")
 
         # 默认配图统一受题库卡片 300px 宽度上限约束，两张并排不会撑破一行，
-# 因而落进同一个无边框图片行（与预览一致）；整页高的竖图仍按页高兜底。
+        # 因而落进同一个无边框图片行（与预览一致）；整页高的竖图仍按页高兜底。
         for label, sizes, expected in (
             ("必修第一册 2-2 wide strips", ((1484, 144), (1476, 147)), [79.4, 79.4]),
             ("two 600x100 strips", ((600, 100), (600, 100)), [79.4, 79.4]),

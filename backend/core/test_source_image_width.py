@@ -94,4 +94,6 @@ class SourceImageWidthTests(TestCase):
         widths = self.exported_widths_mm(pub)
         self.assertEqual(len(widths), 3)
         for width, size in zip(widths, ((300, 2001), (2000, 280), (420, 210))):
-            self.assertAlmostEqual(width, export._figure_paper_size(size, export.PREVIEW_TEXT_WIDTH_MM, card_cap=False)[0], delta=0.02)
+            self.assertAlmostEqual(
+                width, export._figure_paper_size(size, export.PREVIEW_TEXT_WIDTH_MM, card_cap=False)[0], delta=0.02
+            )

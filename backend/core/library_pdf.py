@@ -923,7 +923,13 @@ def measure_layout(payload, output_format="docx"):
     those numbers to the Word exporter so Word matches what the preview draws.
     """
     if not isinstance(payload, dict) or set(payload) - {
-        "ids", "title", "print_options", "rendered_fields", "format", "solutions", "preview_page_count"
+        "ids",
+        "title",
+        "print_options",
+        "rendered_fields",
+        "format",
+        "solutions",
+        "preview_page_count",
     }:
         raise word.ExportError("自动量版请求格式不正确")
     try:

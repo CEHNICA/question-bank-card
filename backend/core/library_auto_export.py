@@ -212,6 +212,8 @@ def _serialize_fields(ids: list[str], options: dict, output_format: str, solutio
         publication = found.get(key)
         if publication is None or publication.status != PublishedQuestion.Status.PUBLISHED:
             _fail(f"第 {position} 题", "这条入库版已撤回、被替代或不存在；请返回组卷处理后再导出", 409)
+        # ``_fail`` always raises; spell the narrowing out for mypy.
+        assert publication is not None
         where = f"第 {position} 题（{publication.source_filename or '原卷'}，原卷第 {publication.number} 题）"
         content = publication.content
         if not isinstance(content, dict) or not isinstance(content.get("stem"), str):

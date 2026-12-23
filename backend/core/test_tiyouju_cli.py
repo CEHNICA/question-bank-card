@@ -1459,6 +1459,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
         self.assertIn("page_id=%7Bpage-2%7D", seen["url"])
         self.assertIn("max_pages=5", seen["url"])
 
+
 class ExportCommandTests(SimpleTestCase):
     def _fake(self, seen):
         class Client:
@@ -1513,7 +1514,18 @@ class ExportCommandTests(SimpleTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = str(Path(tmp) / "自定义名.pdf")
             with mock.patch.object(cli, "Client", return_value=self._fake(seen)):
-                code2, out2, _ = run("export", "--draft", "draft-1", "--formats", "pdf", "--out", target, "--answer-space", "0", "--origin")
+                code2, out2, _ = run(
+                    "export",
+                    "--draft",
+                    "draft-1",
+                    "--formats",
+                    "pdf",
+                    "--out",
+                    target,
+                    "--answer-space",
+                    "0",
+                    "--origin",
+                )
             self.assertEqual(code2, 0, out2)
             self.assertTrue(Path(target).is_file())
         self.assertEqual(seen[-1][1]["print_options"]["answer_space"], 0)
@@ -1525,7 +1537,16 @@ class ExportCommandTests(SimpleTestCase):
         seen = []
         client = self._fake(seen)
         with mock.patch.object(cli, "Client", return_value=client), tempfile.TemporaryDirectory() as tmp:
-            code, out, _ = run("export", "--questions", "11111111-1111-1111-1111-111111111111", "--formats", "docx", "--out", tmp, "--json")
+            code, out, _ = run(
+                "export",
+                "--questions",
+                "11111111-1111-1111-1111-111111111111",
+                "--formats",
+                "docx",
+                "--out",
+                tmp,
+                "--json",
+            )
             self.assertEqual(code, 0, out)
             cli_result = json.loads(out)
             result, paths = mcp.mcp_call(

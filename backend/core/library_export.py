@@ -2931,11 +2931,7 @@ def _figure_paper_size(
         natural_w = width * 25.4 / PREVIEW_FIGURE_DPI
         if card_cap:
             natural_w = min(natural_w, DEFAULT_FIGURE_MAX_WIDTH_MM)
-        paper = min(
-            natural_w,
-            float(text_width_mm),
-            page_height_mm * width / height,
-        )
+        paper = min(natural_w, float(text_width_mm), page_height_mm * width / height)
     return paper, paper * height / width
 
 
