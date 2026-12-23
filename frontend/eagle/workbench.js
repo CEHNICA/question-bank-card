@@ -1890,7 +1890,7 @@
         installBlock: () => {
           if (document.getElementById('unifiedEditorDialog')?.open || document.getElementById('answerEditorDialog')?.open
               || opState.recropActive || window.APISettings?.hasUnsavedChanges?.() || window.APISettings?.isMutating?.()) {
-            return '安装包已校验。请先完成手头的编辑，再点「继续安装」。';
+            return '安装包已校验。请先保存或完成手头的编辑，再点「安装更新」。';
           }
           return '';
         },
@@ -1906,8 +1906,9 @@
             if (!btn) continue;
             btn.textContent = state.label;
             btn.disabled = state.disabled;
-            btn.classList.toggle('hidden', !state.visible);
           }
+          const popupInstall = document.getElementById('eagleUpdatePopupInstall');
+          if (popupInstall) popupInstall.classList.toggle('hidden', !state.visible);
           for (const id of ['eagleUpdatePopupCancel', 'eaglePrefUpdateCancelBtn']) {
             const btn = document.getElementById(id);
             if (!btn) continue;
@@ -1915,11 +1916,10 @@
             btn.disabled = state.cancelDisabled;
             btn.textContent = p.status === 'cancelling' ? '正在取消…' : '取消下载';
           }
-          const checkBtn = document.getElementById('eaglePrefUpdateCheckBtn');
-          if (checkBtn) { checkBtn.disabled = state.checkDisabled; checkBtn.textContent = state.checking ? '正在检查…' : '检查更新'; }
           const statusEl = document.getElementById('eaglePrefUpdateStatus');
           if (statusEl) {
-            statusEl.textContent = p.active && !p.installing && !state.error ? '下载校验后会接着安装。需要停止时，请点「取消下载」。' : state.message;
+            statusEl.textContent = p.active && !p.installing && !state.error
+              ? '正在下载并校验安装包。完成后会停在这里，由你决定何时安装。' : state.message;
             statusEl.setAttribute('role', 'status');
             statusEl.setAttribute('aria-live', 'polite');
           }
@@ -5521,7 +5521,6 @@
       const verEl = document.getElementById('eaglePrefAboutVersion');
       const statusEl = document.getElementById('eaglePrefUpdateStatus');
       const autoBox = document.getElementById('eaglePrefAutoUpdate');
-      const checkBtn = document.getElementById('eaglePrefUpdateCheckBtn');
       const installBtn = document.getElementById('eaglePrefUpdateInstallBtn');
       try {
         const resp = await fetch(`${API_BASE}/api/status`, { cache: 'no-store' });
@@ -5563,7 +5562,6 @@
           } finally { autoBox.disabled = false; }
         });
       }
-      if (checkBtn) checkBtn.addEventListener('click', () => { void controller.check(); });
       if (installBtn) installBtn.addEventListener('click', () => { void triggerOfficialUpdateInstall(); });
     }
 

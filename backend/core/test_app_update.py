@@ -148,8 +148,17 @@ class OfficialUpdateTests(SimpleTestCase):
         ):
             result = app_update.install_latest()
         self.assertEqual(result["version"], "9.9.9")
+        self.assertTrue(result["can_install"])
+        launched.assert_not_called()  # 下载校验完成绝不自行安装
+        self.assertEqual(app_update.get_install_progress()["status"], "ready")
+        with (
+            patch.object(app_update.subprocess, "Popen") as launched,
+            patch.object(app_update.os, "name", "nt"),
+            patch.object(app_update, "_backup_database") as backup,
+        ):
+            app_update._install_ready()
         launched.assert_called_once()
-        self.assertTrue(any(self.root.joinpath("backups").glob("before-update-*.sqlite3")))
+        backup.assert_called_once()
 
     def test_a_redirect_away_from_the_official_site_is_refused(self):
         def urlopen(request, timeout):
@@ -204,16 +213,16 @@ class OfficialUpdateTests(SimpleTestCase):
                 p_resp = self.client.get("/api/update/progress", HTTP_X_QB_REQUEST="1")
                 self.assertEqual(p_resp.status_code, 200)
                 progress = p_resp.json()
-                if not progress["active"] and progress["status"] in {"succeeded", "failed"}:
+                if not progress["active"] and progress["status"] in {"ready", "succeeded", "failed"}:
                     break
                 time.sleep(0.02)
 
-        self.assertEqual(progress["status"], "succeeded", progress)
+        self.assertEqual(progress["status"], "ready", progress)
         self.assertEqual(progress["percent"], 100.0)
         self.assertEqual(progress["bytes_downloaded"], len(installer))
         self.assertEqual(progress["bytes_total"], len(installer))
         self.assertGreater(len(seen_ranges), 1)
-        launched.assert_called_once()
+        launched.assert_not_called()
         written_exe = self.root / "TiYouJu-Setup-9.9.9.exe"
         self.assertEqual(written_exe.read_bytes(), installer)
 
@@ -240,6 +249,14 @@ class OfficialUpdateTests(SimpleTestCase):
 
         self.assertEqual(result["version"], "9.9.9")
         self.assertNotIn(app_update.INSTALLER_URL, fetched_urls)
+        launched.assert_not_called()
+        self.assertEqual(app_update.get_install_progress()["status"], "ready")
+        with (
+            patch.object(app_update.subprocess, "Popen") as launched,
+            patch.object(app_update.os, "name", "nt"),
+            patch.object(app_update, "_backup_database"),
+        ):
+            app_update._install_ready()
         launched.assert_called_once()
         cmd = launched.call_args.args[0]
         self.assertIn("/SILENT", cmd)
@@ -260,9 +277,12 @@ class OfficialUpdateTests(SimpleTestCase):
             patch.object(app_update.urllib.request, "urlopen", side_effect=fake_open),
             patch.object(app_update.subprocess, "Popen", side_effect=PermissionError("breakaway denied")) as launched,
             patch.object(app_update.os, "name", "nt"),
+            patch.object(app_update, "_backup_database"),
         ):
+            app_update.install_latest()
+            self.assertEqual(app_update.get_install_progress()["status"], "ready")
             with self.assertRaisesMessage(app_update.UpdateError, str(cached_file)):
-                app_update.install_latest()
+                app_update._install_ready()
 
         launched.assert_called_once()  # 不能回退到仍属于旧 Job 的进程。
         self.assertTrue(cached_file.is_file())
@@ -428,6 +448,18 @@ class OfficialUpdateTests(SimpleTestCase):
             400,
         )
         self.assertEqual(self.client.get("/qb-update.js").status_code, 200)
+        self.assertEqual(self.client.get("/api/update/assistant-clients").status_code, 403)
+        clients = self.client.get("/api/update/assistant-clients", HTTP_X_QB_REQUEST="1")
+        self.assertEqual(clients.status_code, 200)
+        self.assertTrue(clients.json()["ok"])
+        self.assertIsInstance(clients.json()["count"], int)
+        self.assertIsInstance(clients.json()["names"], list)
+        with patch.object(
+            app_update,
+            "active_assistant_clients",
+            return_value={"ok": True, "count": 2, "names": ["tiyouju.exe", "tiyouju.exe"]},
+        ):
+            self.assertEqual(self.client.get("/api/update/assistant-clients", HTTP_X_QB_REQUEST="1").json()["count"], 2)
 
 
 if __name__ == "__main__":

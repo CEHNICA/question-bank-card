@@ -67,13 +67,15 @@ Name: "{localappdata}\QuestionBankCard"; Flags: uninsneveruninstall
 Name: "{localappdata}\QuestionBankCard\plugins"; Flags: uninsneveruninstall
 
 [InstallDelete]
-; 升级前移除旧的 PyInstaller 运行时，避免已删除的模块残留。
-; 绝不触碰 {localappdata}\QuestionBankCard 下的题库、插件（plugins\）和用户文件。
-Type: filesandordirs; Name: "{app}\_internal"
+; 直接覆盖 _internal 里的运行时文件，不再先整目录删除：这样即使安装被中断，
+; 磁盘上也不会出现「旧 exe + 残缺 _internal」的半残状态（会报
+; Failed to start embedded python interpreter）。已经不再使用的旧模块顶多留在目录里，
+; PyInstaller 只会加载内嵌清单中的文件，不影响运行。
 ; 仅清理历史版本曾随安装包放入程序目录的旧伴学副本；新插件运行时位于 {localappdata}\QuestionBankCard\plugins\。
 Type: filesandordirs; Name: "{app}\companion"
-Type: files; Name: "{app}\{#MyAppExeName}"
-Type: files; Name: "{app}\tiyouju.exe"
+; 被更新流程临时改名的旧可执行文件（防止安装期间被用户或 AI 助手误启动）。
+Type: files; Name: "{app}\{#MyAppExeName}.updating"
+Type: files; Name: "{app}\tiyouju.exe.updating"
 Type: files; Name: "{app}\INSTALLATION-NOTICE.txt"
 Type: files; Name: "{app}\THIRD_PARTY_NOTICES.txt"
 Type: files; Name: "{app}\LICENSE"
@@ -106,13 +108,57 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{a
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\tiyouju.exe"; Parameters: "setup-agents --quiet"; Flags: runhidden waituntilterminated; StatusMsg: "正在为本机 AI 助手配置题有据技能与命令行..."
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\tiyouju.exe"; Parameters: "setup-agents --quiet"; Flags: runhidden waituntilterminated; StatusMsg: "正在为本机 AI 助手配置题有据技能与命令行..."; Check: IsInstallComplete
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent; Check: IsInstallComplete
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: ShouldAutoRelaunch
 
 [Code]
 var
   AppWasRunningBeforeSetup: Boolean;
+  InstallIncomplete: Boolean;
+  SetupStarted: Boolean;
+  SetupFinished: Boolean;
+
+function MoveFileExW(lpExistingFileName, lpNewFileName: string; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+
+procedure ParkExecutable(const FileName: string);
+var
+  Source, Parked: string;
+begin
+  Source := ExpandConstant('{app}\') + FileName;
+  Parked := Source + '.updating';
+  if FileExists(Source) then begin
+    DeleteFile(Parked);
+    { MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH }
+    MoveFileExW(Source, Parked, 1 or 8);
+  end;
+end;
+
+procedure RestoreExecutable(const FileName: string);
+var
+  Source, Parked: string;
+begin
+  Source := ExpandConstant('{app}\') + FileName;
+  Parked := Source + '.updating';
+  if FileExists(Parked) and (not FileExists(Source)) then
+    MoveFileExW(Parked, Source, 1 or 8);
+end;
+
+procedure DeinitializeSetup();
+begin
+  { 用户取消或安装失败：把临时改名的旧程序恢复回去，不影响继续使用。
+    注意 app 常量在 ssInstall 之前尚未初始化，这里必须先看 SetupStarted。 }
+  if SetupStarted and (not SetupFinished) then begin
+    RestoreExecutable('{#MyAppExeName}');
+    RestoreExecutable('tiyouju.exe');
+  end;
+end;
+
+function IsInstallComplete(): Boolean;
+begin
+  Result := not InstallIncomplete;
+end;
 
 procedure StopRunningAppProcesses();
 var
@@ -151,6 +197,9 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
+  InstallIncomplete := False;
+  SetupStarted := False;
+  SetupFinished := False;
   AppWasRunningBeforeSetup := IsMainAppRunning();
   StopRunningAppProcesses();
   Result := True;
@@ -160,4 +209,47 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningAppProcesses();
   Result := '';
+end;
+
+procedure VerifyInstalledRuntime();
+var
+  ResultCode: Integer;
+begin
+  if (not FileExists(ExpandConstant('{app}\{#MyAppExeName}'))) or
+     (not FileExists(ExpandConstant('{app}\tiyouju.exe'))) or
+     (not FileExists(ExpandConstant('{app}\_internal\base_library.zip'))) or
+     (not FileExists(ExpandConstant('{app}\_internal\python312.dll'))) then begin
+    InstallIncomplete := True;
+  end else if (not Exec(ExpandConstant('{app}\tiyouju.exe'), '--version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or
+              (ResultCode <> 0) then begin
+    InstallIncomplete := True;
+  end;
+  if InstallIncomplete then
+    MsgBox('题有据的程序文件没有完整写入，已停止自动启动，避免出现 Python 运行库错误。' + #13#10#13#10 +
+           '你的题库数据没有被删除。请关闭杀毒软件拦截后重新运行安装包（覆盖安装即可）。',
+           mbError, MB_OK);
+end;
+
+procedure CleanupParkedExecutables();
+begin
+  DeleteFile(ExpandConstant('{app}\{#MyAppExeName}.updating'));
+  DeleteFile(ExpandConstant('{app}\tiyouju.exe.updating'));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then begin
+    { 真正开始复制前才停车：此时 app 常量已可用，用户在向导里取消也还没动过程序。
+      把旧入口改名，即使有人（或 AI 助手）在更新途中点桌面快捷方式，也不会
+      启动一个正在被覆盖的旧程序；安装失败时由 DeinitializeSetup 恢复。 }
+    ParkExecutable('{#MyAppExeName}');
+    ParkExecutable('tiyouju.exe');
+    SetupStarted := True;
+  end;
+  if CurStep = ssPostInstall then
+    VerifyInstalledRuntime();
+  if CurStep = ssDone then begin
+    SetupFinished := True;
+    CleanupParkedExecutables();
+  end;
 end;

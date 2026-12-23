@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -348,7 +349,11 @@ def open_export_view(request):
                 raise ExportPreferenceError("请先设置导出目录。")
         else:
             raise ExportPreferenceError("打开文件需要本次导出的记录。")
-        os.startfile(str(target))  # Native association; no shell command or supplied URL.
+        if value["target"] == "file" and os.name == "nt":
+            # Open Explorer at the containing folder with the exported file selected/highlighted.
+            subprocess.Popen(f'explorer.exe /select,"{str(target)}"')
+        else:
+            os.startfile(str(target))  # Native association; no shell command or supplied URL.
     except (ExportPreferenceError, OSError, ValueError) as error:
         return JsonResponse(
             {

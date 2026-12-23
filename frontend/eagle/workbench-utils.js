@@ -552,7 +552,7 @@
     }
 
     async function triggerOfficialUpdateInstall() {
-      await getEagleUpdateController().start();
+      await getEagleUpdateController().action();
     }
 
     function showEagleUpdatePopup(data) {

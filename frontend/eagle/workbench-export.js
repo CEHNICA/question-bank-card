@@ -947,12 +947,11 @@
       return items;
     }
 
+    // 导出完成后只保留顶栏状态条这一个「打开文件夹」入口，避免重复按钮。
+    let lastSavedExport = null;
     function setExportOpenFolderVisible(visible) {
-      const show = Boolean(visible);
       const row = document.getElementById('exportOpenFolderRow');
-      if (row) row.classList.toggle('hidden', !show);
-      const previewBtn = document.getElementById('previewOpenFolderBtn');
-      if (previewBtn) previewBtn.classList.toggle('hidden', !show);
+      if (row) row.classList.toggle('hidden', !Boolean(visible));
     }
 
     // 文件走了浏览器下载（没设导出目录，或目录写入失败回退）：页面不知道文件落在哪，
@@ -965,14 +964,27 @@
     async function openBasketExportFolder(btn) {
       if (btn) btn.disabled = true;
       try {
-        const data = await eagleApiPost(
-          '/api/export-preferences/open',
-          { target: 'directory' },
-          '打不开导出文件夹，请检查文件夹是否还在。'
-        );
-        if (!data?.opened) {
-          throw new Error('这个位置打不开，请检查文件夹是否还在。');
+        let data = null;
+        const token = lastSavedExport?.file_token;
+        if (token) {
+          try {
+            // 优先让资源管理器打开目录并选中刚才导出的文件，而不是只打开文件夹。
+            data = await eagleApiPost(
+              '/api/export-preferences/open',
+              { target: 'file', file_token: token },
+              '打不开导出位置，请检查文件是否还在。'
+            );
+            lastSavedExport = null; // 回执一次性使用；再次点击走下面的目录打开
+          } catch (_) { data = null; }
         }
+        if (!data?.opened) {
+          data = await eagleApiPost(
+            '/api/export-preferences/open',
+            { target: 'directory' },
+            '打不开导出文件夹，请检查文件夹是否还在。'
+          );
+        }
+        if (!data?.opened) throw new Error('这个位置打不开，请检查文件夹是否还在。');
       } catch (error) {
         showToast((error && error.message) || '打不开导出文件夹', 'error');
       } finally {
@@ -1058,9 +1070,11 @@
           ? `，共 ${previewState.pageCount} 页`
           : '';
         if (result.saved) {
+          lastSavedExport = result;
           setExportStatus(`已导出 ${formatLabel}：${count} 道题${pageNote}${suffix}，文件在 ${result.path}`, 'ok');
           setExportOpenFolderVisible(true);
         } else {
+          lastSavedExport = null;
           setExportStatus(
             `已导出 ${formatLabel}：${count} 道题${pageNote}${suffix}，文件 ${result.filename} 由浏览器下载，通常在系统的“下载”文件夹（请看浏览器的下载记录）；想让文件直接保存到指定位置，请先设置导出文件夹。`,
             'ok'

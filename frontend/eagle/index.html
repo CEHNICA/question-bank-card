@@ -1460,7 +1460,7 @@
       </div>
     </div>
     <div class="eagle-update-popup-actions">
-      <button id="eagleUpdatePopupInstall" class="eagle-update-popup-btn-primary" type="button" disabled>下载并安装</button>
+      <button id="eagleUpdatePopupInstall" class="eagle-update-popup-btn-primary" type="button" disabled>下载更新</button>
       <button id="eagleUpdatePopupCancel" class="eagle-update-popup-btn-secondary hidden" type="button">取消下载</button>
       <button id="eagleUpdatePopupLater" class="eagle-update-popup-btn-secondary" type="button">稍后提醒</button>
       <a class="eagle-update-popup-btn-link" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" style="margin-left:0;text-decoration:none;display:inline-flex;align-items:center;" title="https://tiyouju.com/">官网 tiyouju.com</a>
@@ -1786,13 +1786,6 @@
         <section class="bkm-col-right cwe-preview-pane" aria-label="A4 试卷实时预览">
           <div class="cwe-preview-head">
             <span id="previewStatusLine" class="pvm-status-line">右边实时预览：看到的分页就是导出的分页。每题右上角「调整」只影响这次组卷。</span>
-            <button
-              id="previewOpenFolderBtn"
-              type="button"
-              onclick="openBasketExportFolder(this)"
-              class="pvm-folder hidden"
-              title="打开保存导出文件的文件夹"
-            >📂 打开文件夹</button>
           </div>
           <div class="cwe-preview-canvas">
             <iframe
@@ -1983,15 +1976,25 @@
             <div id="eaglePrefFeedbackMount"></div>
           </div>
           <div id="eaglePrefPaneAbout" data-pref-pane="about" class="hidden space-y-4">
-            <section class="settings-section">
-              <h3>隐私、版本与源码</h3>
-              <div class="about-row"><span>版本</span><strong id="eaglePrefAboutVersion">题有据</strong></div>
-              <div class="about-row"><span>官网</span><a href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" class="font-semibold text-emerald-700 hover:underline">https://tiyouju.com/</a></div>
-              <label class="settings-switch">
-                <span><strong>自动检查更新</strong><small>打开软件时检查新版本。点「下载并安装」才会开始更新。</small></span>
-                <input id="eaglePrefAutoUpdate" type="checkbox" role="switch" checked>
-              </label>
-              <p id="eaglePrefUpdateStatus" class="settings-footnote"></p>
+            <section class="settings-section eagle-about-card">
+              <div class="eagle-about-head">
+                <div>
+                  <h3>题有据</h3>
+                  <p class="settings-footnote">原卷可追溯的题库整理工具</p>
+                </div>
+                <span id="eaglePrefAboutVersion" class="eagle-about-version">题有据</span>
+              </div>
+              <div class="eagle-about-update">
+                <div class="eagle-about-update-copy">
+                  <strong>版本更新</strong>
+                  <p class="settings-footnote">先下载并校验安装包，再由你确认是否安装。安装前自动备份题库，不会下载完就自行关闭软件。</p>
+                </div>
+                <div class="eagle-about-update-actions">
+                  <button type="button" class="button primary" id="eaglePrefUpdateInstallBtn">检查更新</button>
+                  <button type="button" class="button hidden" id="eaglePrefUpdateCancelBtn">取消下载</button>
+                </div>
+              </div>
+              <p id="eaglePrefUpdateStatus" class="settings-footnote eagle-about-status"></p>
               <div id="eaglePrefUpdatePlan" class="qb-update-plan qb-update-plan-settings" hidden></div>
               <div id="eaglePrefUpdateProgress" class="eagle-update-progress hidden" aria-live="polite" style="margin: 10px 0;">
                 <div class="eagle-update-progress-head">
@@ -2006,14 +2009,27 @@
                   <span id="eaglePrefUpdateProgressSpeed">连接官网中…</span>
                 </div>
               </div>
+              <label class="settings-switch eagle-about-auto">
+                <span><strong>自动检查更新</strong><small>打开软件时静默检查新版本；下载和安装都需要你点按钮确认。</small></span>
+                <input id="eaglePrefAutoUpdate" type="checkbox" role="switch" checked>
+              </label>
+            </section>
+            <section class="settings-section">
+              <h3>隐私与数据</h3>
+              <ul class="settings-privacy">
+                <li><strong>题库只在这台电脑上</strong>：试卷、题目、配图与备份保存在本机，安装或更新不会删除它们。</li>
+                <li><strong>AI 协作按需发送</strong>：只有你明确发起识读、清稿或导出时，相关题目或原卷切片才会发送给你选定的服务。</li>
+                <li><strong>安装前会先备份</strong>：更新只会替换程序文件，并在安装前额外备份一次题库数据库。</li>
+              </ul>
+            </section>
+            <section class="settings-section">
+              <h3>链接与许可</h3>
               <div class="settings-form-actions">
-                <button type="button" class="button" id="eaglePrefUpdateCheckBtn">检查更新</button>
-                <button type="button" class="button primary hidden" id="eaglePrefUpdateInstallBtn" disabled>下载并安装</button>
-                <button type="button" class="button hidden" id="eaglePrefUpdateCancelBtn">取消下载</button>
-                <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">前往官网</a>
+                <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">官网 tiyouju.com</a>
                 <a class="button" href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener noreferrer">查看源代码</a>
                 <a class="button" href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener noreferrer">查看更新记录</a>
               </div>
+              <p class="settings-footnote">许可证 AGPL-3.0 · 官网与更新地址均为 tiyouju.com</p>
             </section>
           </div>
         </div>

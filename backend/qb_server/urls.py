@@ -533,6 +533,7 @@ urlpatterns = [
     path("api/update/download/cancel", app_update.update_download_cancel_view),
     path("api/update/install/confirm", app_update.update_install_confirm_view),
     path("api/update/progress", app_update.update_progress_view),
+    path("api/update/assistant-clients", app_update.update_assistant_clients_view),
     path("api/assistant/connect", assistant_connect.connect_status_view),
     path("api/assistant/connect/setup", assistant_connect.connect_setup_view),
     path("api/assistant/connect/open-skill-zip", assistant_connect.open_skill_zip_view),

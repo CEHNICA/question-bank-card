@@ -3,6 +3,14 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.8.10
+
+- **更新必须先下载、再经你同意安装**：下载并校验完只会停在「安装更新」，不再自动关闭软件；点「安装更新」后会弹出确认框，说明将备份题库并重启，并列出正在使用题库的 AI 助手进程（`tiyouju.exe`），需要你勾选确认这些任务可中断后才继续。「关于与更新」里只保留一个随状态变化的主按钮：检查更新 → 下载更新 → 安装更新。
+- **修复安装后报 `Failed to start embedded python interpreter!` / 安装卡住**：安装程序不再在开始时整目录删除 `_internal`，改为直接覆盖写入；安装期间先把旧入口改名防止旧版被误启动，安装后再实际执行 `tiyouju.exe --version` 校验运行时是否完整，不完整就明确报错且不自动启动；未开始复制就取消安装会自动恢复旧程序。
+- **打开导出文件夹会高亮导出文件**：组卷工作台只保留一个「打开文件夹」入口，点击后用资源管理器打开目录并选中刚导出的 PDF / Word / 压缩包；再次点击才只打开目录。
+- **导出 PDF 动画不卡顿**：去掉导出遮罩在 WebView2 上非常耗时的 `backdrop-filter` 模糊，转圈动画改为合成层动画，导出过程更顺滑。
+
+
 ## 3.8.9
 
 - **豆包端到端自动成卷**：新增服务端自动排版导出接口 `POST /api/library/export-auto`，由后端直接生成公式渲染数据并调用 PDF / Word 排版引擎，不再依赖前端 KaTeX；CLI 新增 `tiyouju export --draft <草稿> --formats pdf docx --out <目录>`，MCP 新增 `export_paper`；配套新增 `tiyouju skill --topic export`（`references/paper-export.md`），豆包可以按「拍照 → 录卷 → 组卷 → 导出 → 交付」一条线跑完。

@@ -479,7 +479,37 @@ def _launch_detached_installer(args: list[str]) -> subprocess.Popen:
         raise UpdateError(f"无法独立启动安装程序，软件将保持打开。请退出软件后手动运行安装包：{args[0]}") from exc
 
 
-def install_latest(*, download_only: bool = False, lock_owned: bool = False) -> dict:
+def active_assistant_clients() -> dict:
+    """List independent CLI/MCP helper processes that may be reading the library right now.
+
+    The desktop app itself runs as QuestionBankCard.exe, so any live tiyouju.exe is a
+    separate command-line or MCP session launched by an AI assistant. The installer
+    closes those processes; the UI warns the user before they choose to continue.
+    """
+    names: list[str] = []
+    if os.name == "nt":
+        try:
+            output = subprocess.check_output(
+                ["tasklist", "/FO", "CSV", "/NH"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5
+            ).decode("utf-8", "replace")
+        except Exception:
+            output = ""
+        for line in output.splitlines():
+            parts = [part.strip().strip('"') for part in line.split(",")]
+            if len(parts) < 2 or not parts[0]:
+                continue
+            image = parts[0].lower()
+            if image in {"tiyouju.exe", "tiyouju-companion.exe"}:
+                names.append(parts[0])
+    return {"ok": True, "count": len(names), "names": sorted(set(names))}
+
+
+def install_latest(*, lock_owned: bool = False) -> dict:
+    """Download and verify the latest official installer. Never starts the installer.
+
+    Installation is a separate, explicitly confirmed action via _install_ready(), so
+    finishing a download in the background can never close the app on its own.
+    """
     global _READY_INSTALLER, _INSTALLING
     if not lock_owned and not _INSTALL_LOCK.acquire(blocking=False):
         raise UpdateError("已经在下载更新。")
@@ -523,10 +553,8 @@ def install_latest(*, download_only: bool = False, lock_owned: bool = False) -> 
         with _START_LOCK:
             _check_download_cancelled()
             _READY_INSTALLER = (destination, checksums, info["latest"])
-            _set_progress(status="ready", stage_label=f"{info['latest']} 已下载并通过校验。")
-        if not download_only:
-            _install_ready()
-        return {"ok": True, "version": info["latest"]}
+            _set_progress(status="ready", stage_label=f"{info['latest']} 已下载并通过校验，等待你确认安装。")
+        return {"ok": True, "version": info["latest"], "can_install": True}
     except DownloadCancelled:
         _set_progress(status="cancelled", stage_label="下载已取消，未启动安装。", error="")
         return {"ok": True, "cancelled": True}
@@ -566,24 +594,30 @@ def _install_ready() -> None:
     _set_progress(status="backing_up", stage_label="正在备份本地题库，请稍候…")
     _backup_database()
     _set_progress(status="launching", stage_label="题库已备份，正在启动安装程序…")
-    _launch_detached_installer(
-        [
-            str(destination),
-            "/SILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            "/MERGETASKS=!desktopicon",
-            "/AUTOSTART=1",
-        ]
-    )
+    try:
+        _launch_detached_installer(
+            [
+                str(destination),
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CLOSEAPPLICATIONS",
+                "/MERGETASKS=!desktopicon",
+                "/AUTOSTART=1",
+            ]
+        )
+    except Exception as exc:
+        _set_progress(
+            status="failed",
+            stage_label="安装未完成",
+            error=str(exc) if isinstance(exc, UpdateError) else "安装未能启动，请重试。",
+        )
+        raise
     _READY_INSTALLER = None
     _set_progress(status="succeeded", stage_label=f"正在安装 {version}，软件会在安装完成后自动重开。")
 
 
-def start_install_background(
-    *, download_only: bool = False, confirmed: bool = False, download_id: str | None = None
-) -> dict:
+def start_install_background(*, confirmed: bool = False, download_id: str | None = None) -> dict:
     global _INSTALLING
     with _START_LOCK:
         if not _INSTALL_LOCK.acquire(blocking=False):
@@ -602,9 +636,7 @@ def start_install_background(
                 status="verifying", stage_label="正在重新校验已下载的安装包…", version=_READY_INSTALLER[2], error=""
             )
         else:
-            _reset_progress(
-                stage_label="正在向官网确认版本与校验信息…", download_id=uuid.uuid4().hex if download_only else ""
-            )
+            _reset_progress(stage_label="正在向官网确认版本与校验信息…", download_id=uuid.uuid4().hex)
 
         def _worker() -> None:
             global _INSTALLING
@@ -622,7 +654,7 @@ def start_install_background(
                     _INSTALL_LOCK.release()
             else:
                 try:
-                    install_latest(download_only=download_only, lock_owned=True)
+                    install_latest(lock_owned=True)
                 except UpdateError:
                     pass
 
@@ -729,6 +761,7 @@ def update_install_start_view(request: HttpRequest):
     refused = _guard(request)
     if refused:
         return refused
+    # 兼容旧页面：/install/start 也只负责下载校验，绝不越过用户同意直接安装。
     return JsonResponse(start_install_background())
 
 
@@ -739,7 +772,7 @@ def update_download_start_view(request: HttpRequest):
     refused = _guard(request)
     if refused:
         return refused
-    return JsonResponse(start_install_background(download_only=True))
+    return JsonResponse(start_install_background())
 
 
 @csrf_exempt
@@ -779,3 +812,12 @@ def update_progress_view(request: HttpRequest):
     if refused:
         return refused
     return JsonResponse(get_install_progress())
+
+
+def update_assistant_clients_view(request: HttpRequest):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    refused = _guard(request)
+    if refused:
+        return refused
+    return JsonResponse(active_assistant_clients())

@@ -171,10 +171,18 @@ class ExportPreferenceTests(SimpleTestCase):
     def test_open_only_server_issued_unchanged_file_and_token_is_once(self):
         preferences.save({"directory": str(self.folder)})
         receipt = json.loads(self.delivery().content)
-        with mock.patch.object(preferences.os, "startfile", create=True) as opened:
+        with (
+            mock.patch.object(preferences.os, "startfile", create=True) as opened,
+            mock.patch.object(preferences.os, "name", "nt"),
+            mock.patch.object(preferences.subprocess, "Popen") as explorer,
+        ):
             result = self.post({"target": "file", "file_token": receipt["file_token"]}, "/api/export-preferences/open")
             self.assertEqual(result.status_code, 200)
-            opened.assert_called_once_with(receipt["path"])
+            explorer.assert_called_once()
+            command = explorer.call_args.args[0]
+            self.assertIn("explorer.exe /select,", command)
+            self.assertIn(receipt["path"], command)
+            opened.assert_not_called()
             self.assertEqual(
                 self.post(
                     {"target": "file", "file_token": receipt["file_token"]}, "/api/export-preferences/open"

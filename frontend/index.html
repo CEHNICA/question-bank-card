@@ -281,7 +281,7 @@
             </ul>
             <div class="about-row"><span>版本</span><strong id="aboutVersion">题有据</strong></div>
             <div class="about-row"><span>官网</span><strong><a href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">https://tiyouju.com/</a></strong></div>
-            <label class="settings-switch"><span><strong>自动检查更新</strong><small>打开软件时检查新版本。点「下载并安装」才会开始更新。</small></span><input id="settingsAutoUpdate" type="checkbox" role="switch" checked></label>
+            <label class="settings-switch"><span><strong>自动检查更新</strong><small>打开软件时静默检查新版本；下载和安装都需要你点按钮确认。</small></span><input id="settingsAutoUpdate" type="checkbox" role="switch" checked></label>
             <p id="updateStatusLine" class="side-note" role="status"></p>
             <div id="updateAboutPlan" class="qb-update-plan qb-update-plan-settings" hidden></div>
             <div id="updateAboutProgress" class="update-progress-box" aria-live="polite" hidden>
@@ -297,8 +297,7 @@
                 <span id="updateAboutProgressSpeed">连接官网中…</span>
               </div>
             </div>
-            <button type="button" class="button" id="updateCheckButton">检查更新</button>
-            <button type="button" class="button primary" id="updateInstallButton" hidden disabled>下载并安装</button>
+            <button type="button" class="button primary" id="updateInstallButton">检查更新</button>
             <button type="button" class="button" id="updateCancelButton" hidden>取消下载</button>
             <div class="about-row"><span>许可证</span><strong>AGPL-3.0</strong></div>
             <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">前往官网</a>
@@ -1103,7 +1102,7 @@
       </div>
     </div>
     <div class="update-float-actions">
-      <button id="updateFloatInstall" class="button primary" type="button" disabled>下载并安装</button>
+      <button id="updateFloatInstall" class="button primary" type="button" disabled>下载更新</button>
       <button id="updateFloatCancel" class="button" type="button" hidden>取消下载</button>
       <button id="updateFloatLater" class="button" type="button">稍后提醒</button>
       <a class="button quiet" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" style="margin-left:0;text-decoration:none;" title="https://tiyouju.com/">官网 tiyouju.com</a>

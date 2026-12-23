@@ -1,9 +1,8 @@
-/* 两个工作台共用更新进度。每次同意只用于本次下载。 */
+/* 两个工作台共用更新进度。下载与安装彻底分开：下载完成只停在「安装更新」，必须由用户再次确认。 */
 (function (root) {
   "use strict";
-  const consentKey = "qb-update-consent";
 
-  function create({ request, onChange, installBlock = () => "" }) {
+  function create({ request, onChange, installBlock = () => "", confirmInstall = apiPromptConfirm }) {
     let latest = null;
     let progress = { status: "idle", active: false };
     let checking = false;
@@ -12,21 +11,6 @@
     let message = "可以手动检查新版本。";
     let error = false;
     let pollTask = null;
-    let consent = null;
-    const readConsent = () => {
-      try {
-        if (root.sessionStorage) return JSON.parse(root.sessionStorage.getItem(consentKey) || "null");
-      } catch (_) {}
-      return consent;
-    };
-
-    const setConsent = (value) => {
-      consent = value;
-      try {
-        if (value) root.sessionStorage?.setItem(consentKey, JSON.stringify(value));
-        else root.sessionStorage?.removeItem(consentKey);
-      } catch (_) {}
-    };
 
     const emit = () => {
       const status = progress.status;
@@ -37,11 +21,26 @@
         preparing: "正在准备…", downloading: "正在下载…", verifying: "正在校验…",
         cancelling: "正在取消…", backing_up: "正在备份…", launching: "正在启动安装…", succeeded: "安装已启动",
       };
+      let action = "none";
+      let label = "检查更新";
+      if (busy) {
+        action = "busy";
+        label = pending ? "正在确认…" : (labels[status] || "正在处理…");
+      } else if (ready && available) {
+        action = "install";
+        label = "安装更新";
+      } else if (available) {
+        action = "download";
+        label = "下载更新";
+      } else if (checking) {
+        action = "busy";
+        label = "正在检查…";
+      }
       onChange({
-        latest, progress, checking, message, error,
+        latest, progress, checking, message, error, action, label,
+        // 弹窗只在有新版本/有任务/有结果时可出现；设置页的单一主按钮始终使用 label/action。
         visible: available || busy || ready || status === "cancelled" || status === "failed",
-        disabled: busy || checking || (!ready && !available),
-        label: pending ? "正在提交…" : (labels[status] || (ready ? "继续安装" : "下载并安装")),
+        disabled: busy || checking || (action === "none" && status === "succeeded"),
         cancelVisible: Boolean(progress.active && !progress.installing) || (pending && !ready && !launching),
         cancelDisabled: pending || status === "cancelling",
         checkDisabled: busy || checking,
@@ -54,9 +53,6 @@
       if (progress.status !== "idle") {
         message = progress.error || progress.stage_label || "正在更新…";
         error = progress.status === "failed";
-      }
-      if (readConsent()?.id === progress.download_id && ["failed", "cancelled", "succeeded"].includes(progress.status)) {
-        setConsent(null);
       }
       emit();
     };
@@ -89,6 +85,13 @@
     };
 
     const install = async () => {
+      if (pending || checking || progress.active || progress.status === "succeeded") return;
+      if (!progress.can_install) {
+        message = "请先下载更新，校验通过后再安装。";
+        error = false;
+        emit();
+        return;
+      }
       const reason = root.document?.hidden ? "更新已校验。回到题有据后可继续安装。" : installBlock();
       if (reason) {
         message = reason;
@@ -97,6 +100,18 @@
         return;
       }
       const downloadId = progress.download_id;
+      let clients = { count: 0, names: [] };
+      try {
+        const info = await request("/api/update/assistant-clients");
+        if (info && typeof info.count === "number") clients = info;
+      } catch (_) {}
+      const accepted = await confirmInstall(progress.version || latest?.latest || "", clients);
+      if (!accepted) {
+        message = "已取消安装，更新仍保留在本机，随时可以再点「安装更新」。";
+        error = false;
+        emit();
+        return;
+      }
       const options = { method: "POST", body: { confirmed: true, ...(downloadId ? { download_id: downloadId } : {}) } };
       const result = await submit("/api/update/install/confirm", options, true);
       if (result?.already_running && result.can_install) {
@@ -108,19 +123,6 @@
       }
     };
 
-    const continueDownload = async () => {
-      if (pending || progress.status !== "ready" || !progress.can_install) return;
-      const intent = readConsent();
-      if (!intent || intent.id !== progress.download_id) return;
-      setConsent(null);
-      if (intent.version !== progress.version) {
-        message = "官网版本已变化。请核对已下载的版本，再决定是否继续安装。";
-        emit();
-        return;
-      }
-      await install();
-    };
-
     const poll = () => {
       if (pollTask) return pollTask;
       pollTask = (async () => {
@@ -128,7 +130,6 @@
           do {
             await new Promise((resolve) => setTimeout(resolve, 500));
             sync(await request("/api/update/progress"));
-            await continueDownload();
           } while (progress.active);
         } catch (err) {
           // 读取失败不代表后台下载已停止。保留禁用状态和取消入口。
@@ -141,7 +142,6 @@
 
     const refresh = async () => {
       sync(await request("/api/update/progress"));
-      await continueDownload();
       if (progress.active) void poll();
       return progress;
     };
@@ -151,7 +151,7 @@
       latest = data;
       if (!progress.active && !progress.can_install && progress.status !== "succeeded") {
         message = data.skipped ? "已关闭自动检查，可以手动检查更新。"
-          : data.update_available ? "发现新版本 " + data.latest + "（当前 " + data.current + "）。"
+          : data.update_available ? "发现新版本 " + data.latest + "（当前 " + data.current + "）。下载完成后由你决定何时安装。"
             : data.latest ? "当前版本 " + data.current + " 已是最新。" : "可以手动检查新版本。";
         error = false;
       }
@@ -169,25 +169,22 @@
       finally { checking = false; emit(); }
     };
 
-    const start = async () => {
-      if (pending || checking || progress.active || progress.status === "succeeded") return;
-      setConsent(null);
-      if (progress.can_install) {
-        await install();
-      } else if (latest?.update_available) {
-        const version = latest.latest;
-        const snapshot = await submit("/api/update/download/start", { method: "POST" }, false);
-        if (snapshot?.download_id && snapshot.started && (snapshot.active || snapshot.can_install)) {
-          setConsent({ id: snapshot.download_id, version });
-          await continueDownload();
-        }
-      }
-      if (progress.active) void poll();
+    const download = async () => {
+      if (pending || checking || progress.active || progress.status === "succeeded" || progress.can_install) return;
+      if (!latest?.update_available) return;
+      const snapshot = await submit("/api/update/download/start", { method: "POST" }, false);
+      if (snapshot?.active) void poll();
+    };
+
+    // 设置页唯一的主按钮：检查 → 下载 → 安装，同一位置按状态推进。
+    const action = async () => {
+      if (progress.can_install) await install();
+      else if (latest?.update_available) await download();
+      else await check(false);
     };
 
     const cancel = async () => {
       if (pending || progress.installing || !progress.active || progress.status === "cancelling") return;
-      setConsent(null);
       pending = true;
       emit();
       try { sync(await request("/api/update/download/cancel", { method: "POST" })); void poll(); }
@@ -195,18 +192,70 @@
       finally { pending = false; emit(); }
     };
 
-    return { check, start, cancel, refresh, updateLatest, sync };
+    const start = action;
+    return { check, start, action, download, install, cancel, refresh, updateLatest, sync };
   }
 
-  const planMarkup = '<ol><li>下载校验</li><li>备份题库</li><li>安装并重开</li></ol>';
+  function apiPromptConfirm(version, clients) {
+    const doc = root.document;
+    if (!doc?.body) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let dialog = doc.getElementById("qbUpdateConfirm");
+      if (!dialog) {
+        dialog = doc.createElement("dialog");
+        dialog.id = "qbUpdateConfirm";
+        dialog.className = "qb-update-confirm";
+        dialog.setAttribute("aria-labelledby", "qbUpdateConfirmTitle");
+        dialog.innerHTML =
+          '<h2 id="qbUpdateConfirmTitle"></h2>' +
+          '<p class="qb-update-confirm-lead">安装前会先备份题库，随后关闭题有据并重新打开。安装大约需要 2–3 分钟，期间请不要手动打开题有据。</p>' +
+          '<div class="qb-update-confirm-warn" hidden><strong></strong><p></p></div>' +
+          '<label class="qb-update-confirm-ack" hidden><input type="checkbox"> <span>我确认这些 AI 助手任务可以中断</span></label>' +
+          '<div class="qb-update-confirm-actions">' +
+          '<button type="button" class="button" data-action="cancel">暂不安装</button>' +
+          '<button type="button" class="button primary" data-action="ok" disabled>确认安装并重启</button>' +
+          "</div>";
+        doc.body.append(dialog);
+        dialog.addEventListener("cancel", (event) => { event.preventDefault(); dialog.close("cancel"); });
+        dialog.addEventListener("click", (event) => {
+          const target = event.target.closest?.("[data-action]");
+          if (target) dialog.close(target.dataset.action === "ok" ? "confirm" : "cancel");
+          else if (event.target === dialog) dialog.close("cancel");
+        });
+        dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"));
+      }
+      const count = Number(clients?.count) || 0;
+      const names = Array.isArray(clients?.names) ? clients.names : [];
+      dialog.querySelector("h2").textContent = version ? "安装题有据 " + version + "？" : "安装题有据更新？";
+      const warn = dialog.querySelector(".qb-update-confirm-warn");
+      warn.hidden = count <= 0;
+      if (count > 0) {
+        warn.querySelector("strong").textContent = "检测到 " + count + " 个 AI 助手进程正在使用题有据";
+        warn.querySelector("p").textContent = (names.length ? names.join("、") + " " : "") +
+          "可能正在读取、导出或写入题库。继续安装会关闭这些进程并中断它们当前的任务；请先确认它们没有正在处理的重要工作。";
+      }
+      const ack = dialog.querySelector(".qb-update-confirm-ack");
+      const box = ack.querySelector("input");
+      const ok = dialog.querySelector('[data-action="ok"]');
+      box.checked = false;
+      ack.hidden = count <= 0;
+      ok.disabled = count > 0;
+      box.onchange = () => { ok.disabled = count > 0 && !box.checked; };
+      dialog.returnValue = "";
+      dialog.showModal();
+    });
+  }
+
+  const planMarkup = '<ol><li>下载校验</li><li>由你确认安装</li><li>备份题库并重启</li></ol>';
 
   function paintPlan(plan, status, installing) {
     if (!plan) return;
     if (!plan.firstElementChild) plan.innerHTML = planMarkup;
-    const step = status === "succeeded" ? 3 : status === "launching" ? 2 : installing || status === "ready" ? 1 : 0;
+    const step = status === "succeeded" ? 3 : status === "launching" ? 2 : status === "backing_up" ? 2
+      : installing || status === "ready" ? 1 : 0;
     const running = !["idle", "ready", "failed", "cancelled"].includes(status);
     Array.from(plan.querySelectorAll("li")).forEach((item, index) => {
-      item.classList.toggle("is-done", index < step);
+      item.classList.toggle("is-done", index < step || (status === "ready" && index === 0));
       if (running && index === step) item.setAttribute("aria-current", "step");
       else item.removeAttribute("aria-current");
     });
@@ -242,7 +291,7 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  const api = { create, renderPlan, renderHandoff };
+  const api = { create, renderPlan, renderHandoff, promptConfirm: apiPromptConfirm };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.QBUpdate = api;
 })(typeof window !== "undefined" ? window : globalThis);

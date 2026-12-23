@@ -4607,9 +4607,10 @@
     #basketExportModal .cwe-export-overlay {
       position: absolute; inset: 0; z-index: 4;
       display: flex; align-items: center; justify-content: center;
-      background: rgba(241, 245, 249, .72);
-      -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+      background: rgba(241, 245, 249, .9);
+      /* WebView2 对 iframe 上大面积 backdrop-filter 的合成很慢，会让转圈明显掉帧；用近实色遮罩代替。 */
       cursor: progress;
+      contain: layout paint;
     }
     #basketExportModal .cwe-export-overlay.hidden { display: none; }
     #basketExportModal .cwe-export-card {
@@ -4625,6 +4626,8 @@
       flex: none; width: 28px; height: 28px; border-radius: 50%;
       border: 3px solid #d1fae5; border-top-color: #0f766e;
       animation: cwe-export-spin .8s linear infinite;
+      will-change: transform; transform: translateZ(0);
+      backface-visibility: hidden;
     }
     @keyframes cwe-export-spin { to { transform: rotate(360deg); } }
     #basketExportModal .cwe-export-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }

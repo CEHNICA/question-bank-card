@@ -1587,3 +1587,53 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
     animation: none;
   }
 }
+
+/* 更新安装确认：下载完成不自动安装，确认前提示正在使用题库的 AI 助手进程 */
+dialog.qb-update-confirm {
+  width: min(488px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  border: 1px solid #d9e5df;
+  border-radius: 18px;
+  padding: 26px 26px 22px;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);
+}
+dialog.qb-update-confirm::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); }
+dialog.qb-update-confirm h2 { margin: 0 0 10px; font-size: 20px; line-height: 1.35; font-weight: 700; color: #0f172a; }
+.qb-update-confirm-lead { margin: 0 0 14px; font-size: 13.5px; line-height: 1.7; color: #475569; }
+.qb-update-confirm-warn { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #ecd3a2; border-radius: 12px; background: #fbf3e2; color: #704208; }
+.qb-update-confirm-warn strong { display: block; margin-bottom: 5px; font-size: 13.5px; font-weight: 700; color: #93590b; }
+.qb-update-confirm-warn p { margin: 0; font-size: 12.5px; line-height: 1.65; color: #7a4a0c; }
+.qb-update-confirm-ack { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 16px; padding: 10px 12px; border: 1px solid #d9e5df; border-radius: 10px; background: #f8fafc; font-size: 13px; line-height: 1.5; color: #334155; cursor: pointer; }
+.qb-update-confirm-ack[hidden] { display: none; }
+.qb-update-confirm-ack input { margin-top: 3px; accent-color: #047857; }
+.qb-update-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.qb-update-confirm-actions .button { min-width: 112px; }
+.qb-update-confirm-actions .button.primary { background: #047857; border-color: #047857; color: #ffffff; }
+.qb-update-confirm-actions .button.primary:hover:not(:disabled) { background: #065f46; border-color: #065f46; }
+.qb-update-confirm-actions .button.primary:disabled { background: #cbd5e1; border-color: #cbd5e1; color: #64748b; opacity: 1; }
+
+/* 关于与更新：与工作台一致的浅色松石绿视觉 */
+.eagle-about-card.settings-section { padding: 0; overflow: hidden; border: 1px solid #d9e5df; border-radius: 16px; background: #ffffff; }
+.eagle-about-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 22px 18px; background: linear-gradient(135deg, #ecfdf5 0%, #f7fbf9 58%, #ffffff 100%); border-bottom: 1px solid #e2ebe6; }
+.eagle-about-head h3 { margin: 0 0 4px; font-size: 20px; font-weight: 700; color: #0f172a; letter-spacing: 0.01em; }
+.eagle-about-head .settings-footnote { margin: 0; color: #64748b; }
+.eagle-about-version { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid #a7f3d0; border-radius: 999px; background: #ffffff; color: #047857; font-size: 13px; font-weight: 700; white-space: nowrap; box-shadow: 0 1px 2px rgba(4, 120, 87, 0.08); }
+.eagle-about-update { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 22px 6px; flex-wrap: wrap; }
+.eagle-about-update-copy { flex: 1 1 280px; min-width: 0; }
+.eagle-about-update-copy strong { display: block; margin-bottom: 4px; font-size: 14px; font-weight: 700; color: #0f172a; }
+.eagle-about-update-copy .settings-footnote { margin: 0; line-height: 1.65; color: #64748b; }
+.eagle-about-update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.eagle-about-update-actions .button.primary { min-width: 112px; background: #047857; border-color: #047857; color: #ffffff; font-weight: 600; }
+.eagle-about-update-actions .button.primary:hover:not(:disabled) { background: #065f46; border-color: #065f46; }
+.eagle-about-update-actions .button.primary:disabled { background: #e2e8f0; border-color: #cbd5e1; color: #64748b; opacity: 1; }
+.eagle-about-status { display: block; margin: 8px 22px 0; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; color: #475569; line-height: 1.6; }
+.eagle-about-status:empty { display: none; }
+.eagle-about-card .qb-update-plan, .eagle-about-card .eagle-update-progress { margin-left: 22px; margin-right: 22px; }
+.eagle-about-auto.settings-switch { margin: 14px 22px 18px; padding-top: 14px; border-top: 1px dashed #e2ebe6; }
+.eagle-about-card .settings-privacy { margin: 0; }
+.eagle-pref-pane .settings-privacy, #eaglePrefPaneAbout .settings-privacy { display: grid; gap: 7px; margin: 10px 0 2px; padding-left: 18px; color: #475569; font-size: 13px; line-height: 1.7; }
+#eaglePrefPaneAbout .settings-privacy li { list-style: disc; }
+#eaglePrefPaneAbout .settings-privacy strong { color: #0f172a; font-weight: 600; }

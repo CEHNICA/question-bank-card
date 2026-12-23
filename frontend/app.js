@@ -9149,7 +9149,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       },
       installBlock: () => {
         if (editGuard.hasPendingWork() || window.APISettings?.hasUnsavedChanges?.() || window.APISettings?.isMutating?.()) {
-          return "安装包已校验。请先处理手头的编辑，再点「继续安装」。";
+          return "安装包已校验。请先保存或完成手头的编辑，再点「安装更新」。";
         }
         return "";
       },
@@ -9161,7 +9161,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         renderProgressBox("updateFloat", state.progress);
         for (const btn of [install, floatInstall]) {
           if (!btn) continue;
-          btn.disabled = state.disabled; btn.textContent = state.label; btn.hidden = !state.visible;
+          btn.disabled = state.disabled; btn.textContent = state.label;
+          if (btn === install) btn.hidden = false; else btn.hidden = !state.visible;
         }
         for (const id of ["updateCancelButton", "updateFloatCancel"]) {
           const btn = $(id);
@@ -9169,8 +9170,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           btn.hidden = !state.cancelVisible; btn.disabled = state.cancelDisabled;
           btn.textContent = state.progress.status === "cancelling" ? "正在取消…" : "取消下载";
         }
-        $("updateCheckButton").disabled = state.checkDisabled;
-        $("updateCheckButton").textContent = state.checking ? "正在检查…" : "检查更新";
         line.textContent = state.message;
         const floatProgress = $("updateFloatProgress");
         const duplicateStage = !state.error && floatProgress && !floatProgress.hidden
@@ -9178,7 +9177,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         setFloatStatus(duplicateStage ? "" : state.message, state.error);
       }
     });
-    const runInstall = () => controller.start();
+    const runInstall = () => controller.action();
     for (const id of ["updateCancelButton", "updateFloatCancel"]) {
       $(id)?.addEventListener("click", () => { void controller.cancel(); });
     }
@@ -9209,7 +9208,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         line.textContent = error.message || "没能保存这个开关。";
       }
     });
-    $("updateCheckButton").addEventListener("click", () => check(false));
     install.addEventListener("click", () => { void runInstall(); });
     $("settingsAiConnect")?.addEventListener("toggle", (event) => {
       if (event.currentTarget.open) {
