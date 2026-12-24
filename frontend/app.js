@@ -8758,7 +8758,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     requestAnimationFrame(action);
   }
 
-  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsLan: "lan", settingsPlugins: "plugins", settingsReview: "help", settingsFeedback: "feedback", settingsAbout: "about" };
+  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsLan: "lan", settingsPlugins: "plugins", settingsReview: "help", settingsAbout: "about" };
   function settingsTabFromHash() {
     const hash = window.location.hash.slice(1);
     if (Object.hasOwn(SETTINGS_HASHES, hash)) return hash;
@@ -8773,7 +8773,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     settingsLan: "让同一 Wi-Fi 下的手机、平板用浏览器看题库、搜题、组卷和导出；默认关闭，只在这台电脑上能开。",
     settingsPlugins: "按需开启或免费安装官方扩展模块；未启用的插件不占用界面空间。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
-    settingsFeedback: "随手把有问题的界面截进反馈箱，攒好后统一写几句说明发给作者或导出发给其他人。",
     settingsAbout: "题有据在这一台电脑上运行，数据不出这台电脑。"
   };
 
@@ -8805,7 +8804,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (id === "settingsLan") void window.LanAccessSettings?.mount?.($("lanAccessSettingsMount"));
     if (id === "settingsPlugins") window.TugPlugins?.mount?.($("pluginsSettingsMount"));
     if (id === "settingsReview") void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
-    if (id === "settingsFeedback") window.TugFeedback?.mount?.($("feedbackSettingsMount"));
     const scroller = document.querySelector("#settingsDialog .settings-scroll");
     if (scroller) scroller.scrollTop = 0;
     if (window.location.pathname === "/settings" && updateHash) {

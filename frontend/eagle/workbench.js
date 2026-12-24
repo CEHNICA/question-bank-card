@@ -5450,7 +5450,7 @@
     }
 
     // ================= Eagle 工作台内置偏好与系统设置弹窗 (Ctrl+,) =================
-    const eaglePrefsMounted = { general: false, display: false, transfer: false, plugins: false, feedback: false, about: false };
+    const eaglePrefsMounted = { general: false, display: false, transfer: false, plugins: false, about: false };
     let eaglePrefsFeatureInit = false;
 
     const EAGLE_PREF_LEADS = {
@@ -5460,7 +5460,6 @@
       transfer: '支持本机轻量还原点与手动导出到自选文件夹；合并恢复只增不减，不删原有题库。',
       plugins: '按需开启或免费安装扩展模块；未启用的插件不占用主界面空间。',
       help: '常用快捷键、工作台使用指南与完整练习入口。',
-      feedback: '随手截下问题界面送进反馈箱，攒好后统一写说明发给作者或导出发给其他人。',
       about: '查看软件版本、开源代码地址和官网自动更新状态。'
     };
 
@@ -5538,12 +5537,6 @@
         const aiHost = document.getElementById('eaglePrefAiConnectMount');
         if (aiHost && isEaglePluginEnabled('tiyouju-assistant-bridge', true) && window.AssistantConnect && typeof window.AssistantConnect.mount === 'function') {
           void window.AssistantConnect.mount(aiHost);
-        }
-      } else if (tab === 'feedback') {
-        const fbHost = document.getElementById('eaglePrefFeedbackMount');
-        if (fbHost && window.TugFeedback && typeof window.TugFeedback.mount === 'function') {
-          window.TugFeedback.mount(fbHost);
-          eaglePrefsMounted.feedback = true;
         }
       } else if (tab === 'about') {
         void loadEaglePrefAbout();
@@ -6190,14 +6183,6 @@
           >
             <span class="text-sm">☁️</span>
             <span>分享这一道题…</span>
-          </div>
-          <div
-            data-ctx-item="1"
-            onclick="hideEagleContextMenu(); setTimeout(() => window.TugFeedback?.captureNow?.('context-menu'), 40);"
-            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors font-medium"
-          >
-            <span class="text-sm">📷</span>
-            <span>反馈截图</span>
           </div>
           <div 
             data-ctx-item="1"

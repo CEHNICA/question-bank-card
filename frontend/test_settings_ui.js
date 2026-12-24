@@ -25,7 +25,7 @@ assert.doesNotMatch(redesign, /\.credential-service-actions\s*\{[^}]*position:\s
 // 1.26.16：每个区一句引导，页头按区换。
 assert.match(html, /id="settingsPageLead"/, "the page header carries a per-area lead sentence");
 const leads = js.slice(js.indexOf("const SETTINGS_AREA_LEADS"), js.indexOf("};", js.indexOf("const SETTINGS_AREA_LEADS")));
-for (const area of ["settingsGeneral", "settingsDisplay", "settingsTransfer", "settingsLan", "settingsPlugins", "settingsReview", "settingsFeedback", "settingsAbout"]) {
+for (const area of ["settingsGeneral", "settingsDisplay", "settingsTransfer", "settingsLan", "settingsPlugins", "settingsReview", "settingsAbout"]) {
   assert.ok(leads.includes(area), `每个区都有一句引导：${area}`);
 }
 
@@ -55,7 +55,7 @@ assert.match(css, /\.review-topbar > \.review-top-actions-start:not\(:has\(> :no
 assert.match(html, /id="settingsButton"[^>]*href="\/settings"[^>]*>[\s\S]*?设置<\/a>/);
 assert.match(libraryHtml, /href="\/settings">[\s\S]*?设置<\/a>/);
 assert.doesNotMatch(libraryHtml, /data-library-ai-settings/);
-for (const id of ["settingsGeneral", "settingsDisplay", "settingsTransfer", "settingsLan", "settingsPlugins", "settingsReview", "settingsFeedback", "settingsAbout"]) {
+for (const id of ["settingsGeneral", "settingsDisplay", "settingsTransfer", "settingsLan", "settingsPlugins", "settingsReview", "settingsAbout"]) {
   assert.match(html, new RegExp(`data-settings-tab="${id}"`));
   assert.match(html, new RegExp(`id="${id}" class="settings-page" role="tabpanel"`));
 }
@@ -143,7 +143,7 @@ function routes(hash = "") {
 for (const hash of ["#ai", "#api", "#services", "", "#display", "#transfer", "#lan", "#plugins", "#help", "#about", "#unknown"]) {
   const entry = routes(hash);
   entry.context.openSettings();
-  const expected = ({ "#display": "settingsDisplay", "#transfer": "settingsTransfer", "#lan": "settingsLan", "#plugins": "settingsPlugins", "#help": "settingsReview", "#feedback": "settingsFeedback", "#about": "settingsAbout" })[hash] || "settingsGeneral";
+  const expected = ({ "#display": "settingsDisplay", "#transfer": "settingsTransfer", "#lan": "settingsLan", "#plugins": "settingsPlugins", "#help": "settingsReview", "#about": "settingsAbout" })[hash] || "settingsGeneral";
   assert.deepEqual(entry.selected(), [expected]); assert.deepEqual(entry.visible(), [expected]);
   assert.deepEqual(entry.opened, [], "1.26.9：旧书签不再另开一个窗口 —— 配置就摆在设置页上");
   assert.equal(entry.location.hash, hash, "Entry does not replace legacy bookmark before routing");
@@ -155,7 +155,7 @@ for (const hash of ["#ai", "#api", "#services", "", "#display", "#transfer", "#l
   }
 }
 const navigation = routes(); navigation.context.openSettings();
-assert.deepEqual(navigation.tabs.map((tab) => tab.textContent), ["API 配置", "显示与导出", "数据备份与迁移", "局域网访问", "扩展", "帮助", "反馈", "关于"]);
+assert.deepEqual(navigation.tabs.map((tab) => tab.textContent), ["API 配置", "显示与导出", "数据备份与迁移", "局域网访问", "扩展", "帮助", "关于"]);
 for (let index = 0; index < navigation.tabs.length; index++) {
   for (const key of ["ArrowLeft", "ArrowRight"]) {
     let prevented = false;

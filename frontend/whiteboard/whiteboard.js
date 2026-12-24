@@ -15377,15 +15377,6 @@
         fitAllContentToView();
       });
     }
-    const feedbackSnapBtn = document.getElementById('wbFeedbackSnapBtn');
-    if (feedbackSnapBtn) {
-      feedbackSnapBtn.addEventListener('click', () => {
-        if (els.exportMenu) els.exportMenu.hidden = true;
-        window.setTimeout(() => {
-          window.TugFeedback?.captureNow?.('whiteboard-menu');
-        }, 40);
-      });
-    }
     if (els.shortcutsBtn) {
       els.shortcutsBtn.addEventListener('click', () => {
         els.exportMenu.hidden = true;
@@ -16926,7 +16917,6 @@
     els.exportSvgBtn = $('wbExportSvgBtn');
     els.saveSolutionImgBtn = $('wbSaveSolutionImgBtn');
     els.deleteBoardBtn = $('wbDeleteBoardBtn');
-    els.feedbackSnapBtn = $('wbFeedbackSnapBtn');
     els.insertImageBtn = $('wbInsertImageBtn');
     els.lanReadOnlyBar = $('wbLanReadOnlyBar');
     els.lanReadOnlyText = $('wbLanReadOnlyText');
@@ -17090,7 +17080,6 @@
       // 局域网设备上移除仅限本机的入口，避免出现点击必 403 的按钮噪音。
       els.deleteBoardBtn?.remove();
       els.saveSolutionImgBtn?.remove();
-      els.feedbackSnapBtn?.remove();
       document.querySelector('[data-lasso-action="save-solution-fig"]')?.remove();
       applyCompanionPluginAvailability(false);
     }
