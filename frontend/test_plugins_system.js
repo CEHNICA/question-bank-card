@@ -70,7 +70,7 @@ assert.match(appJs, /返回白板/, "/settings 独立页应支持从白板进入
 const tugThemeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");
 assert.match(tugThemeCss, /#settingsTitle:focus-visible\s*\{\s*outline:\s*none/, "/settings 标题不应出现绿色焦点方框");
 const apiRedesignCss = fs.readFileSync(path.join(__dirname, "api-redesign.css"), "utf8");
-assert.doesNotMatch(apiRedesignCss, /data-settings-tab="settingsFeedback"\]::before/, "/settings 不再保留反馈标签图标规则");
+assert.match(apiRedesignCss, /data-settings-tab="settingsFeedback"\]::before/, "/settings 反馈标签应保留矢量图标");
 
 // 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、教学约定均应自适应换行不溢出）
 const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");

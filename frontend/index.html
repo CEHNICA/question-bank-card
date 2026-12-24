@@ -21,6 +21,7 @@
 <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
 <link rel="stylesheet" href="/tug-theme.css">
 <link rel="stylesheet" href="/static/plugins.css?v=3">
+<link rel="stylesheet" href="/static/feedback.css?v=1">
 <link rel="stylesheet" href="/static/lan-access-settings.css?v=1">
 <script>
 (function () {
@@ -143,6 +144,7 @@
         <button type="button" role="tab" data-settings-tab="settingsLan" aria-selected="false">局域网访问</button>
         <button type="button" role="tab" data-settings-tab="settingsPlugins" aria-selected="false">扩展</button>
         <button type="button" role="tab" data-settings-tab="settingsReview" aria-selected="false">帮助</button>
+        <button type="button" role="tab" data-settings-tab="settingsFeedback" aria-selected="false">反馈</button>
         <button type="button" role="tab" data-settings-tab="settingsAbout" aria-selected="false">关于</button>
       </div>
       <div class="settings-scroll">
@@ -263,6 +265,10 @@
               <p class="settings-footnote">基础提示可以永久关闭；服务故障和未保存提醒仍会显示。</p>
             </details>
           </section>
+        </div>
+
+        <div id="settingsFeedback" class="settings-page" role="tabpanel" hidden>
+          <div id="feedbackSettingsMount"></div>
         </div>
 
         <div id="settingsAbout" class="settings-page" role="tabpanel" hidden>
@@ -1121,6 +1127,7 @@
   <script src="/static/assistant-connect.js" defer></script>
   <script src="/static/companion-plugin-settings.js?v=4" defer></script>
   <script src="/static/plugins.js?v=3" defer></script>
+  <script src="/static/feedback.js?v=1" defer></script>
   <script src="/browser-interactions.js" defer></script>
   <script src="/shortcut-help.js" defer></script>
   <script src="/site-drawer.js" defer></script>
