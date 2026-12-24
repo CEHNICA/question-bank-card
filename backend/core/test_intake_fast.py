@@ -201,6 +201,46 @@ class FastIntakeTests(TestCase):
         q = self.paper.questions.get(number=3)
         self.assertEqual(q.regions[0]["bbox"], [80.0, 120.0, 900.0, 250.0])
 
+    def test_fast_block_shared_mixed_block_keeps_both_cards_and_reports_overlap(self):
+        shared_page = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "block_ids": [10],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "block_ids": [10, 11],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": ["块10混合相邻题目"],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [shared_page, self.block_page_one()]
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["report"]["count"], 3)
+        notes = status["report"]["notes"]
+        self.assertTrue(any("块10同时被第1、2题引用" in note for note in notes), notes)
+        cards = {q.number: q for q in self.paper.questions.all()}
+        self.assertEqual(cards[1].regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(cards[2].regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(len(cards[2].regions), 2)
+
     def test_fast_rereads_flagged_question_and_preserves_geometry(self):
         Block.objects.create(
             paper=self.paper, seq=12, type="image", page_idx=0, bbox=[200, 185, 320, 250], text=""
@@ -273,6 +313,54 @@ class FastIntakeTests(TestCase):
         self.assertEqual(status["state"], "done", status)
         self.assertEqual(self.request.call_count, 2)
         self.assertEqual(self.paper.questions.count(), 3)
+
+    def test_reread_cannot_regress_section_multiple_choice_type(self):
+        first = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "block_ids": [10],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": ["需核对选项"],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "block_ids": [11],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        reread = json.dumps(
+            {
+                "number": 1,
+                "question_type": "single_choice",
+                "stem": "Calculate $6+9$.",
+                "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                "printed_answer": "",
+                "printed_analysis": "",
+                "confidence": 0.98,
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [first, self.block_page_one(), reread]
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        card = self.paper.questions.get(number=1)
+        self.assertEqual(card.question_type, "multiple_choice")
 
     def test_reread_guard_keeps_first_reading_when_witness_supports_it(self):
         first = {

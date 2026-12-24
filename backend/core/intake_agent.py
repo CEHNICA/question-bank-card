@@ -337,7 +337,7 @@ boxes 是本页题目完整范围，包含选项与图，跨栏可多框。坐�
 选择题（含只有 A/B/C 三项或更多项的题）必须把各选项正文分别填入 options 对象对应字母下，绝不要把 A/B/C/D 选项留在 stem 里。图框需包含顶点字母、坐标刻度等，勿遗漏图外字母。无填空位置的计算题通常为 free_response。题型限 single_choice,multiple_choice,fill_blank,free_response,true_false,unknown。无题页返回空数组。跨页续题必须是本页第一项，continued=true，沿用上页末题号，仅写新增部分。题干不重复题号，选项不重复字母。若原卷/网题截图（如菁优网、答案版试卷）明确印有印刷答案或解析栏（【答案】【分析】【解答】【解析】【考点】【点评】等），绝不混入 stem，可原样誊录到可选字段 printed_answer（仅最终答案）和 printed_analysis（解析原文，忽略网页按钮和版权水印）；原卷未印时必须省略这两个字段，绝不自行解题。无法可靠识读时 stem 留空，疑点写入 warnings 字符串数组。"""
 
 
-def parse_page(raw, paper, idx, previous, *, structured=False):
+def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regions=False):
     try:
         obj = fast.decode_json(raw)
     except ValueError as error:
@@ -361,7 +361,7 @@ def parse_page(raw, paper, idx, previous, *, structured=False):
             regions = layout._regions(paper, [{"page_idx": idx, "bbox": b} for b in boxes])
             for region in regions:
                 key = tuple(region["bbox"])
-                if key in seen:
+                if key in seen and not allow_shared_regions:
                     raise Invalid("两题共用了相同的题框。")
                 seen.add(key)
             continued = row.get("continued", False)
@@ -1018,6 +1018,9 @@ def _execute_fast(job, paper):
     notes.extend(tidy_cards(cards))
     final_notes, fast_info = _fast_finalize(job, config, paper, blocks, store, cards)
     notes.extend(final_notes)
+    # A focused re-read may return a different question_type; re-apply the
+    # section-title rule so a multiple-choice section is never regressed.
+    notes.extend(fast.postprocess(cards))
     missing = {p["number"] for p in plan} - {c["number"] for c in cards}
     if missing:
         notes.append(f"本机参考范围中另有题号 {sorted(missing)}，请核查。")

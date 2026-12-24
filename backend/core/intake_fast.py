@@ -24,7 +24,7 @@ BLOCK_PROMPT = """你是题有据的试卷结构化录入员。页面上的彩�
 
 【规则】
 1. 阅读顺序：单栏自上而下；多栏先左栏再右栏。每道独立印刷题目一条；题号写整数 number。不要把栏目名、页眉页脚、页码、纯讲解正文当题。
-2. 每道题必须给 block_ids：把属于这道题的题干、小问、选项、配图的全部块编号都列进去，按阅读顺序；题框由这些块边界自动合并，不要自己输出坐标。若一道题包含图像选项，也把对应选项文字块与图片块都列入 block_ids。若一个块混合了标题/相邻题/上一题选项等无法拆干净，保留该块并在 warnings 写明“块X混合…”。
+2. 每道题必须给 block_ids：把属于这道题的题干、小问、选项、配图的全部块编号都列进去，按阅读顺序；题框由这些块边界自动合并，不要自己输出坐标。若一道题包含图像选项，也把对应选项文字块与图片块都列入 block_ids。若一个块混合了标题/相邻题/上一题选项等无法拆干净，保留该块并在 warnings 写明“块X混合…”。块列表文字只是 OCR 参考：公式、上下标、分数、指数、字母、数字和选项正文必须以原图为准；OCR 漏字或识别错误时不要照抄，要按原图写对。
 3. section 只填本页实际印刷的最近一道大题/栏目标题原文（如“二、多选题：本题共3小题……”“三、填空题：本题共3小题……”）；本页未印出标题就留空字符串，不要猜上一页或下一页的标题。
 4. question_type 只能是 single_choice / multiple_choice / fill_blank / free_response / true_false / unknown。选项必须分别放进 options；填空题看题干空位/横线，不看选项数。选项是图片时，options 可省略或对应键留空，但必须把选项图片块列入 block_ids。
 5. stem 只写题干原文（含小问和公式，不含题号、选项正文、印刷答案/解析/解答）。看不清写 "[无法辨认]" 并写 warnings，不要凭常识补全。公式用 LaTeX，行内 $...$；保留上下标、分数、根号、正负号、指数、集合、向量字重（\\boldsymbol{...} / \\overrightarrow{...}）。
@@ -175,9 +175,9 @@ def overlay_image(image, blocks):
     img = image.convert("RGB").copy()
     draw = ImageDraw.Draw(img)
     width, height = img.size
-    font_size = max(14, min(34, max(width, height) // 55))
+    font_size = max(12, min(24, max(width, height) // 80))
     font = _font(font_size)
-    stroke = max(2, max(width, height) // 700)
+    stroke = max(2, max(width, height) // 900)
     for position, block in enumerate(blocks):
         x0, y0, x1, y1 = block["bbox"]
         px0 = max(0, min(width - 1, round(x0 * width / 1000)))
@@ -191,12 +191,20 @@ def overlay_image(image, blocks):
             text_width = int(draw.textlength(label, font=font))
         except Exception:
             text_width = font_size * max(1, len(label)) // 2
-        box_width = text_width + 10
-        box_height = font_size + 8
-        badge_right = min(width - 1, px0 + box_width)
-        badge_bottom = min(height - 1, py0 + box_height)
-        draw.rectangle([px0, py0, badge_right, badge_bottom], fill=color)
-        draw.text((px0 + 5, py0 + 2), label, fill=(255, 255, 255), font=font)
+        box_width = text_width + 8
+        box_height = font_size + 6
+        # Put the badge in the margin beside the block so it never covers
+        # the block's own formula superscripts or handwritten annotations.
+        badge_x = px0 - box_width - 2
+        if badge_x < 0:
+            badge_x = px1 + 2
+        if badge_x + box_width > width:
+            badge_x = max(0, min(width - box_width, px0))
+        badge_y = max(0, min(height - box_height, py0))
+        badge_right = min(width - 1, badge_x + box_width)
+        badge_bottom = min(height - 1, badge_y + box_height)
+        draw.rectangle([badge_x, badge_y, badge_right, badge_bottom], fill=color)
+        draw.text((badge_x + 4, badge_y + 2), label, fill=(255, 255, 255), font=font)
     return img
 
 
@@ -315,17 +323,49 @@ def attach_block_geometry(obj, blocks):
     return obj
 
 
+def _shared_block_notes(obj, blocks, idx):
+    """Warn when one MinerU block is assigned to several questions.
+
+    A merged block (for example the tail of one question plus the next
+    question's stem) can legitimately be referenced by both cards.  In that
+    case the block bbox becomes an overlapping region on both cards; keep the
+    cards instead of aborting the whole paper, but make the overlap explicit
+    for review.
+    """
+    known = {b.get("seq") for b in blocks or [] if isinstance(b, dict) and type(b.get("seq")) is int}
+    usage = {}
+    for row in obj.get("questions", []) if isinstance(obj, dict) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("block_ids"), list):
+            continue
+        number = row.get("number")
+        label = number if type(number) is int else "?"
+        for value in row["block_ids"]:
+            if isinstance(value, str) and value.strip().isdigit():
+                value = int(value.strip())
+            if type(value) is int and value in known:
+                usage.setdefault(value, [])
+                if label not in usage[value]:
+                    usage[value].append(label)
+    notes = []
+    for seq, labels in sorted(usage.items()):
+        if len(labels) > 1:
+            notes.append(f"第 {idx + 1} 页块{seq}同时被第{'、'.join(str(n) for n in labels)}题引用，题框会重叠，请核对。")
+    return notes
+
+
 def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
     """Decode one page response and run it through the shared card parser."""
     obj = decode_json(raw)
+    overlap_notes = []
     if blocks:
         attach_block_geometry(obj, blocks)
+        overlap_notes = _shared_block_notes(obj, blocks, idx)
     payload = json.dumps(obj, ensure_ascii=False)
-    cards, notes = parse_page(payload, paper, idx, previous, structured=True)
+    cards, notes = parse_page(payload, paper, idx, previous, structured=True, allow_shared_regions=bool(blocks))
     source = "block" if blocks else "vision"
     for card in cards:
         card["_fast_source"] = source
-    return cards, notes
+    return cards, notes + overlap_notes
 
 
 def _section_choice_kind(section):
