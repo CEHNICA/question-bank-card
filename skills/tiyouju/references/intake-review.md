@@ -6,19 +6,22 @@
 
 **题卡人工或明确授权的 AI 审核「通过」后自动保存当前版本到题库，不需另点入库**；示例卷不进正式题库。`publish` 旧命令仍兼容，重复执行不新增版本。题库的「修改题目」可直接改题干、选项、题型和已有配图归属/删除，保存保留历史版与原卷，旧组卷不会被静默换版。
 
-## 快速结构化试卷：自动分流（软件整页直出 vs 助手亲自看图）
+## 快速结构化试卷：默认省软件额度（助手亲自看图优先，大卷/后台跑整页直出）
 
-收到试卷照片/PDF 时，先静默运行 `tiyouju status --json`（MCP `status`）判断采用哪条路线，**绝不在用户未配置软件看图密钥时卡住逼用户填 Key**：
+收到试卷照片/PDF 时，先静默运行 `tiyouju status --json`（MCP `status`）按以下顺位自动选择，**绝不擅自先消耗用户在软件里配的看图 API 额度，也不在没配 Key 时卡住逼用户填 Key**：
 
-1. **路线 A（软件已配好看图模型，且用户明确同意把原卷发给该模型）**：优先走整页直出（快、省对话上下文、后台 2 并发）：
+1. **第 1 顺位（默认首选 · 常规 ≤8 页试卷 & 复杂教辅 & 0 软件密钥）：由当前助手亲自看图直录**
+   - 直接使用豆包 / WorkBuddy 等当前助手自带或每日赠送的看图额度，**软件看图 API 费用为 0**；
+   - 走下方「自主探查与直录切题」：`upload --parse-mode manual`（纯本机零云上传；若软件已配免费 MinerU 且获云授权，可传 `--parse-mode mineru --scan-only --wait` 只扫高精度版面块）→ `pages --grid`（+ 可选 `blocks`）亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）一次直录为待核对黄卡，有 MinerU/本地版面块时后端纯本机把粗框和配图吸附到高精度块上。
+2. **第 2 顺位（大卷 >8 页 / 当前客户端不能看图 / 用户明确要求软件后台跑）：软件内置看图模型整页直出（`fast-intake`）**
+   - 页数太多塞进对话会撑爆上下文，或纯文本客户端无法看图、或用户明确要交给软件后台跑时使用：
    ```powershell
    tiyouju fast-intake <照片1> <照片2> ... --allow-cloud --json
    # 或 PDF：tiyouju fast-intake 卷子.pdf --allow-cloud --json
    ```
    MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
-2. **路线 B（软件未配看图模型 / 0 软件密钥 / 用户希望豆包、WorkBuddy 等当前助手亲自看图 / 复杂教辅）**：直接走下方「自主探查与直录切题」——`upload --parse-mode manual`（或有 MinerU 且获云授权时 `--parse-mode mineru --scan-only --wait`）→ `pages --grid`（+ 可选 `blocks`）亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）一次直录为待核对黄卡，有 MinerU/本地版面块时自动纯本机把粗框和配图吸附到高精度块上。
 
-路线 A 细节：
+`fast-intake` 细节：
 - 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**。只有待核对题卡，**不自动通过、不自动入库**。
 - 必须模型支持看图且已测试通过；必须先得到用户本次云上传授权（不能拿已有密钥当授权）。密钥由用户在软件里填，不索要、不打印 token。
 - `--parse-mode auto` 默认按 `/api/status` 的 MinerU 可用状态选择 `mineru` 或 `native`；MinerU 不可用或扫描件更适合纯视觉时显式 `--parse-mode native`。教材/讲义加 `--book`。
@@ -42,7 +45,7 @@
 
 `upload` 默认 `material_type=auto`（约 10 页以上按教材处理）。`papers` / `blocks` 返回的 `structure.page_ranges`、`signals`、`suggested_scopes` 显示题号是否连续；题号重启会进入 `needs_grouping`，讲义/知识点总结会被 `classify_numbering` 拒绝。
 
-判断为普通试卷时：本机若支持 `fast-intake`（MCP `fast_intake_paper`）且用户已授权本次云上传，**优先整页直出**（见上节）；只有旧版不支持 fast-intake，或需要 MinerU 原图切题/框题时，才用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
+判断为普通试卷时：常规 ≤8 页且当前助手能看图，优先走下方「自主探查与直录切题」（助手亲自看图 + `cut --snap-blocks`，省软件看图 API 额度）；大卷（>8 页）、纯文本客户端或用户要求软件后台跑时，使用 `fast-intake`（MCP `fast_intake_paper`，见上节）；只有旧版不支持 `fast-intake` 或需要 MinerU 原图切题/框题时，才用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
 
 复核时先看 `cards --json` 的 `flags`、`pages`、`cross_page`、`multi_region`、`regions` 与 `paper.notes`，只修跨页、漏切、误切和配图疑点。`needs_grouping` 确认是同一份资料时用 `tiyouju confirm-structure <试卷> --wait`（MCP `confirm_paper_structure`）；确实是多份资料交用户在软件里拆。复杂教辅或自动切题不对时，仍走下一节的 `--scan-only` 助手接管路线。
 

@@ -417,12 +417,17 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         sleep_empty.assert_not_called()
 
     def test_assistant_vision_routing_and_cut_snap_blocks_cli_mcp(self):
-        # MCP instructions & core instructions must clearly route assistant-eyes direct cut
-        # without forcing an app-side vision API key.
+        # MCP instructions & core instructions must prioritize assistant-eyes direct cut
+        # for <=8-page papers to save the user's app API quota, routing >8-page/background to fast_intake_paper.
         self.assertIn("cut_questions", tiyouju.mcp.CORE_INSTRUCTIONS)
         self.assertIn("snap_blocks=true", tiyouju.mcp.CORE_INSTRUCTIONS)
-        self.assertIn("路线 B", tiyouju.mcp.MCP_INSTRUCTIONS)
+        self.assertIn("≤8 页", tiyouju.mcp.CORE_INSTRUCTIONS)
+        self.assertIn("第 1 顺位", tiyouju.mcp.MCP_INSTRUCTIONS)
+        self.assertIn("第 2 顺位", tiyouju.mcp.MCP_INSTRUCTIONS)
         self.assertIn("snap_blocks=true", tiyouju.mcp.MCP_INSTRUCTIONS)
+        self.assertLess(
+            tiyouju.mcp.MCP_INSTRUCTIONS.index("cut_questions"), tiyouju.mcp.MCP_INSTRUCTIONS.index("fast_intake_paper")
+        )
         cut_tool = next(tool for tool in tiyouju.mcp.MCP_TOOLS if tool[0] == "cut_questions")
         self.assertIn("snap_blocks", cut_tool[2]["properties"])
 

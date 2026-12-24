@@ -12,17 +12,22 @@ tiyouju capabilities --json
 
 MCP 客户端可先调 `capabilities`；`core` 档位已包含本流程需要的 `fast_intake_paper`（推荐快速结构化）/ `upload_paper` / `wait_paper` / `list_cards` / `show_card` / `batch_fix_cards` / `set_figures` / `approve_cards` / `publish_paper` / `search_library` / `save_draft` / `export_paper`。不要索取密钥或配对码；缺看图密钥请让用户在软件「设置 → 常用」里填。云端识读（MinerU / 看图模型）必须先得到用户本次上传授权。
 
-## 1. 上传并整页直出（推荐）
+## 1. 录卷成卡：默认助手亲自看图（省软件额度），大卷改走 `fast-intake`
+
+- **常规 ≤8 页试卷（默认首选，0 软件看图 API 费，用豆包每日赠送额度即可）**：
+  1. 先把照片/PDF 传进题有据：`tiyouju upload <照片1> <照片2> ... --parse-mode manual --json`（纯本机零云上传；若 `status` 显示已配免费 MinerU 且获用户云授权，推荐加 `--parse-mode mineru --scan-only --allow-cloud --wait` 只扫高精度版面块）。
+  2. 调 `tiyouju pages <paper> --pages 0-7 --grid --json`（MCP `get_paper_pages(grid=true)`）亲自看高清原页图（有块时可配合 `get_paper_blocks`）。
+  3. 看完直接一次 `tiyouju cut <paper> --file cut.json --snap-blocks --json`（MCP `cut_questions(snap_blocks=true)`）把题干、选项、题型和大概范围批量落库为待核对黄卡；有 MinerU/本地块时 `snap_blocks=true` 会纯本机把粗框与配图吸附到高精度块上。
+- **大卷（>8 页，防撑爆对话上下文）或用户明确要求软件后台跑**：改用软件内置看图模型整页直出：
 
 ```powershell
 tiyouju fast-intake <照片1> <照片2> ... --allow-cloud --json
 tiyouju fast-intake <试卷.pdf> --allow-cloud --json
 ```
 
-- **先得到用户明确同意**把原卷交给当前配置的看图模型，才允许加 `--allow-cloud`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）。它一次完成上传（`scan_only=1`）、`mode=fast` 整页直出、规则后处理、黄卡局部放大重读，并返回待核对题卡、`fast.flagged`、`fast.strategy`、`fast.reread`、`elapsed_seconds` 与调用统计；**不自动通过、不自动入库**。
+- **先得到用户明确同意**把原卷交给软件配置的看图模型，才允许加 `--allow-cloud`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）。它一次完成上传（`scan_only=1`）、`mode=fast` 整页直出、规则后处理、黄卡局部放大重读，并返回待核对题卡、`fast.flagged`、`fast.strategy`、`fast.reread`、`elapsed_seconds` 与调用统计；**不自动通过、不自动入库**。
 - 模型必须支持看图并在软件里测试通过。`--parse-mode auto` 默认按 MinerU 可用状态选择 `mineru`/`native`；MinerU 不可用或想纯视觉时显式 `--parse-mode native`。PDF 也可以加 `--book` 走教材模式。
-- 旧版没有 `fast-intake` 时回退：`tiyouju upload <照片...> --json` → `tiyouju wait <试卷编号> --json`，经用户明确同意云识读时可加 `--parse-mode mineru --cut-only --allow-cloud`；MCP 对应 `upload_paper` → `wait_paper`。普通试卷按题号切；题号重启或疑似多份合订卷先 `get_paper_structure` / `confirm_paper_structure` 确认。
-- 手机拍的试卷常见拍歪、透视、阴影、手写批注；先以 `fast.flagged` 和待核对题卡为准，后续配图清稿会摆正。
+- 手机拍的试卷常见拍歪、透视、阴影、手写批注；先以待核对题卡为准，后续配图清稿会摆正。
 
 ## 2. 核对与改字（先读完，再一次改字）
 

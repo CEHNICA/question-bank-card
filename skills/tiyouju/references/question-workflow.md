@@ -40,7 +40,7 @@ tiyouju publish latest                       # 入库
 ```
 
 - `latest` 指最近上传的一份。也可以写试卷编号的前 8 位，或者名字里的一段（`tiyouju papers` 列出全部）。
-- 想最快拿到待核对题卡：优先 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`），整页直出 + 规则后处理 + 黄卡重读，只生成待核对题卡；需先得到用户本次云上传授权，模型需支持看图。详见 [快速录卷](fast-intake.md)。旧版没有 fast-intake 时才走一屏人工复核流水线：整页通读 → 一次 `batch-fix` → 清图与改字并行 → 一次 `approve --green` → `publish` → 改名；`show <试卷> 3 5 12 --out 目录` 多题一次导出裁片、`figures <试卷> 8 10 13 --none` 多题一次确认无图、偶发 500 由客户端自动重试（无需手写循环）。
+- 常规 ≤8 页试卷且当前助手支持看图：默认优先助手自己看图直录（`upload --parse-mode manual` 或配了免费 MinerU 时 `--parse-mode mineru --scan-only --wait` → `pages --grid` → `cut --snap-blocks` / MCP `cut_questions(snap_blocks=true)`），省去软件看图 API 额度；大卷（>8 页）、纯文本客户端或指定软件后台跑时用 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`），详见 [快速录卷](fast-intake.md)。旧版没有这些工具时才走一屏人工复核流水线：`show <试卷> 3 5 12 --out 目录` 多题一次导出裁片、`figures <试卷> 8 10 13 --none` 多题一次确认无图、偶发 500 由客户端自动重试（无需手写循环）。
 - 几张照片是同一份试卷时，一起上传：`tiyouju upload 1.jpg 2.jpg 3.jpg --wait`。是一本书或讲义时加 `--book`。
 - `wait` 没等完就再运行一次。退出码 3 表示需要使用者确认资料结构，或者额度用完了，把原因转告使用者。
 

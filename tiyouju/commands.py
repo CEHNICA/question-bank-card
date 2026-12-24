@@ -201,7 +201,8 @@ SHOWERS = {
 WORKFLOW = """\
 处理一份试卷的标准步骤（详见 skills/tiyouju/SKILL.md）：
   1. tiyouju status                         看软件开没开、密钥填没填（缺什么、去哪免费申请）
-  2. tiyouju fast-intake 卷子.pdf --allow-cloud --json  推荐：整页直出快速结构化（需明确云授权；旧版用 upload --wait）
+  2. 常规 ≤8 页且当前助手能看图：tiyouju upload 卷子.pdf --parse-mode manual（或 --parse-mode mineru --scan-only --wait）→ pages --grid → cut --snap-blocks（省软件 API 额度）
+     大卷（>8 页）/ 纯文本客户端 / 软件后台跑：tiyouju fast-intake 卷子.pdf --allow-cloud --json（需明确云授权）
   3. tiyouju cards latest --filter todo     列出需要逐题核对的题
   4. tiyouju show latest 9                  看第 9 题：文字 + 原卷截图（打开图片逐字对照）
   5. tiyouju fix latest 9 --stem-file 9.txt 不对就改；配图用 figures
@@ -312,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     fast_intake = sub.add_parser(
         "fast-intake",
         parents=[common],
-        help="整页直出快速结构化试卷（推荐；上传/续跑 → 整页单遍直出 → 黄卡重读 → 返回题卡）",
+        help="调用软件内置看图模型整页直出试卷（适合 >8 页大卷、纯文本客户端或指定软件后台跑；≤8 页且助手能看图时优先 cut --snap-blocks 省软件额度）",
     )
     fast_intake.add_argument("files", nargs="*", help="试卷照片/PDF/Word；与 --paper 二选一")
     fast_intake.add_argument("--paper", help="已有试卷编号、latest 或名字片段；与文件二选一")
