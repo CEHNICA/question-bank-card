@@ -62,6 +62,8 @@ class Paper(models.Model):
     imported_from = models.CharField(max_length=80, blank=True)
     # 已入库任务不能破坏来源链；归档只让任务退出日常侧栏，不删除任何原件或题卡。
     archived = models.BooleanField(default=False)
+    # 仅从左侧「资料文件夹」树隐藏节点；题目、其他文件夹归属与录入归档状态不受影响。
+    folder_hidden = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

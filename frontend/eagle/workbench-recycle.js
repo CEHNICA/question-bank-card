@@ -502,7 +502,7 @@
       const failedPapers = [];
       for (const paperId of paperIds) {
         try {
-          await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+          await eagleApiPost(`/api/papers/${paperId}/archive`, { folder_hidden: true }, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
           if (deleteQuestions) {
             let wData;
             try {
@@ -656,7 +656,7 @@
       const deleteQuestions = !!(options && options.deleteQuestions);
       try {
         // 先归档资料：默认只删文件夹、题目保留；仅当用户明确勾选时才把名下试题一并下架。
-        await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+        await eagleApiPost(`/api/papers/${paperId}/archive`, { folder_hidden: true }, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
 
         if (deleteQuestions) {
           // 按资料整批下架：后端按 paper_id 扫全部 published，不依赖本页 questionsData（X-QB-Request 已统一注入）。
@@ -1182,7 +1182,7 @@
         try {
           const isArchivedDoc = (p) => !!p && (p.entryArchived === true || p.archived === true || p.archived === 1);
           const live = new Set((typeof papersData !== 'undefined' ? papersData : [])
-            .filter(p => !isArchivedDoc(p) || (p.published || 0) > 0)
+            .filter(p => !p.folderHidden && (!isArchivedDoc(p) || (p.published || 0) > 0))
             .map(p => String(p.id)));
           const archived = new Set((papers || []).map(p => String(p.id)));
           const uf = readUserFolders();
