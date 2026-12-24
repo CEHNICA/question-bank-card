@@ -1229,10 +1229,10 @@
     display: flex;
     flex-direction: column;
     container-type: size;
-    padding: clamp(16px, 2.6vh, 36px) clamp(20px, 4vw, 52px) clamp(16px, 2.4vh, 28px);
+    padding: clamp(16px, 2.6vh, 34px) clamp(20px, 4vw, 52px) clamp(14px, 2.2vh, 26px);
     background:
-      radial-gradient(54% 48% at 10% 8%, rgba(16, 185, 129, 0.085) 0%, transparent 66%),
-      radial-gradient(48% 44% at 92% 92%, rgba(217, 155, 56, 0.1) 0%, transparent 66%),
+      radial-gradient(50% 46% at 8% 4%, rgba(16, 185, 129, 0.075) 0%, transparent 66%),
+      radial-gradient(42% 42% at 94% 100%, rgba(217, 155, 56, 0.065) 0%, transparent 68%),
       linear-gradient(180deg, #ffffff 0%, #f8fbf9 100%);
     user-select: none;
     isolation: isolate;
@@ -1249,8 +1249,6 @@
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: clamp(14px, 2.2vh, 30px);
   }
 
   .tug-home-head {
@@ -1356,19 +1354,19 @@
   .tug-home-center {
     display: flex;
     flex-direction: column;
-    gap: clamp(20px, 2.8vh, 30px);
-    margin: auto 0;
+    gap: clamp(15px, 2.1vh, 22px);
+    margin-top: clamp(18px, 4vh, 40px);
   }
 
   .tug-home-greet {
-    animation: tugHomeRise 0.46s var(--tug-ease) 0.04s both;
+    animation: tugHomeRise 0.44s var(--tug-ease) 0.03s both;
   }
 
   .tug-home-greet h1 {
     display: inline-block;
     max-width: 100%;
     margin: 0;
-    font-size: clamp(28px, 3.6vw, 44px);
+    font-size: clamp(26px, 3.1vw, 38px);
     font-weight: 750;
     line-height: 1.24;
     letter-spacing: -0.025em;
@@ -1380,17 +1378,74 @@
 
   .tug-home-greet p {
     margin: 6px 0 0;
-    font-size: clamp(18px, 2.2vw, 28px);
+    font-size: clamp(13.5px, 1.15vw, 15px);
     font-weight: 500;
-    line-height: 1.32;
-    letter-spacing: -0.015em;
+    line-height: 1.5;
     color: var(--tug-muted);
+  }
+
+  .tug-home-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 54px;
+    padding: 6px 18px 6px 20px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1.5px solid #dce6e1;
+    box-shadow:
+      0 14px 34px -24px rgba(15, 23, 42, 0.18),
+      0 2px 6px rgba(15, 23, 42, 0.035);
+    transition: border-color 0.2s var(--tug-ease), box-shadow 0.2s var(--tug-ease);
+    animation: tugHomeRise 0.46s var(--tug-ease) 0.07s both;
+  }
+
+  .tug-home-bar:focus-within {
+    border-color: var(--tug-emerald-vivid);
+    box-shadow:
+      0 0 0 4px var(--tug-mint-ring),
+      0 18px 40px -24px rgba(15, 23, 42, 0.2);
+  }
+
+  .tug-home-bar-icon {
+    width: 18px;
+    height: 18px;
+    color: var(--tug-emerald);
+    flex: none;
+  }
+
+  .tug-home-bar input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--tug-ink);
+    font-size: 14px;
+    font-weight: 500;
+    outline: none;
+    user-select: text;
+  }
+
+  .tug-home-bar input::placeholder {
+    color: var(--tug-muted);
+    opacity: 0.9;
+  }
+
+  .tug-home-bar-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--tug-muted);
+    opacity: 0.86;
   }
 
   .tug-home-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 16px;
+    gap: 14px;
   }
 
   @media (max-width: 1080px) {
@@ -1409,9 +1464,9 @@
     flex-direction: column;
     justify-content: space-between;
     text-align: left;
-    min-height: 176px;
-    padding: 20px 20px 18px;
-    border-radius: 20px;
+    min-height: 170px;
+    padding: 18px 18px 16px;
+    border-radius: 18px;
     border: 1px solid rgba(15, 23, 42, 0.08);
     background: rgba(255, 255, 255, 0.92);
     color: var(--tug-ink);
@@ -1429,10 +1484,10 @@
     animation: tugHomeRise 0.48s var(--tug-ease) both;
   }
 
-  .tug-home-card:nth-child(1) { animation-delay: 0.07s; }
-  .tug-home-card:nth-child(2) { animation-delay: 0.12s; }
+  .tug-home-card:nth-child(1) { animation-delay: 0.09s; }
+  .tug-home-card:nth-child(2) { animation-delay: 0.13s; }
   .tug-home-card:nth-child(3) { animation-delay: 0.17s; }
-  .tug-home-card:nth-child(4) { animation-delay: 0.22s; }
+  .tug-home-card:nth-child(4) { animation-delay: 0.21s; }
 
   .tug-home-card::before {
     content: "";
@@ -1493,21 +1548,25 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-top: 16px;
+    margin-top: 14px;
     position: relative;
     z-index: 1;
   }
 
   .tug-home-card-meta {
     font-size: 11.5px;
-    font-weight: 600;
-    color: var(--tug-muted);
+    font-weight: 650;
+    color: var(--tug-emerald-deep);
     font-variant-numeric: tabular-nums;
   }
 
+  .tug-home-card[data-accent="gold"] .tug-home-card-meta {
+    color: var(--tug-gold-deep);
+  }
+
   .tug-home-card-icon {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
     border-radius: 50%;
     background: #f5f9f7;
     border: 1px solid var(--tug-line-solid);
@@ -1539,7 +1598,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    animation: tugHomeRise 0.5s var(--tug-ease) 0.24s both;
+    animation: tugHomeRise 0.5s var(--tug-ease) 0.25s both;
   }
 
   .tug-home-chip {
@@ -1587,94 +1646,55 @@
     color: var(--tug-emerald-deep);
   }
 
-  .tug-home-bottom-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    animation: tugHomeRise 0.52s var(--tug-ease) 0.28s both;
-  }
-
-  .tug-home-bar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 58px;
-    padding: 7px 8px 7px 20px;
-    border-radius: 999px;
-    background: #ffffff;
-    border: 1.5px solid #dce6e1;
-    box-shadow:
-      0 16px 38px -22px rgba(15, 23, 42, 0.18),
-      0 2px 6px rgba(15, 23, 42, 0.04);
-    transition: border-color 0.2s var(--tug-ease), box-shadow 0.2s var(--tug-ease);
-  }
-
-  .tug-home-bar:focus-within {
-    border-color: var(--tug-emerald-vivid);
-    box-shadow:
-      0 0 0 4px var(--tug-mint-ring),
-      0 18px 40px -22px rgba(15, 23, 42, 0.2);
-  }
-
-  .tug-home-bar-icon {
-    width: 18px;
-    height: 18px;
-    color: var(--tug-emerald);
-    flex: none;
-  }
-
-  .tug-home-bar input {
-    flex: 1 1 auto;
-    min-width: 0;
-    border: 0;
-    background: transparent;
-    color: var(--tug-ink);
-    font-size: 14px;
-    font-weight: 500;
-    outline: none;
-    user-select: text;
-  }
-
-  .tug-home-bar input::placeholder {
-    color: var(--tug-muted);
-    opacity: 0.9;
-  }
-
-  .tug-home-cta {
+  .tug-home-more {
+    position: relative;
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 42px;
-    padding: 0 22px;
-    border-radius: 999px;
-    background: var(--tug-grad-primary);
-    color: #ffffff;
-    font-size: 13px;
-    font-weight: 650;
-    text-decoration: none;
-    white-space: nowrap;
-    flex: none;
-    box-shadow: 0 8px 18px -8px rgba(16, 185, 129, 0.55);
-    transition: transform 0.15s var(--tug-ease), box-shadow 0.18s var(--tug-ease), background 0.18s ease;
   }
 
-  .tug-home-cta:hover {
-    background: var(--tug-grad-primary-hover);
-    transform: translateY(-1px);
-    box-shadow: 0 12px 24px -10px rgba(16, 185, 129, 0.62);
+  .tug-home-more-toggle {
+    list-style: none;
   }
 
-  @media (max-width: 560px) {
-    .tug-home-bar {
-      flex-wrap: wrap;
-      border-radius: 20px;
-      padding: 12px 14px;
-    }
-    .tug-home-cta {
-      width: 100%;
-      height: 38px;
-    }
+  .tug-home-more-toggle::-webkit-details-marker {
+    display: none;
+  }
+
+  .tug-home-more-toggle .tug-home-more-chevron {
+    width: 12px;
+    height: 12px;
+    color: var(--tug-muted);
+    transition: transform 0.18s var(--tug-ease);
+  }
+
+  .tug-home-more[open] .tug-home-more-toggle {
+    background: var(--tug-mint-soft);
+    border-color: var(--tug-mint-line);
+    color: var(--tug-emerald-deep);
+  }
+
+  .tug-home-more[open] .tug-home-more-chevron {
+    transform: rotate(180deg);
+  }
+
+  .tug-home-more-list {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 12;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: max-content;
+    max-width: min(560px, calc(100vw - 80px));
+    padding: 10px;
+    border-radius: 16px;
+    background: #ffffff;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow:
+      0 20px 44px -22px rgba(15, 23, 42, 0.26),
+      0 2px 8px rgba(15, 23, 42, 0.05);
+    transform-origin: top left;
+    animation: tugMenuPop 0.16s var(--tug-ease) both;
   }
 
   .tug-home-foot {
@@ -1683,31 +1703,66 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 0 8px;
+    margin-top: 18px;
+    padding: 0 8px 2px;
     font-size: 12px;
     color: var(--tug-muted);
   }
 
-  /* 中矮屏或开启界面缩放后，根据首页容器自身高度自适应收紧垂直留白，保证底部搜索栏与页脚完整露出 */
-  @container (max-height: 640px) {
-    .tug-home-stage {
-      gap: 14px;
-    }
-    .tug-home-center {
-      gap: 14px;
+  @media (max-width: 560px) {
+    .tug-home-panel {
+      padding-left: 16px;
+      padding-right: 16px;
     }
     .tug-home-greet h1 {
-      font-size: clamp(24px, 3vw, 34px);
+      font-size: 26px;
+    }
+    .tug-home-bar {
+      min-height: 48px;
+      padding: 6px 14px 6px 16px;
+    }
+    .tug-home-bar-hint {
+      display: none;
+    }
+    .tug-home-more[open] {
+      flex-basis: 100%;
+    }
+    .tug-home-more-list {
+      position: static;
+      width: 100%;
+      max-width: 100%;
+      margin-top: 8px;
+      padding: 8px;
+      box-shadow: none;
+      transform-origin: center;
+    }
+  }
+
+  /* 中矮屏或开启界面缩放后，按首页容器高度收紧垂直留白，保证入口与页脚完整露出 */
+  @container (max-height: 640px) {
+    .tug-home-center {
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .tug-home-greet h1 {
+      font-size: clamp(23px, 2.8vw, 32px);
       line-height: 1.2;
     }
     .tug-home-greet p {
       margin-top: 4px;
-      font-size: clamp(15px, 1.8vw, 22px);
+      font-size: 13px;
+    }
+    .tug-home-bar {
+      min-height: 46px;
+      padding: 4px 15px 4px 16px;
+    }
+    .tug-home-grid {
+      gap: 12px;
     }
     .tug-home-card {
-      min-height: 144px;
-      padding: 15px 16px 13px;
-      border-radius: 17px;
+      min-height: 136px;
+      padding: 14px 15px 12px;
+      border-radius: 16px;
     }
     .tug-home-card-kicker {
       margin-bottom: 5px;
@@ -1718,34 +1773,28 @@
     }
     .tug-home-card-desc {
       font-size: 12px;
-      line-height: 1.48;
+      line-height: 1.46;
     }
     .tug-home-card-foot {
-      margin-top: 10px;
+      margin-top: 9px;
     }
     .tug-home-card-icon {
-      width: 34px;
-      height: 34px;
+      width: 32px;
+      height: 32px;
     }
-    .tug-home-bar {
-      min-height: 48px;
-      padding: 5px 7px 5px 16px;
+    .tug-home-card-icon svg {
+      width: 16px;
+      height: 16px;
     }
-    .tug-home-cta {
-      height: 36px;
-      padding: 0 18px;
-    }
-    .tug-home-bottom-wrap {
-      gap: 7px;
+    .tug-home-foot {
+      padding-top: 14px;
     }
   }
 
   @container (max-height: 540px) {
-    .tug-home-stage {
-      gap: 10px;
-    }
     .tug-home-center {
-      gap: 10px;
+      gap: 9px;
+      margin-top: 10px;
     }
     .tug-home-logo {
       width: 28px;
@@ -1753,25 +1802,52 @@
       border-radius: 8px;
     }
     .tug-home-greet h1 {
-      font-size: 24px;
+      font-size: 22px;
     }
     .tug-home-greet p {
-      font-size: 15px;
+      font-size: 12.5px;
+    }
+    .tug-home-bar {
+      min-height: 42px;
+    }
+    .tug-home-grid {
+      gap: 10px;
     }
     .tug-home-card {
-      min-height: 124px;
-      padding: 12px 14px 10px;
+      min-height: 112px;
+      padding: 11px 13px 10px;
+      border-radius: 15px;
+    }
+    .tug-home-card-kicker {
+      font-size: 10.5px;
+      margin-bottom: 3px;
+    }
+    .tug-home-card-title {
+      font-size: 14.5px;
+      margin-bottom: 3px;
+    }
+    .tug-home-card-desc {
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+    .tug-home-card-foot {
+      margin-top: 6px;
+    }
+    .tug-home-card-icon {
+      width: 28px;
+      height: 28px;
+    }
+    .tug-home-card-icon svg {
+      width: 14px;
+      height: 14px;
     }
     .tug-home-chip {
       height: 28px;
       padding: 0 11px;
       font-size: 11.5px;
     }
-    .tug-home-bar {
-      min-height: 44px;
-    }
-    .tug-home-cta {
-      height: 34px;
+    .tug-home-foot {
+      padding-top: 8px;
     }
   }
 
@@ -3381,7 +3457,7 @@
 
   body.entry-page .button:active:not(:disabled),
   .tug-home-chip:active,
-  .tug-home-cta:active,
+  .tug-home-more-toggle:active,
   .tug-home-enter-btn:active,
   #btnOpenBasket:active {
     transform: scale(0.975);
@@ -3648,7 +3724,8 @@
     .tug-home-greet,
     .tug-home-card,
     .tug-home-chips,
-    .tug-home-bottom-wrap,
+    .tug-home-bar,
+    .tug-home-more-list,
     #filterPillsPanel,
     #eagleAppMainMenu.eagle-menu-panel,
     #eagleContextMenu,
@@ -3671,7 +3748,7 @@
     .tug-home-card::before,
     .tug-home-card-icon,
     .tug-home-chip,
-    .tug-home-cta,
+    .tug-home-more-toggle,
     .tug-home-enter-btn,
     .eagle-question-card,
     .eagle-card-more-btn,

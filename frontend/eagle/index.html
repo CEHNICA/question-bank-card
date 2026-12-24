@@ -127,7 +127,6 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/static/lan-access-settings.css?v=2">
   <link rel="stylesheet" href="/static/plugins.css?v=3">
-  <link rel="stylesheet" href="/static/feedback.css?v=1">
   <script>
     // ES5 早期启动报错采集：即使处于旧版 IE/过旧内核或主脚本加载失败，也能记录原因而不是永远停在「正在载入」。
     (function () {
@@ -456,7 +455,6 @@
                 </svg>
                 <span id="commUploadToolbarLabel" class="hidden font-mono font-semibold text-emerald-700"></span>
               </button>
-              <span data-feedback-trigger-slot="eagle"></span>
             </div>
             <span class="eagle-tb-sep" aria-hidden="true"></span>
             <button
@@ -688,7 +686,6 @@
               <span id="tugHomeVersionBadge" class="tug-home-ver">本地题库</span>
             </div>
             <div class="tug-home-head-right">
-              <span data-feedback-trigger-slot="eagle-home"></span>
               <span class="tug-home-stat-pill">
                 <span class="tug-home-stat-dot" aria-hidden="true"></span>
                 <span id="tugHomeTotalStat">本地私家题库 · 零云端上传</span>
@@ -702,8 +699,20 @@
 
           <div class="tug-home-center">
             <div class="tug-home-greet">
-              <h1 id="tugHomeGreeting">你好，欢迎回到题有据。</h1>
-              <p>今天想整理哪一套数学试卷？</p>
+              <h1 id="tugHomeGreeting">你好，今天想从哪套卷开始？</h1>
+              <p>收题、选题、组卷，从下面直接开始。</p>
+            </div>
+
+            <div class="tug-home-bar" role="search">
+              <svg class="tug-home-bar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+              <input
+                id="tugHomeSearchInput"
+                type="search"
+                aria-label="快速搜索题干、公式或标签"
+                placeholder="搜题干、公式或标签，或 Ctrl+V 粘贴截图…"
+                autocomplete="off"
+              >
+              <span class="tug-home-bar-hint" aria-hidden="true"><kbd class="eagle-kbd">Enter</kbd> 搜索</span>
             </div>
 
             <div class="tug-home-grid">
@@ -714,7 +723,7 @@
                   <div class="tug-home-card-desc">Word、PDF、拍照卷或截屏，左右分屏对照原卷核验。</div>
                 </div>
                 <div class="tug-home-card-foot">
-                  <span class="tug-home-card-meta">进入录入页 →</span>
+                  <span class="tug-home-card-meta">开始导入 →</span>
                   <span class="tug-home-card-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
                   </span>
@@ -728,21 +737,21 @@
                   <div class="tug-home-card-desc">按章节、试卷、标签与题型秒搜，随时回看原卷出处。</div>
                 </div>
                 <div class="tug-home-card-foot">
-                  <span id="tugHomeCardLibMeta" class="tug-home-card-meta">查看全部题目 →</span>
+                  <span id="tugHomeCardLibMeta" class="tug-home-card-meta">打开题库 →</span>
                   <span class="tug-home-card-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                   </span>
                 </div>
               </button>
 
-              <button type="button" class="tug-home-card" id="tugHomeCardBasket" data-accent="gold">
+              <button type="button" class="tug-home-card" id="tugHomeCardBasket">
                 <div>
                   <span class="tug-home-card-kicker">03 · 组卷排版</span>
                   <div class="tug-home-card-title">试题篮与导出</div>
                   <div class="tug-home-card-desc">A4 / A3 双栏镜像密封线，预览、PDF 与 Word 严丝合缝。</div>
                 </div>
                 <div class="tug-home-card-foot">
-                  <span id="tugHomeCardBasketMeta" class="tug-home-card-meta">打开试题篮 →</span>
+                  <span id="tugHomeCardBasketMeta" class="tug-home-card-meta">去选题 →</span>
                   <span class="tug-home-card-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
                   </span>
@@ -751,12 +760,12 @@
 
               <button type="button" class="tug-home-card" id="tugHomeCardTags">
                 <div>
-                  <span class="tug-home-card-kicker">04 · 体系沉淀</span>
+                  <span class="tug-home-card-kicker">04 · 标签整理</span>
                   <div class="tug-home-card-title">标签与知识地图</div>
-                  <div class="tug-home-card-desc">列表与树状地图整理考点与解题方法，支持多父级归属。</div>
+                  <div class="tug-home-card-desc">用列表和树状地图整理考点、解题方法，支持多父级归属。</div>
                 </div>
                 <div class="tug-home-card-foot">
-                  <span id="tugHomeCardTagMeta" class="tug-home-card-meta">管理目录 →</span>
+                  <span id="tugHomeCardTagMeta" class="tug-home-card-meta">去管理 →</span>
                   <span class="tug-home-card-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
                   </span>
@@ -764,7 +773,7 @@
               </button>
             </div>
 
-            <div class="tug-home-chips" aria-label="快捷专题">
+            <div class="tug-home-chips" aria-label="快捷入口">
               <button type="button" class="tug-home-chip" data-tug-node="smart:recent">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
                 <span>最近浏览</span>
@@ -775,49 +784,45 @@
                 <span>待补考点标签</span>
                 <span id="tugHomeChipNeedTagsCount" class="tug-home-chip-count">0</span>
               </button>
-              <button type="button" class="tug-home-chip" data-tug-node="smart:onenote" data-plugin-slot="tiyouju-onenote">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-                <span>OneNote 有笔记</span>
-                <span id="tugHomeChipOneNoteCount" class="tug-home-chip-count">0</span>
-              </button>
-              <a href="/knowledge-graph" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-knowledge-graph">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg>
-                <span>知识图谱</span>
-              </a>
-              <a href="/reader" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-reader">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a3 3 0 0 1 3 3v14.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5Z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a3 3 0 0 0-3 3v14.5a2 2 0 0 1 2-2h7.5A2.5 2.5 0 0 0 22 16V5.5Z"/></svg>
-                <span>资料阅读器</span>
-              </a>
-              <button type="button" class="tug-home-chip" id="tugHomeChipDedup">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span>查重与变式</span>
-              </button>
-              <button type="button" class="tug-home-chip" id="tugHomeChipPrefs">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                <span>偏好与备份</span>
-              </button>
+              <details class="tug-home-more" id="tugHomeMore">
+                <summary class="tug-home-chip tug-home-more-toggle">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+                  <span>更多工具</span>
+                  <svg class="tug-home-more-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </summary>
+                <div class="tug-home-more-list">
+                  <button type="button" class="tug-home-chip" data-tug-node="smart:onenote" data-plugin-slot="tiyouju-onenote">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                    <span>OneNote 有笔记</span>
+                    <span id="tugHomeChipOneNoteCount" class="tug-home-chip-count">0</span>
+                  </button>
+                  <a href="/knowledge-graph" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-knowledge-graph">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg>
+                    <span>知识图谱</span>
+                  </a>
+                  <a href="/reader" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-reader">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a3 3 0 0 1 3 3v14.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5Z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a3 3 0 0 0-3 3v14.5a2 2 0 0 1 2-2h7.5A2.5 2.5 0 0 0 22 16V5.5Z"/></svg>
+                    <span>资料阅读器</span>
+                  </a>
+                  <button type="button" class="tug-home-chip" id="tugHomeChipDedup">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>查重与变式</span>
+                  </button>
+                  <button type="button" class="tug-home-chip" id="tugHomeChipPrefs">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>偏好与备份</span>
+                  </button>
+                </div>
+              </details>
             </div>
           </div>
 
-          <footer class="tug-home-bottom-wrap">
-            <div class="tug-home-bar">
-              <svg class="tug-home-bar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-              <input
-                id="tugHomeSearchInput"
-                type="search"
-                aria-label="快速搜索题干、公式或标签"
-                placeholder="搜题干、公式或标签，或 Ctrl+V 粘贴截图…"
-                autocomplete="off"
-              >
-              <a href="/" class="tug-home-cta">+ 导入试卷</a>
-            </div>
-            <div class="tug-home-foot">
-              <span>点击左侧任意文件夹或按 <kbd class="eagle-kbd">Esc</kbd> 随时回到题目列表</span>
-              <label for="tugHomeStartPref" class="tug-home-pref">
-                <input id="tugHomeStartPref" type="checkbox" aria-label="每次打开先显示工作台首页">
-                <span>每次打开先显示首页</span>
-              </label>
-            </div>
+          <footer class="tug-home-foot">
+            <span>按 <kbd class="eagle-kbd">Esc</kbd> 随时进入题目列表</span>
+            <label for="tugHomeStartPref" class="tug-home-pref">
+              <input id="tugHomeStartPref" type="checkbox" aria-label="每次打开先显示工作台首页">
+              <span>每次打开先显示首页</span>
+            </label>
           </footer>
         </div>
       </section>
@@ -1456,9 +1461,6 @@
         <button type="button" onclick="openEaglePreferencesModal('plugins'); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span class="truncate">扩展中心</span></span>
         </button>
-        <button type="button" onclick="openEaglePreferencesModal('feedback'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a2 2 0 0 1 2-2h2.2l1.2-1.6A1.5 1.5 0 0 1 10.6 4h2.8a1.5 1.5 0 0 1 1.2.6L15.8 6H18a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="12.5" r="3.2"/></svg></span><span class="truncate">反馈箱与截图设置</span></span>
-        </button>
         <button type="button" onclick="openTagManagerModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span><span class="truncate">标签管理中心</span></span>
           <span id="menuBadgeTagCount" class="eagle-menu-pill">0</span>
@@ -1949,7 +1951,6 @@
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="lan" aria-selected="false" onclick="switchEaglePrefTab('lan')">📶 局域网访问</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="plugins" aria-selected="false" onclick="switchEaglePrefTab('plugins')">🧩 扩展中心</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="help" aria-selected="false" onclick="switchEaglePrefTab('help')">📖 帮助与快捷键</button>
-          <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="feedback" aria-selected="false" onclick="switchEaglePrefTab('feedback')">📮 反馈箱</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="about" aria-selected="false" onclick="switchEaglePrefTab('about')">ℹ️ 关于与更新</button>
         </nav>
         <div class="eagle-pref-body">
@@ -2055,9 +2056,6 @@
                 <a class="button" href="/settings#settingsReview">打开完整帮助与新手练习</a>
               </div>
             </section>
-          </div>
-          <div id="eaglePrefPaneFeedback" data-pref-pane="feedback" class="hidden space-y-4">
-            <div id="eaglePrefFeedbackMount"></div>
           </div>
           <div id="eaglePrefPaneAbout" data-pref-pane="about" class="hidden space-y-4">
             <section class="settings-section eagle-about-card">
@@ -2857,7 +2855,6 @@
   <script src="/static/whiteboard-stickers.js" defer></script>
   <script src="/static/companion-plugin-settings.js?v=4" defer></script>
   <script src="/static/plugins.js?v=3" defer></script>
-  <script src="/static/feedback.js?v=1" defer></script>
   <script src="/browser-interactions.js" defer></script>
   <script src="/tug-home.js" defer></script>
   <script>

@@ -40,7 +40,12 @@ MAX_INSTALLER_BYTES = 800 * 1024 * 1024
 _DOWNLOAD_WORKERS = 6
 _DOWNLOAD_CHUNK_BYTES = 2 * 1024 * 1024
 _READ_BLOCK_BYTES = 64 * 1024
-_CHUNK_MAX_RETRIES = 3
+# 官网 51MB 安装包分成 26 个 2MB 分片并发下载。以前单片只重试 3 次、退避不到 1 秒，
+# 家庭网络或代理偶发抖动就会让 80% 多的进度整包报废（用户实测 87.8% 失败）。
+# 给每个分片更充足的指数退避重试；仍失败才整包报错，不影响进度条取消语义。
+_CHUNK_MAX_RETRIES = 9
+_CHUNK_RETRY_BASE_SECONDS = 0.6
+_CHUNK_RETRY_MAX_SECONDS = 8.0
 _INSTALL_LOCK = threading.Lock()
 _CANCEL_DOWNLOAD = threading.Event()
 # 只由持有 _INSTALL_LOCK 的任务改写；安装确认不接收浏览器传入的文件路径。
@@ -401,7 +406,8 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
                     except Exception as exc:
                         last_exc = exc
                         if attempt + 1 < _CHUNK_MAX_RETRIES:
-                            _CANCEL_DOWNLOAD.wait(0.4 * (attempt + 1))
+                            delay = min(_CHUNK_RETRY_MAX_SECONDS, _CHUNK_RETRY_BASE_SECONDS * (2**attempt))
+                            _CANCEL_DOWNLOAD.wait(delay)
                 raise UpdateError("从官网下载安装包超时或中断，请检查网络后重试。") from last_exc
 
             remaining_ranges = [
@@ -415,8 +421,14 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
                         _consume_range(first_resp, 0, first_end + 1, target_handle)
                     except UpdateError:
                         raise
-                    except Exception as exc:
-                        raise UpdateError("从官网下载安装包失败，请重试。") from exc
+                    except Exception as first_exc:
+                        # 首个分片是单独的长连接，也可能中途断开：别让整包白下，改走有重试的分片下载。
+                        try:
+                            _fetch_chunk(0, first_end, target_handle)
+                        except UpdateError as retry_exc:
+                            raise UpdateError("从官网下载安装包超时或中断，请检查网络后重试。") from (
+                                retry_exc.__cause__ or first_exc
+                            )
                     for future in futures:
                         future.result()
         else:
