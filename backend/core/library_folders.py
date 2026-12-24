@@ -699,7 +699,9 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
         doc_types = {str(pid): str(mtype) for pid, mtype in Paper.objects.order_by().values_list("id", "material_type")}
     else:
         all_papers = list(
-            Paper.objects.only("id", "material_type", "task_name", "filename", "status", "folder_hidden").order_by("-created_at")
+            Paper.objects.only("id", "material_type", "task_name", "filename", "status", "folder_hidden").order_by(
+                "-created_at"
+            )
         )
         doc_types = {str(p.pk): str(p.material_type) for p in all_papers}
         paper_by_id = {str(p.pk): p for p in all_papers}
