@@ -358,6 +358,71 @@ boxes 是本页题目完整范围，包含选项与图，跨栏可多框。坐�
 选择题（含只有 A/B/C 三项或更多项的题）必须把各选项正文分别填入 options 对象对应字母下，绝不要把 A/B/C/D 选项留在 stem 里。图框需包含顶点字母、坐标刻度等，勿遗漏图外字母。无填空位置的计算题通常为 free_response。题型限 single_choice,multiple_choice,fill_blank,free_response,true_false,unknown。无题页返回空数组。跨页续题必须是本页第一项，continued=true，沿用上页末题号，仅写新增部分。题干不重复题号，选项不重复字母。若原卷/网题截图（如菁优网、答案版试卷）明确印有印刷答案或解析栏（【答案】【分析】【解答】【解析】【考点】【点评】等），绝不混入 stem，可原样誊录到可选字段 printed_answer（仅最终答案）和 printed_analysis（解析原文，忽略网页按钮和版权水印）；原卷未印时必须省略这两个字段，绝不自行解题。无法可靠识读时 stem 留空，疑点写入 warnings 字符串数组。"""
 
 
+_STRUCTURED_QTYPE_ALIASES = {
+    "choice": "single_choice",
+    "mcq": "single_choice",
+    "single": "single_choice",
+    "multiple": "multiple_choice",
+    "multi_choice": "multiple_choice",
+    "multi": "multiple_choice",
+    "blank": "fill_blank",
+    "fill": "fill_blank",
+    "fill_in_blank": "fill_blank",
+    "short_answer": "free_response",
+    "essay": "free_response",
+    "calculation": "free_response",
+    "proof": "free_response",
+    "subjective": "free_response",
+    "solution": "free_response",
+    "judge": "true_false",
+    "boolean": "true_false",
+}
+
+
+def _coerce_structured_int(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        match = re.match(r"^\s*(\d+)\s*[.．、]?\s*$", value)
+        if match:
+            return int(match.group(1))
+    return value
+
+
+def _coerce_structured_boxes(row):
+    raw_boxes = row.get("boxes")
+    if raw_boxes is None:
+        raw_boxes = row.get("box") if row.get("box") is not None else row.get("bbox")
+    if (
+        isinstance(raw_boxes, (list, tuple))
+        and len(raw_boxes) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in raw_boxes)
+    ):
+        raw_boxes = [raw_boxes]
+    if not isinstance(raw_boxes, list):
+        return raw_boxes
+    cleaned = []
+    for box in raw_boxes:
+        valid = fast._valid_box(box)
+        if valid and valid not in cleaned:
+            cleaned.append(valid)
+    return cleaned
+
+
+def _coerce_structured_slot(raw_slot):
+    if not isinstance(raw_slot, str) or not raw_slot.strip():
+        return "stem"
+    text = raw_slot.strip().translate(readers._FULLWIDTH_OPTION_TRANS)
+    if text.lower() in ("stem", "question", "figure", "image", "diagram", "graph", "chart", "table"):
+        return "stem"
+    upper = text.upper()
+    if upper in readers.OPTION_KEYS:
+        return upper
+    return "stem"
+
+
 def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regions=False):
     try:
         obj = fast.decode_json(raw)
@@ -365,7 +430,18 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
         raise Invalid("请按格式返回有合法题号、题框和选项的完整 JSON。") from error
     try:
         rows = obj["questions"]
-        warnings = obj.get("warnings", [])
+        raw_warnings = obj.get("warnings", [])
+        if structured:
+            if raw_warnings is None:
+                warnings = []
+            elif isinstance(raw_warnings, str):
+                warnings = [raw_warnings]
+            elif isinstance(raw_warnings, list):
+                warnings = [str(w) for w in raw_warnings if w is not None and str(w).strip()]
+            else:
+                warnings = []
+        else:
+            warnings = raw_warnings
         if (
             not isinstance(rows, list)
             or len(rows) > 80
@@ -377,8 +453,16 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
         seen = set()
         extra_notes = []
         for i, row in enumerate(rows):
-            raw_number, boxes = row["number"], row["boxes"]
+            if not isinstance(row, dict):
+                raise Invalid("题号或题框格式错误。")
+            raw_number = _coerce_structured_int(row["number"]) if structured else row["number"]
+            boxes = _coerce_structured_boxes(row) if structured else row["boxes"]
             continued = row.get("continued", False)
+            if structured:
+                if continued is None:
+                    continued = False
+                elif isinstance(continued, str) and continued.strip().lower() in ("true", "false"):
+                    continued = continued.strip().lower() == "true"
             if type(continued) is not bool:
                 raise Invalid("续题与上页末题不匹配。")
             number = raw_number
@@ -405,7 +489,7 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
                     continued = False
                     if number == 0:
                         number = 1
-            if type(number) is not int or not 1 <= number <= 9999 or not isinstance(boxes, list):
+            if type(number) is not int or not 1 <= number <= 9999 or not isinstance(boxes, list) or not boxes:
                 raise Invalid("题号或题框格式错误。")
             regions = layout._regions(paper, [{"page_idx": idx, "bbox": b} for b in boxes])
             for region in regions:
@@ -414,19 +498,60 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
                     raise Invalid("两题共用了相同的题框。")
                 seen.add(key)
             figures = []
-            for fig in row.get("figures", []):
-                box = layout._regions(paper, [{"page_idx": idx, "bbox": fig["bbox"]}])[0]
-                if not segment.center_in_regions(idx, box["bbox"], regions):
-                    raise Invalid("配图没有落在题框内。")
-                figures.append({**box, "slot": fig.get("slot", "stem")})
+            raw_figures = row.get("figures", [])
+            if structured and raw_figures is None:
+                raw_figures = []
+            for fig in raw_figures:
+                if structured:
+                    if not isinstance(fig, dict):
+                        continue
+                    valid_fbox = fast._valid_box(fig.get("bbox"))
+                    if not valid_fbox:
+                        continue
+                    box = layout._regions(paper, [{"page_idx": idx, "bbox": valid_fbox}])[0]
+                    if not segment.center_in_regions(idx, box["bbox"], regions):
+                        y_dist = min(fast._box_y_dist(box["bbox"], r["bbox"]) for r in regions)
+                        if y_dist <= 250.0:
+                            regions.append(box)
+                            extra_notes.append(
+                                f"第 {idx + 1} 页第 {number} 题配图原落在题框外，已自动纳入题框，请核对。"
+                            )
+                        else:
+                            extra_notes.append(
+                                f"第 {idx + 1} 页第 {number} 题存在远离题框的异常配图坐标，已跳过，请核对。"
+                            )
+                            continue
+                    figures.append({**box, "slot": _coerce_structured_slot(fig.get("slot"))})
+                else:
+                    box = layout._regions(paper, [{"page_idx": idx, "bbox": fig["bbox"]}])[0]
+                    if not segment.center_in_regions(idx, box["bbox"], regions):
+                        raise Invalid("配图没有落在题框内。")
+                    figures.append({**box, "slot": fig.get("slot", "stem")})
+            raw_qtype = row.get("question_type", "unknown")
+            if structured:
+                qtype_key = str(raw_qtype or "").strip().lower()
+                qtype_val = (
+                    qtype_key if qtype_key in qtypes.TYPES else _STRUCTURED_QTYPE_ALIASES.get(qtype_key, "unknown")
+                )
+            else:
+                qtype_val = raw_qtype
+            raw_section = row.get("section")
+            if structured and raw_section is not None:
+                raw_section = str(raw_section).strip()[:120]
+            raw_stem = row.get("stem", "")
+            if structured and raw_stem is None:
+                raw_stem = ""
+            raw_options = row.get("options", {})
+            if structured and (raw_options is None or raw_options == []):
+                raw_options = {}
             card = {
                 "number": number,
                 "regions": regions,
                 "figures": agent_cutting._normalize_figures(paper, figures),
-                "question_type": row.get("question_type", "unknown"),
-                "section": agent_cutting._validate_section(row.get("section")),
-                "stem": row.get("stem", ""),
-                "options": row.get("options", {}),
+                "question_type": qtype_val,
+                "section": agent_cutting._validate_section(raw_section),
+                "stem": raw_stem,
+                "options": raw_options,
             }
             if card["question_type"] not in qtypes.TYPES or not isinstance(card["stem"], str):
                 raise Invalid("请检查题型或题干。")
@@ -436,6 +561,8 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
             normalized_options: dict[str, str] = {}
             for raw_key, raw_val in card["options"].items():
                 key = str(raw_key or "").strip().translate(readers._FULLWIDTH_OPTION_TRANS).upper()
+                if structured and isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                    raw_val = str(raw_val)
                 if key in readers.OPTION_KEYS and isinstance(raw_val, str):
                     cleaned = textnorm.fix_symbols(readers.clean_option(raw_val, key))
                     if cleaned:
@@ -509,8 +636,15 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
                 card["analysis"] = printed_ana
             agent_cutting._prepare_text_fields({**card, "stem": card["stem"].strip() or "续题"})
             if continued:
-                if set(previous["options"]) & set(card["options"]):
-                    raise Invalid("续题选项不可覆盖上页。")
+                overlap_keys = set(previous["options"]) & set(card["options"])
+                if overlap_keys:
+                    if structured:
+                        card["options"] = {k: v for k, v in card["options"].items() if k not in previous["options"]}
+                        extra_notes.append(
+                            f"第 {idx + 1} 页续题第 {number} 题重复返回了已有选项 {'/'.join(sorted(overlap_keys))}，已保留上页选项，请核对。"
+                        )
+                    else:
+                        raise Invalid("续题选项不可覆盖上页。")
                 card["continued"] = True
             result.append(card)
         return result, [f"第 {idx + 1} 页 · {w[:120]}" for w in warnings[:10]] + extra_notes

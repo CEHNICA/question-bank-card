@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -14,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 import tiyouju  # noqa: E402
 import tiyouju_cli  # noqa: E402
+from tiyouju import fast_intake  # noqa: E402
 from tiyouju.core import EXIT_NEEDS_USER, CliError  # noqa: E402
 
 PAPER_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -376,6 +378,43 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         with self.assertRaises(CliError) as caught:
             tiyouju.mcp_call(client, "fast_intake_paper", {"paths": [str(self.pdf)]})
         self.assertEqual(caught.exception.code, EXIT_NEEDS_USER)
+
+    def test_cli_waits_for_delayed_pages_after_upload(self):
+        client = _FastClient(mineru=True, pages=4)
+        orig_get = client.get
+        prep_polls = 0
+
+        def delayed_pages_get(path: str, timeout: int = 30):
+            nonlocal prep_polls
+            if path == f"/api/papers/{PAPER_ID}/intake-agent" and client.job is None:
+                prep_polls += 1
+                state = orig_get(path, timeout)
+                if prep_polls <= 2:
+                    state["pages"] = 0
+                    state["status"] = "queued" if prep_polls == 1 else "parsing"
+                else:
+                    state["pages"] = 4
+                    state["status"] = "parsing"
+                return state
+            return orig_get(path, timeout)
+
+        client.get = delayed_pages_get  # type: ignore[method-assign]
+        with mock.patch.object(fast_intake.time, "sleep") as sleep_mock:
+            result = tiyouju_cli.cmd_fast_intake(
+                client,
+                self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "auto", "--strategy", "vision_then_snap"),
+            )
+        self.assertTrue(result["done"])
+        self.assertEqual(prep_polls, 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+        self.assertEqual(client.posts[0][1]["fast_strategy"], "vision_then_snap")
+
+        empty_client = _FastClient(pages=0)
+        with mock.patch.object(fast_intake.time, "sleep") as sleep_empty:
+            with self.assertRaises(CliError) as caught:
+                tiyouju_cli.cmd_fast_intake(empty_client, self._args(str(self.pdf), "--allow-cloud"))
+        self.assertIn("没有可处理的页面", str(caught.exception))
+        sleep_empty.assert_not_called()
 
 
 if __name__ == "__main__":

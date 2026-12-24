@@ -1255,3 +1255,139 @@ class FastIntakeTests(TestCase):
         self.assertEqual(self.paper.status, Paper.Status.READY)
         self.assertEqual(self.paper.questions.count(), 3)
         self.assertTrue(any("MinerU 版面扫描未成功" in n for n in status["report"]["notes"]))
+
+    def test_decode_json_repairs_latex_escapes_trailing_commas_think_and_prose(self):
+        raw = (
+            "<think>先看集合 {x|x>0} 再输出</think>\n"
+            "分析完成，集合为 {1, 2}，结果如下：\n"
+            "```json\n"
+            "{\n"
+            '  "questions": [\n'
+            "    {\n"
+            '      "number": 1,\n'
+            '      "stem": "计算 50\\% 与 $2\\times 3 + \\frac{1}{2} + \\theta + \\underline{x}$ 和 $\\\\\\frac{a}{b}$\n第二行",\n'
+            '      "options": {"A": "1\\ cm", "B": "2\\:cm",},\n'
+            "    },\n"
+            "  ],\n"
+            '  "warnings": [],\n'
+            "}\n"
+            "```\n"
+        )
+        obj = fast.decode_json(raw)
+        self.assertEqual(len(obj["questions"]), 1)
+        stem = obj["questions"][0]["stem"]
+        self.assertIn(r"50\%", stem)
+        self.assertIn(r"\times", stem)
+        self.assertIn(r"\frac{1}{2}", stem)
+        self.assertIn(r"\theta", stem)
+        self.assertIn(r"\underline{x}", stem)
+        self.assertNotIn("\t", stem)
+        self.assertNotIn("\x0c", stem)
+        self.assertIn("\n第二行", stem)
+
+    def test_structured_parse_page_tolerates_common_vision_format_glitches(self):
+        # Exercises out-of-box figure, string number, flat "box", numeric options,
+        # slot alias, qtype alias, out-of-range coords, null warnings, and duplicate box.
+        raw = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": "1",
+                        "section": "一、选择题",
+                        "question_type": "choice",
+                        "box": [-3, 80, 600, 160],
+                        "stem": "如图，计算 $6+9$。",
+                        "options": {"A": 15, "B": 16, "C": 14, "D": 17},
+                        "figures": [{"slot": "diagram", "bbox": [650, 85, 890, 155]}],
+                        "confidence": 0.95,
+                        "warnings": None,
+                    },
+                    {
+                        "number": 2.0,
+                        "section": None,
+                        "question_type": "blank",
+                        "boxes": [[80, 170, 1005, 260]],
+                        "stem": "解方程 $x-2=0$。",
+                        "options": None,
+                        "figures": None,
+                        "continued": None,
+                    },
+                ],
+                "warnings": None,
+            },
+            ensure_ascii=False,
+        )
+        cards, notes = fast.normalize_response(raw, self.paper, 0, None, agent.parse_page, blocks=None)
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[0]["number"], 1)
+        self.assertEqual(cards[0]["question_type"], "single_choice")
+        self.assertEqual(cards[0]["options"], {"A": "15", "B": "16", "C": "14", "D": "17"})
+        self.assertEqual(cards[0]["figures"][0]["slot"], "stem")
+        # Nearby out-of-box figure was automatically included in regions instead of failing the page.
+        self.assertEqual(len(cards[0]["regions"]), 2)
+        self.assertTrue(any("配图原落在题框外" in n for n in notes), notes)
+        self.assertEqual(cards[1]["number"], 2)
+        self.assertEqual(cards[1]["question_type"], "fill_blank")
+        self.assertEqual(cards[1]["regions"][0]["bbox"], [80.0, 170.0, 1000.0, 260.0])
+
+    def test_snap_page_to_blocks_rejects_split_rubric_pre_anchor_and_margin_doodle(self):
+        cards = [
+            {
+                "number": 1,
+                "section": "一、单项选择题",
+                "question_type": "single_choice",
+                "stem": "已知集合 $A=\\{1,2\\}$，求元素个数。",
+                "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+                # Deliberately loose vision box overlapping rubric above & handwritten note below.
+                "regions": [{"page_idx": 0, "bbox": [60, 40, 940, 310]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "fill_blank",
+                "stem": "若 $x+1=3$，则 $x=$____。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [60, 330, 940, 430]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+        ]
+        blocks = [
+            # Split 2nd line of section rubric sitting right above Q1.
+            {
+                "seq": 42,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 50, 900, 82],
+                "text": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
+            },
+            # Stray exam title / notice sitting above Q1's confirmed "1." anchor.
+            {"seq": 44, "type": "text", "page_idx": 0, "bbox": [80, 88, 520, 112], "text": "高一数学第一次月考基础卷"},
+            {
+                "seq": 10,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 120, 900, 175],
+                "text": "1. 已知集合 A={1,2}，求元素个数。",
+            },
+            {"seq": 11, "type": "text", "page_idx": 0, "bbox": [80, 182, 900, 225], "text": "A. 1 B. 2 C. 3 D. 4"},
+            # Student handwritten note inside Q1's loose vision box bottom.
+            {
+                "seq": 45,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [120, 240, 720, 295],
+                "text": "因为集合有两个元素所以这题直接选对勾",
+            },
+            {"seq": 12, "type": "text", "page_idx": 0, "bbox": [80, 340, 580, 400], "text": "2. 若 x+1=3，则 x=____。"},
+            # Right-margin doodle image outside Q2's horizontal text span (no figure cue in Q2).
+            {"seq": 46, "type": "image", "page_idx": 0, "bbox": [720, 345, 890, 395], "text": ""},
+        ]
+        res = fast.snap_page_to_blocks(cards, 0, blocks)
+        self.assertEqual(res["snapped"], 2)
+        self.assertEqual(cards[0]["_block_ids"], [10, 11])
+        self.assertEqual(cards[0]["regions"][0]["bbox"], [80.0, 120.0, 900.0, 225.0])
+        self.assertEqual(cards[1]["_block_ids"], [12])
+        self.assertEqual(cards[1]["regions"][0]["bbox"], [80.0, 340.0, 580.0, 400.0])

@@ -11,6 +11,8 @@ from .core import EXIT_NEEDS_USER, Client, CliError, find_paper, short
 from .ingest import cmd_cards, cmd_upload
 
 FAST_DEFAULT_TIMEOUT = 900
+FAST_PAGES_WAIT_SECONDS = 30.0
+FAST_PAGES_POLL_INTERVAL = 0.25
 FAST_PARSE_MODES = ("auto", "native", "mineru")
 FAST_STRATEGIES = ("auto", "block_guided", "vision_then_snap")
 DEFAULT_AUTO_FAST_STRATEGY = "block_guided"
@@ -71,6 +73,32 @@ def _fast_config(client: Client) -> tuple[dict, dict]:
     if not isinstance(config.get("token"), str) or not config["token"]:
         raise CliError("整页直出模型缺少本次授权令牌，请先在软件里重新测试模型。", EXIT_NEEDS_USER)
     return config, data
+
+
+def _wait_for_pages(
+    client: Client,
+    paper_id: str,
+    timeout: float = FAST_PAGES_WAIT_SECONDS,
+    quiet: bool = False,
+    interval: float = FAST_PAGES_POLL_INTERVAL,
+) -> dict:
+    """Wait briefly until upload preprocessing populates pages > 0 (never waits for MinerU blocks)."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    last = None
+    while True:
+        data = client.get(_agent_url(paper_id))
+        pages = int(data.get("pages") or 0)
+        status = str(data.get("status") or "")
+        if pages >= 1 or data.get("archived") or status in ("failed", "ready", "needs_grouping"):
+            return data
+        if time.monotonic() >= deadline:
+            return data
+        if not quiet:
+            line = f"正在预处理原卷页面（{data.get('status_label') or status or '排队中'}）"
+            if line != last:
+                print(f"  … {line}", file=sys.stderr, flush=True)
+                last = line
+        time.sleep(interval)
 
 
 def _wait_fast(client: Client, paper_id: str, timeout: float, quiet: bool = False, interval: float = 2.0) -> dict:
@@ -206,11 +234,19 @@ def cmd_fast_intake(client: Client, args) -> dict:
         fast_strategy = _resolve_fast_strategy(requested_strategy, requested_parse_mode)
         paper_id = str(find_paper(client, paper_ref)["id"])
 
-    data = client.get(_agent_url(paper_id))
+    timeout = float(getattr(args, "timeout", None) or FAST_DEFAULT_TIMEOUT)
+    pages_wait = min(FAST_PAGES_WAIT_SECONDS, max(0.0, timeout))
+    data = _wait_for_pages(client, paper_id, timeout=pages_wait, quiet=quiet)
     if data.get("archived"):
         raise CliError("原卷已归档，不能整页直出；请先恢复原卷。", EXIT_NEEDS_USER)
     pages = int(data.get("pages") or 0)
     if pages < 1:
+        status = str(data.get("status") or "")
+        if status in ("queued", "parsing", "segmenting", "reading"):
+            raise CliError(
+                f"原卷页面仍在预处理中（{status}），等待 {int(pages_wait)} 秒后仍未就绪；"
+                f"可稍后用 `tiyouju fast-intake --paper {short(paper_id)} --allow-cloud --json` 继续。"
+            )
         raise CliError("这份资料没有可处理的页面。")
     if pages > max_pages:
         raise CliError(f"整页直出每次最多处理 {max_pages} 页，这份资料有 {pages} 页，请拆分后分卷处理。", EXIT_NEEDS_USER)
@@ -261,7 +297,6 @@ def cmd_fast_intake(client: Client, args) -> dict:
         # POST 返回同一份状态；job 已更新为排队中。
         job = data.get("job") or job
 
-    timeout = float(getattr(args, "timeout", None) or FAST_DEFAULT_TIMEOUT)
     data = _wait_fast(client, paper_id, timeout, quiet=quiet)
     job = data.get("job") or {}
     state = job.get("state")

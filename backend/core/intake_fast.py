@@ -96,25 +96,138 @@ PALETTE = (
 )
 
 
+_HEX4_RE = re.compile(r"^[0-9A-Fa-f]{4}$")
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.I | re.S)
+_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.I | re.S)
+_LATEX_BFNRT_CMD = re.compile(
+    r"^(?:frac|forall|flat|frown|beta|boldsymbol|mathbf|bm|binom|bar|begin|big|Big|bigg|Bigg|bot|bullet|"
+    r"neq|ne|nabla|nu|neg|notin|ni|nless|ngtr|nleq|ngeq|natural|"
+    r"right|rightarrow|Rightarrow|rho|rangle|rceil|rfloor|rm|mathrm|"
+    r"times|theta|Theta|tan|text|textbf|textrm|textit|triangle|to|top|tfrac|tilde|tau|therefore)"
+    r"(?![A-Za-z])"
+)
+
+
+def _repair_json_text(text: str) -> str:
+    """Repair common LLM JSON glitches: unescaped LaTeX backslashes, raw newlines, trailing commas."""
+    out: list[str] = []
+    in_string = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if not in_string:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+                i += 1
+                continue
+            if ch == ",":
+                # Drop trailing comma immediately before '}' or ']'.
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j < n and text[j] in "}]":
+                    i += 1
+                    continue
+            out.append(ch)
+            i += 1
+            continue
+        # Inside a JSON string literal.
+        if ch == '"':
+            in_string = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            out.append("\\r")
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "\\" or nxt == '"' or nxt == "/":
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            if nxt == "u":
+                if i + 6 <= n and _HEX4_RE.match(text[i + 2 : i + 6]):
+                    out.append(text[i : i + 6])
+                    i += 6
+                    continue
+                out.append("\\\\u")
+                i += 2
+                continue
+            if nxt in "bfnrt":
+                if _LATEX_BFNRT_CMD.match(text[i + 1 :]):
+                    out.append("\\\\" + nxt)
+                else:
+                    out.append("\\" + nxt)
+                i += 2
+                continue
+            # Any other backslash escape (\%, \_, \ , \:, \(, \), \{, \}, \a, \c, \s, ...)
+            # is illegal in JSON and comes from LaTeX.
+            out.append("\\\\" + nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def decode_json(raw: str):
-    """Decode model JSON, tolerating TeX backslashes and a surrounding fence."""
-    s = (raw or "").strip()
-    s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
-    s = re.sub(r"\s*```$", "", s)
-    repaired = re.sub(r"(?<!\\)\\(?=[A-Za-z]{2,})", r"\\\\", s)
-    repaired = re.sub(r"(?<!\\)\\(?=[()\[\]{},;!|])", r"\\\\", repaired)
-    for candidate in (s, repaired):
-        try:
-            return json.loads(candidate)
-        except Exception:
-            pass
-    match = re.search(r"\{", repaired)
-    if match:
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(repaired[match.start() :])
-            return obj
-        except Exception:
-            pass
+    """Decode model JSON, tolerating TeX backslashes, prose, trailing commas, and fences."""
+    s = _THINK_TAG_RE.sub("", (raw or "")).strip()
+    candidates: list[str] = []
+    for match in _FENCE_BLOCK_RE.finditer(s):
+        body = match.group(1).strip()
+        if body and body not in candidates:
+            candidates.append(body)
+    stripped = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
+    stripped = re.sub(r"\s*```$", "", stripped).strip()
+    if stripped and stripped not in candidates:
+        candidates.append(stripped)
+
+    repaired_candidates = []
+    for cand in candidates:
+        repaired = _repair_json_text(cand)
+        repaired_candidates.append(repaired)
+        for attempt in (repaired, cand):
+            try:
+                obj = json.loads(attempt)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                pass
+
+    decoder = json.JSONDecoder()
+    fallback_dict = None
+    for cand in repaired_candidates + candidates:
+        pos = 0
+        while True:
+            idx = cand.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                obj, end = decoder.raw_decode(cand[idx:])
+            except Exception:
+                pos = idx + 1
+                continue
+            if isinstance(obj, dict):
+                if "questions" in obj or "stem" in obj or "number" in obj:
+                    return obj
+                if fallback_dict is None:
+                    fallback_dict = obj
+            pos = idx + max(1, end)
+    if fallback_dict is not None:
+        return fallback_dict
     raise ValueError("no JSON object in model output")
 
 
@@ -362,8 +475,12 @@ def _shared_block_notes(obj, blocks, idx):
 
 _SNAP_NON_CONTENT = segment.NON_CONTENT | {"discarded", "page_header", "page_footer", "footnote", "watermark"}
 _SNAP_HEADER_KEYWORDS = re.compile(
-    r"(?:试卷|试题卷|考试时间|满分\s*\d+|注意事项|密封线|第[一二三四]卷|秘密★|第\s*\d+\s*页\s*[（(]?\s*共\s*\d+\s*页)"
+    r"(?:试卷|试题卷|考试时间|满分\s*\d+|注意事项|密封线|第[一二三四]卷|秘密★|"
+    r"第\s*\d+\s*页\s*[（(]?\s*共\s*\d+\s*页|"
+    r"符合题目要求|全部选对|部分选对|有选错的得|每小题\s*\d+\s*分|本题共\s*\d+\s*小题|"
+    r"本试卷共|答卷前|评卷人|得分|答题卡|非选择题)"
 )
+_SNAP_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _SNAP_LEADING_NUM_RE = re.compile(
     r"^\s*(?:\*{1,2}\s*)?(?:例题?\s*)?([1-9]\d{0,2})\s*(?:[.．、]{1,2}(?!\d)|(?=\d{4}\s*年))"
 )
@@ -758,9 +875,33 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
         for i, info in enumerate(card_infos):
             scores = _text_match_scores(blk["_plain"], info)
             match_cache[i][j] = scores
-            if scores[2] >= 8 and scores[0] > best_text_cov_by_block[j]:
+            if scores[2] >= 6 and scores[0] > best_text_cov_by_block[j]:
                 best_text_cov_by_block[j] = scores[0]
                 best_text_owner_by_block[j] = i
+
+    # Locate each non-continuation card's confirmed start anchor ("N. ...") so
+    # stray rubric/header/previous-question blocks strictly above it are blocked.
+    confirmed_anchor: list[tuple[int, int, float] | None] = [None] * num_cards
+    for i, info in enumerate(card_infos):
+        num_i = info["number"]
+        if info["is_cont"] or type(num_i) is not int:
+            continue
+        vboxes = info["vision_boxes"]
+        anchor_cands = []
+        for j, blk in enumerate(content_blocks):
+            if blk.get("_midline") or blk.get("_lead_num") != num_i:
+                continue
+            y_dist = min(_box_y_dist(blk["bbox"], vb) for vb in vboxes)
+            cov, rev_cov, eff_len, _ = match_cache[i][j]
+            if cov >= 0.30 or rev_cov >= 0.30 or y_dist <= 180.0:
+                anchor_cands.append((j, blk["_col"], blk["bbox"][1], cov, y_dist))
+        if len(anchor_cands) == 1:
+            j_a, col_a, y0_a, _c, _d = anchor_cands[0]
+            confirmed_anchor[i] = (j_a, col_a, y0_a)
+        elif len(anchor_cands) > 1:
+            best_a = max(anchor_cands, key=lambda item: (item[3], -item[4]))
+            if best_a[3] >= 0.35:
+                confirmed_anchor[i] = (best_a[0], best_a[1], best_a[2])
 
     emit = [[0.0] * num_blocks for _ in range(num_cards)]
     for i, info in enumerate(card_infos):
@@ -769,6 +910,7 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
         num_i = info["number"]
         v_top = min(b[1] for b in vboxes)
         v_bot = max(b[3] for b in vboxes)
+        anchor_info = confirmed_anchor[i]
         for j, blk in enumerate(content_blocks):
             bbox = blk["bbox"]
             barea = max(1.0, _box_area(bbox))
@@ -800,11 +942,23 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
                     text_score = 2.5 * rev_cov
                 elif (
                     cov < 0.20
-                    and eff_len >= 12
+                    and eff_len >= 6
                     and best_text_owner_by_block[j] not in (-1, i)
-                    and best_text_cov_by_block[j] >= 0.58
+                    and best_text_cov_by_block[j] >= 0.50
                 ):
-                    text_score = -2.0
+                    text_score = -2.8
+                elif (
+                    cov < 0.15
+                    and rev_cov < 0.15
+                    and eff_len >= 8
+                    and anchor_score == 0.0
+                    and not blk["_opt_label"]
+                    and best_text_cov_by_block[j] < 0.25
+                    and len(_SNAP_CJK_CHAR_RE.findall(blk["_plain"])) >= 3
+                ):
+                    # Unmatched Chinese prose (split rubric, exam header, or student
+                    # handwritten notes) must outweigh a loose 100%-overlapping vision box (+2.4).
+                    text_score = -2.8
 
             # 3) 2D geometry signal (soft against vision vertical drift).
             overlap_frac = max(_box_inter_area(bbox, vb) / barea for vb in vboxes)
@@ -828,6 +982,17 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
             # Option-label blocks ("A.", "B.", ...) attach naturally to nearby choice cards.
             if blk["_opt_label"] and info["is_choice"] and (not page_splits or bcol in vcols) and y_dist <= 65.0:
                 geo_score += 0.8
+
+            # Pre-anchor guard: text blocks strictly above a card's confirmed "N."
+            # start block in the same column do not belong to this card.
+            if (
+                anchor_info is not None
+                and j < anchor_info[0]
+                and bcol == anchor_info[1]
+                and bbox[3] <= anchor_info[2] + 2.0
+                and text_score < 1.5
+            ):
+                geo_score -= 3.5
 
             # 4) Section heading barrier: avoid crossing a skipped section heading
             # when another card lies on the opposite side of that heading.
@@ -1101,14 +1266,21 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
                 if best not in assigned[i]:
                     assigned[i].append(best)
 
-        # Strictly enclosed unclaimed visual blocks belong to the card's block set.
+        # Strictly enclosed unclaimed visual blocks belong to the card's block set
+        # only when within both vertical and horizontal bounds (or when the card has
+        # an explicit figure cue), avoiding stray margin doodles.
         if assigned[i]:
+            min_x = min(b["bbox"][0] for b in assigned[i])
+            max_x = max(b["bbox"][2] for b in assigned[i])
+            has_fig_cue = bool(page_figs) or any(word in info["stem"] for word in ("如图", "下图", "图", "表"))
             for vb in visual_blocks:
                 if vb["seq"] in claimed_visuals or vb in assigned[i]:
                     continue
                 if page_splits and segment.column_of(page_splits, (vb["bbox"][0] + vb["bbox"][2]) / 2) not in cols:
                     continue
-                if vb["bbox"][1] >= top - 5.0 and vb["bbox"][3] <= bot + 5.0:
+                vertically_in = vb["bbox"][1] >= top - 5.0 and vb["bbox"][3] <= bot + 5.0
+                horizontally_in = vb["bbox"][0] >= min_x - 20.0 and vb["bbox"][2] <= max_x + 20.0
+                if vertically_in and (horizontally_in or has_fig_cue):
                     assigned[i].append(vb)
                     claimed_visuals.add(vb["seq"])
 
@@ -1209,7 +1381,7 @@ def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
         attach_block_geometry(obj, blocks)
         overlap_notes = _shared_block_notes(obj, blocks, idx)
     payload = json.dumps(obj, ensure_ascii=False)
-    cards, notes = parse_page(payload, paper, idx, previous, structured=True, allow_shared_regions=bool(blocks))
+    cards, notes = parse_page(payload, paper, idx, previous, structured=True, allow_shared_regions=True)
     source = "block" if blocks else "vision"
     for card in cards:
         card["_fast_source"] = source
