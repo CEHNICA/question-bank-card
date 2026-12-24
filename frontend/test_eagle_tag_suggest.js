@@ -93,12 +93,39 @@ describe("标签联想", () => {
     assert.match(render, /classList\.add\('hidden'\)/);
   });
 
-  it("点下拉时按标签编号贴，看题右栏不放置顶", () => {
+  it("点下拉时按标签编号贴，看题右栏不放置顶，且不再自动清掉未使用自定义标签", () => {
     assert.match(html, /data-tag-id="/);
     assert.match(html, /pickTagSuggestTarget\(query, tagSuggestMatches, tagSuggestHighlight\)/);
     assert.doesNotMatch(html, /id="pinnedTagsSection"/);
     assert.doesNotMatch(html, />常用</);
-    assert.match(html, /scheduleUnusedCustomTagSweep\(\)/);
+    assert.doesNotMatch(html, /scheduleUnusedCustomTagSweep\(\)/, "新建但暂未贴题的自定义标签不能被自动删除");
+  });
+
+  it("精确输入已有但暂未贴题的自定义标签时仍能命中，不会引导重复新建", () => {
+    const sandbox = {
+      questionsData: [],
+      currentActiveQuestionId: null,
+      selectedQuestionIds: new Set(),
+      tagCatalogue: [
+        { id: "c1", name: "2024年", kind: "custom", active: true, count: 0 },
+        { id: "k1", name: "2024年真题", kind: "knowledge", active: true, count: 0 },
+      ],
+    };
+    vm.runInNewContext(
+      "const TAG_SUGGEST_MAX = 12;\n" +
+        extractFunctions(
+          "currentQuestionTagIds",
+          "tagSearchKeys",
+          "matchTagByQuery",
+          "tagIsUnusedCustom",
+          "computeTagSuggestions"
+        ) +
+        "\nthis.computeTagSuggestions = computeTagSuggestions;",
+      sandbox
+    );
+    const exact = sandbox.computeTagSuggestions("2024年");
+    assert.equal(exact[0].id, "c1");
+    assert.equal(exact[0].kind, "custom");
   });
 });
 

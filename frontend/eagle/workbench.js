@@ -6308,7 +6308,7 @@
     function folderDescendantMenu(nodeId) {
       const node = folderNodeRegistry.get(nodeId);
       if (!node || !(node.children || []).length) return '';
-      const kind = node.type === 'tag' || node.sectionKind === 'tags' || node.id === 'group:knowledge' || node.id === 'group:method' ? 'tags'
+      const kind = node.type === 'tag' || node.sectionKind === 'tags' || node.id === 'group:knowledge' || node.id === 'group:method' || node.id === 'group:custom' ? 'tags'
         : node.type === 'custom' || node.sectionKind === 'custom' ? 'custom' : 'folders';
       const labels = treeExpandCollapseLabels(kind);
       const safeId = escapeInlineJsArg(nodeId);
@@ -7428,7 +7428,7 @@
         }
         html += '</div>';
       } else {
-        const groupIsTags = node.id === 'group:knowledge' || node.id === 'group:method';
+        const groupIsTags = node.id === 'group:knowledge' || node.id === 'group:method' || node.id === 'group:custom';
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         if (node.type === 'all' || node.type === 'group') {
@@ -7443,8 +7443,9 @@
           html += treeMenuItem('clean', '清理空文件夹', "cleanEmptyUserFolders('" + escapeInlineJsArg(node.id) + "'); hideEagleContextMenu();");
         }
         if (groupIsTags) {
-          const kind = node.id === 'group:method' ? 'method' : 'knowledge';
-          html += treeMenuItem('plus', '新建' + (kind === 'method' ? '方法' : '知识点') + '标签', "promptCreateTreeTag(null, '" + kind + "')");
+          const kind = node.id === 'group:method' ? 'method' : (node.id === 'group:custom' ? 'custom' : 'knowledge');
+          const kindName = kind === 'method' ? '方法' : (kind === 'custom' ? '自定义' : '知识点');
+          html += treeMenuItem('plus', '新建' + kindName + '标签', "promptCreateTreeTag(null, '" + kind + "')");
         }
         html += folderDescendantMenu(nodeId);
         html += '</div>';
@@ -10870,7 +10871,6 @@
       const ok = await assignTagsToQuestion(activeQ, [], [tagId]);
       if (ok) {
         showToast('已移除标签', 'success');
-        scheduleUnusedCustomTagSweep();
       }
     }
 
@@ -10912,7 +10912,7 @@
      * 免得后端没带这些字段时整个联想直接失效。
      */
     /** 拼音/别名匹配：查询串命中任意一个 key 即算匹配。 */
-    /** 没有题目再用的自建标签不参与联想，避免误建的「平行」压过「平行四边形」。 */
+    /** 没有题目再用的自建标签默认不参与模糊联想，避免误建的「平行」压过「平行四边形」；用户精确输入同名时仍会命中。 */
     function tagIsUnusedCustom(tag) {
       if (!tag || tag.system_key) return false;
       if (tag.kind && tag.kind !== 'custom') return false;
@@ -10933,7 +10933,10 @@
       const q = (query || '').trim().toLowerCase();
       const existing = currentQuestionTagIds();
       if (!q) return [];
-      const pool = tagCatalogue.filter(t => t.active !== false && !tagIsUnusedCustom(t));
+      const pool = tagCatalogue.filter(t => t.active !== false && (
+        !tagIsUnusedCustom(t)
+        || String(t.name || '').trim().toLowerCase() === q
+      ));
       const scored = [];
       pool.forEach(tag => {
         const name = String(tag.name || '').toLowerCase();
@@ -11035,6 +11038,14 @@
       const batchIds = selectedQuestionIds.size > 1 ? [...selectedQuestionIds] : null;
       const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
       if (!activeQ && !batchIds) { showToast('请先在中间列表选中一道题', 'error'); return; }
+      // 目录里已有同名标签（包括还没贴题的自定义标签）时直接贴它，别重复建到后端报唯一约束。
+      const existing = tagCatalogue.find(t => t && t.active !== false && String(t.name || '').trim() === name);
+      if (existing) {
+        if (batchIds) return await assignTagToQuestions(existing.id, batchIds);
+        const okExisting = await assignTagsToQuestion(activeQ, [existing.id], []);
+        if (okExisting) showToast(`已贴上标签「${existing.name}」`, 'success');
+        return okExisting;
+      }
 
       const buildBody = () => ({
         action: 'create_tag',
@@ -11581,9 +11592,9 @@
           const item = byId.get(curId);
           curId = item ? (item.parentId || null) : null;
         }
-      } else if (nodeId.startsWith('tag:') || nodeId === 'group:knowledge' || nodeId === 'group:method' || nodeId === 'section:tags') {
+      } else if (nodeId.startsWith('tag:') || isTagGroupNodeId(nodeId) || nodeId === 'section:tags') {
         folderTreeState.expanded.add('section:tags');
-        if (nodeId === 'group:knowledge' || nodeId === 'group:method') {
+        if (isTagGroupNodeId(nodeId)) {
           folderTreeState.expanded.add(nodeId);
         } else if (nodeId.startsWith('tag:')) {
           const tagId = nodeId.slice(4);
@@ -11594,7 +11605,7 @@
             folderTreeState.expanded.add('tag:' + id);
             const tag = byId.get(String(id));
             if (!tag) return;
-            folderTreeState.expanded.add(tag.kind === 'method' ? 'group:method' : 'group:knowledge');
+            folderTreeState.expanded.add(tagGroupIdForKind(tag.kind));
             (tag.parent_ids || []).forEach(pid => walkParents(pid, seen));
           };
           walkParents(tagId, new Set());
@@ -12130,6 +12141,23 @@
     }
 
     /** @param {{ includeEmpty?: boolean, tagIndexMap?: Map }} [opts] includeEmpty：主树标签区要显示零题标签，便于建层级 */
+    function tagKindLabel(kind) {
+      if (kind === 'method') return '解题方法';
+      if (kind === 'custom') return '自定义';
+      if (kind === 'legacy') return '历史遗留';
+      return '知识点';
+    }
+
+    function tagGroupIdForKind(kind) {
+      if (kind === 'method') return 'group:method';
+      if (kind === 'custom') return 'group:custom';
+      return 'group:knowledge';
+    }
+
+    function isTagGroupNodeId(nodeId) {
+      return nodeId === 'group:knowledge' || nodeId === 'group:method' || nodeId === 'group:custom';
+    }
+
     function buildTagTreeNodes(kind, opts) {
       const includeEmpty = !!(opts && opts.includeEmpty);
       const tagIndexMap = (opts && opts.tagIndexMap)
@@ -12318,46 +12346,188 @@
       }).join('') + '</div>';
     }
 
-    /** 标签已并入主文件夹树；侧栏底栏已撤，此函数保留为空操作以免旧调用报错。 */
-    /** 兼容旧调用：Eagle 侧栏不再提供标签地图入口，改走 ≡ 菜单的标签管理中心。 */
-    function promptCreateTreeTag(parentId, kindHint) {
+    /** 新建标签弹窗：统一替代浏览器原生 prompt，支持知识点 / 解题方法 / 自定义标签。 */
+    const tagCreateModalState = {
+      open: false,
+      parentId: '',
+      kind: 'knowledge',
+      levels: [],
+      mode: 'tree',
+      submitting: false
+    };
+
+    function setTagCreateModalError(message) {
+      const box = document.getElementById('tagCreateError');
+      if (!box) return;
+      const msg = String(message || '').trim();
+      box.textContent = msg;
+      box.classList.toggle('hidden', !msg);
+    }
+
+    function syncTagCreateModalUi() {
+      const st = tagCreateModalState;
+      document.querySelectorAll('#tagCreateKindOptions [data-tag-kind]').forEach(btn => {
+        const active = btn.dataset.tagKind === st.kind;
+        btn.className = 'h-9 rounded-md border px-2 text-xs font-medium cursor-pointer transition-colors '
+          + (active ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50');
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      document.querySelectorAll('#tagCreateLevelField [data-tag-level]').forEach(btn => {
+        const active = st.levels.includes(btn.dataset.tagLevel);
+        btn.className = 'h-7 rounded-md border px-2.5 text-[11px] font-medium cursor-pointer transition-colors '
+          + (active ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50');
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      const submit = document.getElementById('tagCreateSubmitBtn');
+      if (submit) {
+        submit.disabled = !!st.submitting;
+        submit.textContent = st.submitting ? '正在新建…' : '新建标签';
+        submit.classList.toggle('opacity-60', !!st.submitting);
+        submit.classList.toggle('cursor-wait', !!st.submitting);
+      }
+      const input = document.getElementById('tagCreateNameInput');
+      if (input) {
+        input.disabled = !!st.submitting;
+        input.placeholder = st.kind === 'custom' ? '例如：2024年、易错题' : (st.kind === 'method' ? '例如：分类讨论、数形结合' : '例如：函数图像、一次函数');
+      }
+    }
+
+    function handleTagCreateInputKeydown(event) {
+      if (!event) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submitTagCreateModal();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeTagCreateModal();
+      }
+    }
+
+    function selectTagCreateKind(kind) {
+      if (tagCreateModalState.parentId) return;
+      if (kind !== 'method' && kind !== 'knowledge' && kind !== 'custom') return;
+      tagCreateModalState.kind = kind;
+      setTagCreateModalError('');
+      syncTagCreateModalUi();
+    }
+
+    function toggleTagCreateLevel(level) {
+      if (level !== '初中' && level !== '高中') return;
+      const levels = tagCreateModalState.levels;
+      const idx = levels.indexOf(level);
+      if (idx >= 0) levels.splice(idx, 1);
+      else levels.push(level);
+      syncTagCreateModalUi();
+    }
+
+    function closeTagCreateModal() {
+      const modal = document.getElementById('tagCreateModal');
+      if (modal) modal.classList.add('hidden');
+      tagCreateModalState.open = false;
+      tagCreateModalState.submitting = false;
+      setTagCreateModalError('');
+    }
+
+    function openTagCreateModal(opts) {
       hideEagleContextMenu();
-      let kind = kindHint;
-      if (!kind && parentId) {
-        const parent = tagCatalogue.find(t => String(t.id) === String(parentId));
-        kind = parent ? parent.kind : '';
-      }
-      if (!kind) {
-        const pick = window.prompt('新建标签类型：输入「知识点」或「方法」', '知识点');
-        if (pick === null) return;
-        const raw = String(pick || '').trim();
-        kind = (raw === '方法' || raw === '解题方法' || raw === 'method') ? 'method' : 'knowledge';
-      }
-      if (kind !== 'method' && kind !== 'knowledge') kind = 'knowledge';
-      const name = window.prompt(parentId ? '子标签名称：' : '顶级标签名称：', '');
-      if (!name || !String(name).trim()) return;
-      const payload = {
-        action: 'create_tag',
-        name: String(name).trim(),
+      const options = opts || {};
+      const parentId = options.parentId ? String(options.parentId) : '';
+      const parent = parentId ? tagCatalogue.find(t => String(t.id) === parentId) : null;
+      let kind = options.kind ? String(options.kind) : '';
+      if (parent) kind = parent.kind;
+      if (kind !== 'method' && kind !== 'knowledge' && kind !== 'custom') kind = 'knowledge';
+      Object.assign(tagCreateModalState, {
+        open: true,
+        parentId,
         kind,
-        levels: ['高中'],
+        levels: [],
+        mode: options.mode === 'tag_manager' ? 'tag_manager' : 'tree',
+        submitting: false
+      });
+
+      const titleEl = document.getElementById('tagCreateModalTitle');
+      const subtitleEl = document.getElementById('tagCreateModalSubtitle');
+      const parentHint = document.getElementById('tagCreateParentHint');
+      const kindField = document.getElementById('tagCreateKindField');
+      if (titleEl) titleEl.textContent = parent ? '新建子标签' : '新建标签';
+      if (subtitleEl) subtitleEl.textContent = '名称可以自由填写，例如「2024年」「易错题」';
+      if (parentHint) {
+        if (parent) {
+          parentHint.textContent = '将作为「' + parent.name + '」的子标签 · 类型：' + tagKindLabel(parent.kind);
+          parentHint.classList.remove('hidden');
+        } else {
+          parentHint.textContent = '';
+          parentHint.classList.add('hidden');
+        }
+      }
+      if (kindField) kindField.classList.toggle('hidden', !!parent);
+      const input = document.getElementById('tagCreateNameInput');
+      if (input) input.value = '';
+      setTagCreateModalError('');
+      syncTagCreateModalUi();
+      const modal = document.getElementById('tagCreateModal');
+      if (modal) modal.classList.remove('hidden');
+      if (input) setTimeout(() => { try { input.focus(); } catch (_) {} }, 30);
+    }
+
+    async function submitTagCreateModal() {
+      const st = tagCreateModalState;
+      if (!st.open || st.submitting) return;
+      const input = document.getElementById('tagCreateNameInput');
+      const name = ((input && input.value) || '').trim();
+      if (!name) {
+        setTagCreateModalError('请先填写标签名称');
+        if (input) input.focus();
+        return;
+      }
+      const duplicate = tagCatalogue.find(t =>
+        t && t.active !== false && t.kind === st.kind && String(t.name || '').trim() === name
+      );
+      if (duplicate) {
+        setTagCreateModalError('已有同类型标签「' + name + '」，可在列表里直接选用');
+        if (input) input.focus();
+        return;
+      }
+      st.submitting = true;
+      setTagCreateModalError('');
+      syncTagCreateModalUi();
+      const ok = await mutateCatalogue({
+        action: 'create_tag',
+        name,
+        kind: st.kind,
+        levels: st.levels.slice(),
         aliases: [],
         description: '',
         color: '',
-        parent_ids: parentId ? [parentId] : [],
+        parent_ids: st.parentId ? [st.parentId] : [],
         related_method_ids: []
-      };
-      mutateCatalogue(payload).then(ok => {
-        if (!ok) return;
-        showToast('已新建标签「' + String(name).trim() + '」', 'success');
-        if (parentId) {
-          folderTreeState.expanded.add('section:tags');
-          folderTreeState.expanded.add(kind === 'method' ? 'group:method' : 'group:knowledge');
-          folderTreeState.expanded.add('tag:' + parentId);
-          writeExpandedFolderNodes();
-          renderFolderTree();
-        }
       });
+      st.submitting = false;
+      if (!ok) {
+        if (st.open) {
+          setTagCreateModalError('新建失败，请检查名称或稍后重试');
+          syncTagCreateModalUi();
+        }
+        return;
+      }
+      const createdKind = st.kind;
+      const createdParent = st.parentId;
+      const createdMode = st.mode;
+      closeTagCreateModal();
+      folderTreeState.expanded.add('section:tags');
+      folderTreeState.expanded.add(tagGroupIdForKind(createdKind));
+      if (createdParent) folderTreeState.expanded.add('tag:' + createdParent);
+      writeExpandedFolderNodes();
+      renderFolderTree();
+      if (createdMode === 'tag_manager') {
+        modalTagGroupKind = createdKind;
+        renderModalTags();
+      }
+      showToast('已新建标签「' + name + '」', 'success');
+    }
+
+    function promptCreateTreeTag(parentId, kindHint) {
+      openTagCreateModal({ parentId: parentId || '', kind: kindHint || '', mode: 'tree' });
     }
 
     async function promptAddParentForTag(tagId) {
@@ -14980,10 +15150,13 @@
       const tagIndexMap = typeof buildQuestionTagIndexMap === 'function' ? buildQuestionTagIndexMap() : null;
       const knowTags = buildTagTreeNodes('knowledge', { includeEmpty: true, tagIndexMap });
       const methTags = buildTagTreeNodes('method', { includeEmpty: true, tagIndexMap });
+      const customTags = buildTagTreeNodes('custom', { includeEmpty: true, tagIndexMap });
       const knowTagIds = tagCatalogue.filter(t => t.kind === 'knowledge' && t.active !== false).map(t => t.id);
       const methTagIds = tagCatalogue.filter(t => t.kind === 'method' && t.active !== false).map(t => t.id);
+      const customTagIds = tagCatalogue.filter(t => t.kind === 'custom' && t.active !== false).map(t => t.id);
       const knowQuestionCount = countQuestionsForTagIdSet(knowTagIds, tagIndexMap);
       const methQuestionCount = countQuestionsForTagIdSet(methTagIds, tagIndexMap);
+      const customQuestionCount = countQuestionsForTagIdSet(customTagIds, tagIndexMap);
       const tagsSectionMode = resolveFolderSortMode('section:tags');
       const tagSectionChildren = sortFolderTreeNodes([
         {
@@ -15007,6 +15180,17 @@
           createdAtMs: 0,
           createdLabel: '已贴题 ' + methQuestionCount + ' 道 · 方法标签 ' + methTagIds.length + ' 个',
           children: methTags
+        },
+        {
+          id: 'group:custom',
+          type: 'group',
+          label: '自定义',
+          icon: '\u{1F516}',
+          count: customQuestionCount,
+          tagKind: 'custom',
+          createdAtMs: 0,
+          createdLabel: '已贴题 ' + customQuestionCount + ' 道 · 自定义标签 ' + customTagIds.length + ' 个',
+          children: customTags
         }
       ], tagsSectionMode);
       roots.push({
@@ -15015,9 +15199,9 @@
         sectionKind: 'tags',
         label: '标签',
         icon: '\u{1F4D3}',
-        count: countQuestionsForTagIdSet(knowTagIds.concat(methTagIds), tagIndexMap),
+        count: countQuestionsForTagIdSet(knowTagIds.concat(methTagIds, customTagIds), tagIndexMap),
         actionLabel: '+',
-        actionTitle: '新建顶级标签（考点 ' + knowTagIds.length + ' · 方法 ' + methTagIds.length + '）',
+        actionTitle: '新建标签（知识点 ' + knowTagIds.length + ' · 方法 ' + methTagIds.length + ' · 自定义 ' + customTagIds.length + '）',
         actionCall: 'event.stopPropagation(); promptCreateTreeTag(null, null)',
         children: tagSectionChildren
       });
@@ -15248,11 +15432,12 @@
         ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
+      const isCustomTag = node.type === 'tag' && node.tagKind === 'custom';
       const activeCls = isActive
-        ? (isMethodTag ? 'bg-violet-50 text-violet-900 font-semibold' : 'bg-slate-100 text-slate-900 font-semibold')
+        ? (isMethodTag ? 'bg-violet-50 text-violet-900 font-semibold' : (isCustomTag ? 'bg-sky-50 text-sky-900 font-semibold' : 'bg-slate-100 text-slate-900 font-semibold'))
         : 'text-slate-600 hover:bg-slate-100';
       const countCls = isActive
-        ? (isMethodTag ? 'text-violet-700' : 'text-slate-700')
+        ? (isMethodTag ? 'text-violet-700' : (isCustomTag ? 'text-sky-700' : 'text-slate-700'))
         : 'text-slate-400';
       let tagDot = '';
       if (node.type === 'tag' && node.tagId) {
@@ -15260,7 +15445,7 @@
         if (meta && meta.color) {
           tagDot = '<span class="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-black/5" style="background:' + escapeHtml(meta.color) + '"></span>';
         } else {
-          tagDot = '<span class="w-1.5 h-1.5 rounded-full shrink-0 ' + (isMethodTag ? 'bg-violet-400' : 'bg-emerald-400') + '"></span>';
+          tagDot = '<span class="w-1.5 h-1.5 rounded-full shrink-0 ' + (isMethodTag ? 'bg-violet-400' : (isCustomTag ? 'bg-sky-500' : 'bg-emerald-400')) + '"></span>';
         }
       }
 
@@ -15270,6 +15455,7 @@
         '🌐': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
         '\u{1F3F7}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
         '\u{1F9E9}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        '\u{1F516}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
         '🔖': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
         '📁': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         '📂': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>'
@@ -17852,54 +18038,6 @@
       }
     }
 
-    let unusedTagSweepTimer = null;
-    let unusedTagSweeping = false;
-
-    function scheduleUnusedCustomTagSweep() {
-      if (unusedTagSweeping || unusedTagSweepTimer) return;
-      unusedTagSweepTimer = setTimeout(() => {
-        unusedTagSweepTimer = null;
-        void sweepUnusedCustomTags();
-      }, 400);
-    }
-
-    async function retireUnusedCustomTag(tag) {
-      if (!tagIsUnusedCustom(tag)) return false;
-      const impactRes = await fetch(
-        `${API_BASE}/api/library/tags/impact?action=delete_tag&tag_id=${encodeURIComponent(tag.id)}`,
-        { headers: { 'X-QB-Request': '1', 'Referer': window.location.href } }
-      );
-      if (!impactRes.ok) return false;
-      const impact = await impactRes.json();
-      if ((impact.question_count || 0) > 0) return false;
-      return mutateCatalogue({
-        action: 'delete_tag',
-        tag_id: tag.id,
-        impact_token: impact.token,
-        confirmed: true,
-        revision: typeof impact.revision === 'number' ? impact.revision : tagCatalogueRevision
-      });
-    }
-
-    async function sweepUnusedCustomTags() {
-      if (unusedTagSweeping || typeof tagCatalogue === 'undefined') return;
-      const pending = tagCatalogue.filter(tagIsUnusedCustom);
-      if (!pending.length) return;
-      unusedTagSweeping = true;
-      const removed = [];
-      try {
-        for (const tag of pending) {
-          const ok = await retireUnusedCustomTag(tag);
-          if (ok) removed.push(tag.name);
-        }
-      } finally {
-        unusedTagSweeping = false;
-      }
-      if (removed.length) {
-        showToast('已去掉没有题目使用的标签：' + removed.join('、'), 'info');
-      }
-    }
-
     async function reloadTagCatalogue() {
       try {
         const res = await fetch(`${API_BASE}/api/library/tags`, {
@@ -17942,7 +18080,6 @@
           group.tags.push({ id: t.id, name: t.name, color: group.color, useCount: t.count || 0, isPinned: !!t.favorite });
         });
         renderTagFilterDropdownList();
-        scheduleUnusedCustomTagSweep();
         return data;
       } catch (e) {
         console.warn('reloadTagCatalogue failed:', e);
@@ -17961,24 +18098,10 @@
     }
 
     function promptCreateNewTagInModal() {
-      const name = window.prompt('新标签名称：', '');
-      if (!name || !name.trim()) return;
-      const kind = (modalTagGroupKind === 'knowledge' || modalTagGroupKind === 'method') ? modalTagGroupKind : 'custom';
-      const levelInput = window.prompt('适用学段：初中 / 高中（直接回车 = 高中）', '高中');
-      const level = (levelInput || '').trim() === '初中' ? '初中' : '高中';
-      mutateCatalogue({
-        action: 'create_tag',
-        name: name.trim(),
-        kind,
-        levels: [level],
-        description: '',
-        color: '',
-        aliases: [],
-        parent_ids: [],
-        related_method_ids: []
-      }).then(ok => {
-        if (ok) showToast(`已新建标签「${name.trim()}」`, 'success');
-      });
+      const kind = (modalTagGroupKind === 'knowledge' || modalTagGroupKind === 'method' || modalTagGroupKind === 'custom')
+        ? modalTagGroupKind
+        : 'custom';
+      openTagCreateModal({ kind, mode: 'tag_manager' });
     }
 
     // 题有据社区站点地址：可在界面中配置并持久化到本地；默认指向正式社区域名。
