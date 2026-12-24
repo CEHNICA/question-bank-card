@@ -6,22 +6,24 @@
 
 **题卡人工或明确授权的 AI 审核「通过」后自动保存当前版本到题库，不需另点入库**；示例卷不进正式题库。`publish` 旧命令仍兼容，重复执行不新增版本。题库的「修改题目」可直接改题干、选项、题型和已有配图归属/删除，保存保留历史版与原卷，旧组卷不会被静默换版。
 
-## 快速结构化试卷（推荐：整页直出）
+## 快速结构化试卷：自动分流（软件整页直出 vs 助手亲自看图）
 
-用户发来照片/PDF 并要求快速整理成待核对题卡，且**已明确同意把原卷交给当前配置的看图模型**时，优先用整页直出：
+收到试卷照片/PDF 时，先静默运行 `tiyouju status --json`（MCP `status`）判断采用哪条路线，**绝不在用户未配置软件看图密钥时卡住逼用户填 Key**：
 
-```powershell
-tiyouju fast-intake <照片1> <照片2> ... --allow-cloud --json
-# 或 PDF：tiyouju fast-intake 卷子.pdf --allow-cloud --json
-```
+1. **路线 A（软件已配好看图模型，且用户明确同意把原卷发给该模型）**：优先走整页直出（快、省对话上下文、后台 2 并发）：
+   ```powershell
+   tiyouju fast-intake <照片1> <照片2> ... --allow-cloud --json
+   # 或 PDF：tiyouju fast-intake 卷子.pdf --allow-cloud --json
+   ```
+   MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
+2. **路线 B（软件未配看图模型 / 0 软件密钥 / 用户希望豆包、WorkBuddy 等当前助手亲自看图 / 复杂教辅）**：直接走下方「自主探查与直录切题」——`upload --parse-mode manual`（或有 MinerU 且获云授权时 `--parse-mode mineru --scan-only --wait`）→ `pages --grid`（+ 可选 `blocks`）亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）一次直录为待核对黄卡，有 MinerU/本地版面块时自动纯本机把粗框和配图吸附到高精度块上。
 
-MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
-
-- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**。只有待核对题卡，**不自动通过、不自动入库**。
+路线 A 细节：
+- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**。只有待核对题卡，**不自动通过、不自动入库**。
 - 必须模型支持看图且已测试通过；必须先得到用户本次云上传授权（不能拿已有密钥当授权）。密钥由用户在软件里填，不索要、不打印 token。
 - `--parse-mode auto` 默认按 `/api/status` 的 MinerU 可用状态选择 `mineru` 或 `native`；MinerU 不可用或扫描件更适合纯视觉时显式 `--parse-mode native`。教材/讲义加 `--book`。
 - 结果先读 `fast.strategy`、`fast.flagged`、`fast.reread`、`todo_numbers`、`elapsed_seconds` 与 `job.calls`。`flagged`/`todo_numbers` 里的题优先用 `cards --filter todo --json` 与 `show` 对照原卷；改字一次写全 `batch-fix`，配图按需处理。
-- 超时或暂停返回 `done:false`，再跑 `tiyouju fast-intake --paper <试卷> --allow-cloud --json`；失败可加 `--budget` 从已完成页续跑。已有所述题卡或其它录题任务不会覆盖。
+- 超时或暂停返回 `done:false`，再跑 `tiyouju fast-intake --paper <试卷> --allow-cloud --json`；失败可加 `--budget` 从已完成页续跑。已有题卡或其它录题任务不会覆盖。
 - 旧版没有 `fast-intake`/`fast_intake_paper` 时，才回退到下面的上传、切题、逐题核对流程。
 
 ## 录卷默认偏好与例外询问（减少前置打断）
@@ -83,7 +85,7 @@ tiyouju publish latest
    - `tiyouju pages <paper> --pages 0-3 --grid`：导出高清原页 JPG（`--grid` 在副本上叠加 `0–1000` 归一化坐标网格，不污染原页缓存）。
    - `tiyouju blocks <paper> --pages 0-3 --json`：直接获取 MinerU 或本地文字 PDF 的块序号、`type`、`bbox`、文字及 `table_markdown`，结合视觉观察归纳本题集的切题边界（跳过思路/答案/引言区）。
 3. **双轨批量落库（`tiyouju cut` / `cut_questions`）**：
-   - **直录轨（跳过内置 OCR）**：若助手已直接从原页图/块看清题面，传入 `stem`（及可选 `options`/`answer`/`analysis`/`figures`/`section`/`group_title`），题卡直接落库为 `body_mode="text"`、`text_source="assistant"`、`edited=True`、`state="yellow"`（绝不自动打勾或入库），绕过内置读题队列。
+   - **直录轨（跳过内置 OCR）**：若助手已直接从原页图/块看清题面，传入 `stem`（及可选 `options`/`answer`/`analysis`/`figures`/`section`/`group_title`），题卡直接落库为 `body_mode="text"`、`text_source="assistant"`、`edited=True`、`state="yellow"`（绝不自动打勾或入库），绕过内置读题队列。若原卷已有 MinerU 或本地文字版面块，建议加 `--snap-blocks`（MCP `snap_blocks=true`）：助手只需提供大概坐标框与文字，后端纯本机自动把题框与配图吸附到高精度版面块上（不重调模型改写文字）。
    - **切图轨（可选回交内置 OCR）**：若只让助手切框、希望交给软件内置模型读文字，不传 `stem` 即可落库为 `body_mode="source_image"`，随后调用 `tiyouju read-cuts <paper>` 提交内置看题队列。
 4. **局部调整、安全重切与撤销**：
    - 局部微调使用 `tiyouju layout <regions|renumber|split|merge|undo>`。

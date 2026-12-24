@@ -131,9 +131,12 @@ def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, di
 
 
 CORE_INSTRUCTIONS = (
-    "题有据。快速结构化试卷优先 fast_intake_paper(paths=[...], allow_cloud=true)（需要使用者明确云授权；"
-    "先读 skill_guide(topic='fast')）；按需用 capabilities 查询当前工具和版本。"
-    "读题用 locate_question，批改用 read_onenote_note，录题前先读 intake。"
+    "题有据。录卷先静默查 status 自动分流（不逼用户填 Key）："
+    "① 软件已配好看图模型且用户同意云处理 → 优先 fast_intake_paper(paths=[...], allow_cloud=true) 整页直出；"
+    "② 软件未配看图模型、用户要你亲自看图或复杂教辅 → 直接走助手看图直录："
+    "upload_paper(parse_mode='manual' 或配了 MinerU 时 scan_only=true) → get_paper_pages(grid=true) (+ 可选 get_paper_blocks) → "
+    "自己看图后 cut_questions(带 stem/options/regions/figures，有块可加 snap_blocks=true 本地对齐高精度框)。"
+    "按需用 capabilities 查询当前工具和版本。读题用 locate_question，批改用 read_onenote_note，录题前先读 intake/fast。"
     "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
     "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
 )
@@ -141,11 +144,18 @@ CORE_INSTRUCTIONS = (
 
 MCP_INSTRUCTIONS = (
     "遇到版本差异先用 capabilities 按当前档位查找可用工具。lan_status 只读检查局域网，不能代开共享。\n"
-    "整页直出快速结构化（推荐，4 页 19 题约 2–4 分钟）：先 skill_guide(topic='fast')，然后 "
-    "fast_intake_paper(paths=[...], allow_cloud=true)（须先得到使用者明确云授权；已有 scan-only 试卷可传 paper 续跑/等待）。"
-    "它一次完成上传、块引导整页单遍直出、规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计；"
-    "只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) 对照原卷核对，"
-    "batch_fix_cards 一次改字，set_figures 处理配图，最后由使用者确认后再 approve_cards / publish_paper。\n"
+    "录卷先静默调用 status 自动选择两条等价主路线（绝不在用户没配软件 API Key 时卡死逼用户填 Key）：\n"
+    "【路线 A：软件内置看图模型整页直出（软件已配好看图模型、想省对话上下文与提速，4 页约 2.5–3 分钟）】"
+    "先 skill_guide(topic='fast')，再调用 fast_intake_paper(paths=[...], allow_cloud=true)（须先得到使用者明确云授权；"
+    "已有 scan-only 试卷可传 paper 续跑/等待）。它一次完成上传、块引导整页单遍直出、规则后处理和黄卡局部放大重读，"
+    "返回待核对题卡、疑点列表和调用统计；只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) "
+    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，最后由使用者确认后再 approve_cards / publish_paper。\n"
+    "【路线 B：由你（当前助手）亲自看图直录（软件未配看图 Key / 0 额外 API 费用 / 用户要求你亲自看图 / 复杂教辅）】"
+    "upload_paper(paths=[...], parse_mode='manual')（纯本机零云上传；若配了 MinerU 且获云授权可传 parse_mode='mineru', scan_only=true, allow_cloud=true 只扫高精度块）"
+    " → wait_paper → get_paper_pages(paper, pages='0-3', grid=true) 查看带 0–1000 网格的高清原页图（可选 get_paper_blocks 看版面块）"
+    " → 你自己看完图直接调用 cut_questions(questions=[...], snap_blocks=true) 批量直录 stem/options/question_type/regions/figures；"
+    "传入 stem 直接落库为 text_source=assistant 待核对黄卡（跳过内置 OCR 队列），原卷有 MinerU/本地版面块时 snap_blocks=true 会纯本机把你的粗框与配图吸附到高精度块上。"
+    "局部微调用 edit_question_layout；后续核对/清图/入库与路线 A 完全一致。\n"
     "旧版没有 fast_intake_paper 时再走下面的上传与一屏流水线：整卷快录先 skill_guide(topic='fast')，然后 "
     "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
     "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
@@ -1308,7 +1318,8 @@ MCP_TOOLS = [
     ),
     (
         "cut_questions",
-        "助手批量切分题卡，支持双轨：传入 stem 直接跳过OCR录为文字题；不传 stem 存为原图题卡（可后续调 read_cut_questions）。支持安全重切 replace_scope。",
+        "助手批量切分题卡（适合当前助手亲自看图直录，无需软件看图 Key），支持双轨：传入 stem 直接跳过OCR录为文字题；不传 stem 存为原图题卡（可后续调 read_cut_questions）。"
+        "原卷已有 MinerU/本地版面块时可传 snap_blocks=true 纯本机把粗框与配图吸附到版面块。支持安全重切 replace_scope。",
         _schema(
             {
                 "paper": PAPER,
@@ -1316,6 +1327,10 @@ MCP_TOOLS = [
                     "type": "array",
                     "description": "1–500 道待建题卡：每项需包含 regions:[{page_idx, bbox}]；可选 figures/confirm_no_figure/number/group_id/group_title/section/source_kind/question_type/stem/options/answer/analysis/origin",
                     "items": {"type": "object"},
+                },
+                "snap_blocks": {
+                    "type": "boolean",
+                    "description": "默认 false；为 true 且原卷已有 MinerU/本地版面块时，纯本机把助手给的粗框与配图自动吸附到高精度版面块（不重调模型改写文字）",
                 },
                 "replace_scope": {
                     "type": "string",
@@ -2020,6 +2035,7 @@ def mcp_call(
             "layout_revision": resp.get("layout_revision"),
             "operation_id": (resp.get("operation") or {}).get("id"),
             "already_applied": bool(resp.get("already_applied")),
+            "snapped_questions": int(((resp.get("operation") or {}).get("after_snapshot") or {}).get("snapped_questions") or 0),
             "created_ids": resp.get("created_ids") or [],
             "replaced_ids": resp.get("replaced_ids") or [],
             "skipped_protected": resp.get("skipped_protected") or [],

@@ -225,6 +225,8 @@ def cmd_cut(client: Client, args) -> dict:
             raise CliError("--replace-question-ids 需要逗号分隔的整数题目 ID") from None
     if getattr(args, "layout_revision", None) is not None:
         body["layout_revision"] = args.layout_revision
+    if getattr(args, "snap_blocks", False):
+        body["snap_blocks"] = True
     body.setdefault("agent", client.agent)
 
     resp = client.post(f"/api/papers/{paper['id']}/agent-cut", body)

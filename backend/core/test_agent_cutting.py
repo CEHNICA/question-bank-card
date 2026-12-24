@@ -433,6 +433,87 @@ class AgentCuttingBackendTests(TestCase):
         self.assertTrue(Question.objects.filter(pk=draft_card.pk).exists())
         self.assertFalse(Question.objects.filter(pk=rdata["created_ids"][0]).exists())
 
+    def test_apply_cuts_snap_blocks_snaps_rough_regions_and_figures_without_rewriting_text(self):
+        pdf = _make_pdf_bytes(
+            [["1. 已知集合 A={1,2}，如图求交集。", "A. 1 B. 2 C. 3 D. 4", "2. 求函数 f(x)=x^2 的最小值。"]]
+        )
+        resp = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("snap.pdf", pdf)},
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 201)
+        paper = Paper.objects.get(pk=resp.json()["paper"]["id"])
+        Block.objects.filter(paper=paper).delete()
+        Block.objects.create(
+            paper=paper,
+            seq=1,
+            type="text",
+            page_idx=0,
+            bbox=[80, 90, 620, 155],
+            text="1. 已知集合 A={1,2}，如图求交集。",
+        )
+        Block.objects.create(
+            paper=paper, seq=2, type="text", page_idx=0, bbox=[80, 160, 620, 205], text="A. 1 B. 2 C. 3 D. 4"
+        )
+        Block.objects.create(paper=paper, seq=3, type="image", page_idx=0, bbox=[650, 95, 890, 195], text="")
+        Block.objects.create(
+            paper=paper, seq=4, type="text", page_idx=0, bbox=[80, 250, 720, 315], text="2. 求函数 f(x)=x^2 的最小值。"
+        )
+
+        # Invalid snap_blocks type rejected cleanly.
+        bad = self.client.post(
+            f"/api/papers/{paper.pk}/agent-cut",
+            data=json.dumps(
+                {
+                    "snap_blocks": "yes",
+                    "questions": [{"regions": [{"page_idx": 0, "bbox": [60, 80, 920, 220]}], "stem": "test"}],
+                }
+            ),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Rough assistant-drawn regions & figure box snapped tightly to MinerU/local blocks while preserving text.
+        cut_resp = self.client.post(
+            f"/api/papers/{paper.pk}/agent-cut",
+            data=json.dumps(
+                {
+                    "snap_blocks": True,
+                    "agent": "豆包助手",
+                    "questions": [
+                        {
+                            "number": 1,
+                            "question_type": "single_choice",
+                            "regions": [{"page_idx": 0, "bbox": [65, 80, 915, 225]}],
+                            "figures": [{"page_idx": 0, "slot": "stem", "bbox": [640, 105, 880, 205]}],
+                            "stem": "已知集合 $A=\\{1,2\\}$，如图求交集。",
+                            "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+                        },
+                        {
+                            "number": 2,
+                            "question_type": "free_response",
+                            "regions": [{"page_idx": 0, "bbox": [65, 240, 910, 340]}],
+                            "stem": "求函数 $f(x)=x^2$ 的最小值。",
+                        },
+                    ],
+                }
+            ),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(cut_resp.status_code, 200, cut_resp.json())
+        q1 = Question.objects.get(paper=paper, number=1)
+        q2 = Question.objects.get(paper=paper, number=2)
+        self.assertEqual(q1.regions[0]["bbox"], [80.0, 90.0, 890.0, 205.0])
+        self.assertEqual(q1.figures[0]["bbox"], [650.0, 95.0, 890.0, 195.0])
+        self.assertEqual(q2.regions[0]["bbox"], [80.0, 250.0, 720.0, 315.0])
+        self.assertEqual(q1.stem, "已知集合 $A=\\{1,2\\}$，如图求交集。")
+        self.assertEqual(q1.text_source, "assistant")
+        self.assertEqual(q1.state, Question.State.YELLOW)
+        self.assertFalse(q1.approved)
+
 
 @override_settings(STATIC_URL="/static/")
 class AgentCuttingCliAndMcpTests(LiveServerTestCase):

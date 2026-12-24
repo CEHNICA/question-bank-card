@@ -374,6 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
     cut_p.add_argument("--analysis", help="原卷参考解析")
     cut_p.add_argument("--origin", help="题源")
     cut_p.add_argument(
+        "--snap-blocks",
+        action="store_true",
+        help="若原卷已有 MinerU/本地版面块，自动把助手提供的粗框与配图吸附到版面块（纯本机对齐，不重调模型）",
+    )
+    cut_p.add_argument(
         "--replace-scope",
         choices=["none", "page", "group", "paper", "question_ids"],
         default="none",

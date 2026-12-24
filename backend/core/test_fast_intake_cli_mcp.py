@@ -416,6 +416,59 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         self.assertIn("没有可处理的页面", str(caught.exception))
         sleep_empty.assert_not_called()
 
+    def test_assistant_vision_routing_and_cut_snap_blocks_cli_mcp(self):
+        # MCP instructions & core instructions must clearly route assistant-eyes direct cut
+        # without forcing an app-side vision API key.
+        self.assertIn("cut_questions", tiyouju.mcp.CORE_INSTRUCTIONS)
+        self.assertIn("snap_blocks=true", tiyouju.mcp.CORE_INSTRUCTIONS)
+        self.assertIn("路线 B", tiyouju.mcp.MCP_INSTRUCTIONS)
+        self.assertIn("snap_blocks=true", tiyouju.mcp.MCP_INSTRUCTIONS)
+        cut_tool = next(tool for tool in tiyouju.mcp.MCP_TOOLS if tool[0] == "cut_questions")
+        self.assertIn("snap_blocks", cut_tool[2]["properties"])
+
+        captured: list[tuple[str, dict]] = []
+
+        class _CutClient:
+            agent = "豆包"
+
+            def get(self, path: str, timeout: int = 30):
+                if path == "/api/papers":
+                    return {"papers": [{"id": PAPER_ID, "name": "test.pdf", "pages": [{"page_idx": 0}]}]}
+                raise AssertionError(path)
+
+            def post(self, path: str, body: dict | None = None, timeout: int = 30):
+                captured.append((path, dict(body or {})))
+                return {
+                    "paper": {"id": PAPER_ID, "name": "test.pdf", "status": "ready", "pages": [{"page_idx": 0}]},
+                    "layout_revision": 2,
+                    "operation": {"id": 9, "after_snapshot": {"snapped_questions": 1}},
+                    "created_ids": [101],
+                    "replaced_ids": [],
+                    "skipped_protected": [],
+                    "questions": [{"id": 101, "number": 1, "stem": "hello"}],
+                }
+
+        client = _CutClient()
+        mcp_res, _ = tiyouju.mcp_call(
+            client,
+            "cut_questions",
+            {
+                "paper": PAPER_ID,
+                "snap_blocks": True,
+                "questions": [{"regions": [{"page_idx": 0, "bbox": [50, 50, 900, 200]}], "stem": "hello"}],
+            },
+        )
+        self.assertEqual(captured[-1][0], f"/api/papers/{PAPER_ID}/agent-cut")
+        self.assertTrue(captured[-1][1]["snap_blocks"])
+        self.assertEqual(mcp_res["snapped_questions"], 1)
+
+        cli_args = tiyouju_cli.build_parser().parse_args(
+            ["cut", PAPER_ID, "--region", "0:50,50,900,200", "--stem", "hello", "--snap-blocks", "--json"]
+        )
+        self.assertTrue(cli_args.snap_blocks)
+        tiyouju_cli.cmd_cut(client, cli_args)
+        self.assertTrue(captured[-1][1]["snap_blocks"])
+
 
 if __name__ == "__main__":
     unittest.main()

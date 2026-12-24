@@ -21,7 +21,7 @@ from typing import Any
 from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
 
-from . import figure_policy, library, prose, qtypes, question_layout
+from . import figure_policy, intake_fast, library, prose, qtypes, question_layout
 from .models import Paper, PublishedQuestion, Question, QuestionDeletionBatch, QuestionGroup, QuestionLayoutOperation
 from .pipeline import candidates_in
 from .textnorm import fix_symbols
@@ -324,6 +324,10 @@ def apply_cuts(
     has_revision = "layout_revision" in normalized_payload and normalized_payload["layout_revision"] is not None
     requested_revision = question_layout._revision(normalized_payload) if has_revision else None
     agent_name = library.agent_name(normalized_payload.get("agent"))
+    raw_snap = normalized_payload.get("snap_blocks", False)
+    if not isinstance(raw_snap, bool):
+        raise question_layout.LayoutError("snap_blocks 只能是 true 或 false。")
+    snap_blocks = raw_snap
 
     try:
         with transaction.atomic():
@@ -400,8 +404,61 @@ def apply_cuts(
                         "text_fields": text_fields,
                         "question_type": text_fields["question_type"] if text_fields else raw_type,
                         "origin": text_fields["origin"] if text_fields else prose.clean_origin(raw_origin),
+                        "snap_flags": [],
                     }
                 )
+
+            # 1.5 可选本地版面块吸附：助手看图直录时给粗框，利用已有 MinerU/本地版面块收紧题框与配图，不调用模型
+            snapped_questions = 0
+            if snap_blocks and incoming_pages:
+                blocks_by_page: dict[int, list[dict]] = {}
+                for row in paper.blocks.filter(page_idx__in=incoming_pages).values(
+                    "seq", "page_idx", "type", "text", "bbox", "html"
+                ):
+                    blocks_by_page.setdefault(row["page_idx"], []).append(row)
+                for page_idx in sorted(incoming_pages):
+                    page_blocks = blocks_by_page.get(page_idx)
+                    if not page_blocks:
+                        continue
+                    snap_cards: list[dict] = []
+                    snap_specs: list[dict] = []
+                    for batch_idx, spec in enumerate(prepared_specs):
+                        if not any(region["page_idx"] == page_idx for region in spec["regions"]):
+                            continue
+                        tf = spec["text_fields"] or {}
+                        snap_cards.append(
+                            {
+                                "number": spec["number"] if spec["number"] is not None else batch_idx + 1,
+                                "section": spec["section"],
+                                "question_type": spec["question_type"],
+                                "stem": tf.get("stem", ""),
+                                "options": dict(tf.get("options") or {}),
+                                "regions": deepcopy(spec["regions"]),
+                                "figures": deepcopy(spec["figures"]),
+                                "_fast_source": "vision",
+                                "_snap_flags": [],
+                            }
+                        )
+                        snap_specs.append(spec)
+                    if not snap_cards:
+                        continue
+                    snap_result = intake_fast.snap_page_to_blocks(snap_cards, page_idx, page_blocks)
+                    snapped_questions += int(snap_result.get("snapped") or 0)
+                    for spec, card in zip(snap_specs, snap_cards):
+                        spec["regions"] = card["regions"]
+                        if not spec["confirm_no_figure"]:
+                            spec["figures"] = [
+                                {
+                                    "slot": fig.get("slot") or "stem",
+                                    "page_idx": fig["page_idx"],
+                                    "bbox": fig["bbox"],
+                                    "source": fig.get("source") or "manual",
+                                }
+                                for fig in (card.get("figures") or [])
+                                if isinstance(fig, dict) and fig.get("bbox")
+                            ]
+                        if card.get("_snap_flags"):
+                            spec["snap_flags"] = list(dict.fromkeys([*spec["snap_flags"], *card["_snap_flags"]]))
 
             # 2. 处理 replace_scope：先隔离受保护题卡，再软删除可替换草稿
             candidates, scope_name = _select_replace_candidates(paper, normalized_payload, incoming_pages)
@@ -518,10 +575,17 @@ def apply_cuts(
                     state=Question.State.YELLOW,
                     approved=False,
                     color_index=question_layout.choose_color(paper.pk, spec["regions"]),
-                    flags=(
-                        ([library.TEXT_DIRECT_FLAG] + ([] if spec["regions"] else [library.NO_REGION_FLAG]))
-                        if is_direct_text
-                        else ["原图题范围已由助手切分保存，请对照原卷核对；如需识读可提交识读队列。"]
+                    flags=list(
+                        dict.fromkeys(
+                            [
+                                *(
+                                    ([library.TEXT_DIRECT_FLAG] + ([] if spec["regions"] else [library.NO_REGION_FLAG]))
+                                    if is_direct_text
+                                    else ["原图题范围已由助手切分保存，请对照原卷核对；如需识读可提交识读队列。"]
+                                ),
+                                *(spec.get("snap_flags") or []),
+                            ]
+                        )
                     ),
                 )
                 created_rows.append(question)
@@ -536,6 +600,7 @@ def apply_cuts(
             operation.after_snapshot = {
                 "questions": [question_layout.snapshot(row) for row in changed_rows],
                 "skipped_protected": skipped_protected,
+                "snapped_questions": snapped_questions,
                 "no_change": False,
             }
             operation.after_fingerprints = {str(row.pk): question_layout.fingerprint(row) for row in changed_rows}

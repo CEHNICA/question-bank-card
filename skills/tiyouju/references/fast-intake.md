@@ -21,7 +21,7 @@ CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
 ## 前提与边界
 
 - **必须明确云授权**：CLI 加 `--allow-cloud`，MCP 传 `allow_cloud=true`。这一步等价于用户同意把原卷照片/PDF 发送给当前配置的看图模型；没授权会停在待确认，不会偷偷上传。
-- **模型必须支持看图**：先在题有据软件「API 配置」里配置并测试通过。CLI/MCP 只检查 `ready` 与 `vision`，**不要向用户索要密钥或输出 token**。
+- **模型必须支持看图（未配时改走助手亲自看图）**：`fast-intake` / `fast_intake_paper` 调用的是题有据软件「API 配置」里配好的看图模型（CLI/MCP 只检查 `ready` 与 `vision`，**不要向用户索要密钥或输出 token**）。如果软件未配看图模型，或者用户希望由当前助手（豆包 / WorkBuddy 等）亲自看图以省去软件 API 费用，**不要卡住催用户填 Key**——直接改走 `upload --parse-mode manual`（或有 MinerU 且获云授权时 `--parse-mode mineru --scan-only --wait`）→ `pages --grid` 亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）批量直录，详见 [录题与审核](intake-review.md#自主探查与直录切题agent-first)。
 - **只生成待核对题卡**：`fast-intake` / `fast_intake_paper` 不会自动 `approve`，也不会自动 `publish` 入库。核对完、并按与用户的约定确认后，才做收尾。
 - 一份资料有题卡后不会重复跑；已暂停/失败的 fast 任务会自动续跑；同一份试卷的其它录题任务不会覆盖。
 - 单次页数上限以接口 `max_pages` 为准（默认 40 页），超了请让用户拆分后分卷处理。

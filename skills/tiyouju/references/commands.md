@@ -366,7 +366,7 @@ tiyouju layout undo latest --json
 - `confirm_paper_structure(paper)`：`needs_grouping` 时确认题号重启的资料属于同一份（重复题号分属不同题组）继续切题；多份资料要拆分交用户。
 - `get_paper_pages(paper, pages, grid=false)`：导出原页高清图（单次最多附加 8 张），`grid=true` 时叠加 `0–1000` 归一化网格。
 - `get_paper_blocks(paper, pages)`：返回 MinerU/本地文字版面块及 `bbox`、`table_markdown` 与 `structure`。
-- `cut_questions(paper, questions, replace_scope="none", ...)`：助手批量切题，双轨支持直接录入文字或保留原图；严格保护已通过/已入库/已编辑题卡，支持撤销。
+- `cut_questions(paper, questions, snap_blocks=false, replace_scope="none", ...)`：助手批量切题（适合助手亲自看图直录，无需软件看图 Key），双轨支持直接录入文字或保留原图；原卷已有版面块时 `snap_blocks=true` 自动纯本机把粗框与配图吸附到版面块；严格保护已通过/已入库/已编辑题卡，支持撤销。
 - `edit_question_layout(paper, action="regions"|"renumber"|"split"|"merge"|"undo", ...)`：微调原卷范围、改号、拆合或撤销布局/批量切题操作。
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
 - `list_cards(paper, filter, summary)`、`show_card(paper, card | cards)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要；`cards` 数组一次看多道题（如 `cards=["3","5","12"]`，试卷详情只查一次，图片一并返回）
