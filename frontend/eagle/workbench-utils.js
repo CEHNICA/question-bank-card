@@ -922,14 +922,6 @@
         <div class="px-3 py-1.5 text-[11px] font-bold text-slate-700 border-b border-slate-100 bg-slate-50/80 rounded-t-lg">列表</div>
         <div class="p-1 space-y-0.5">
           ${questionSortMenuBlock()}
-          <div class="my-1 border-t border-slate-100"></div>
-          <div
-            onclick="hideEagleContextMenu(); setTimeout(() => window.TugFeedback?.captureNow?.('context-menu'), 40);"
-            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors text-xs font-medium"
-          >
-            <span>📷</span>
-            <span>反馈截图</span>
-          </div>
         </div>
       `;
       positionEagleContextMenu(menuEl, e, 240, 220);

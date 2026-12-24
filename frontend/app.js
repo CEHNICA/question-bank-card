@@ -8773,7 +8773,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     settingsLan: "让同一 Wi-Fi 下的手机、平板用浏览器看题库、搜题、组卷和导出；默认关闭，只在这台电脑上能开。",
     settingsPlugins: "按需开启或免费安装官方扩展模块；未启用的插件不占用界面空间。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
-    settingsFeedback: "随手把有问题的界面截进反馈箱，攒好后统一写几句说明发给作者或导出发给其他人。",
+    settingsFeedback: "在设置里统一反馈：写下问题、附上截图，再发给作者或导出。",
     settingsAbout: "题有据在这一台电脑上运行，数据不出这台电脑。"
   };
 

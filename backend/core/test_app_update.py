@@ -226,6 +226,54 @@ class OfficialUpdateTests(SimpleTestCase):
         written_exe = self.root / "TiYouJu-Setup-9.9.9.exe"
         self.assertEqual(written_exe.read_bytes(), installer)
 
+    def test_a_transient_chunk_failure_is_retried_instead_of_failing_the_download(self):
+        installer = bytes((i % 251) for i in range(150_000))
+        digest = hashlib.sha256(installer).hexdigest()
+        flaky_range = "bytes=32768-65535"
+        failures = {"count": 0}
+        lock = threading.Lock()
+
+        def ranged_open(request, timeout):
+            path = urlparse(request.full_url).path
+            if path != "/download/installer":
+                return _response_for(request.full_url, "9.9.9", installer, digest)
+            range_hdr = request.headers.get("Range") or ""
+            if range_hdr == flaky_range:
+                with lock:
+                    failures["count"] += 1
+                    if failures["count"] <= 5:
+                        raise TimeoutError("transient connection reset")
+            match = re.match(r"^bytes=(\d+)-(\d+)$", range_hdr)
+            self.assertIsNotNone(match)
+            start = int(match.group(1))
+            end = min(len(installer) - 1, int(match.group(2)))
+            slice_bytes = installer[start : end + 1]
+            return _Body(
+                slice_bytes,
+                request.full_url,
+                status=206,
+                headers={"Content-Range": f"bytes {start}-{end}/{len(installer)}"},
+            )
+
+        with (
+            patch.dict(app_update.os.environ, {"TEMP": str(self.root), "TMP": str(self.root)}),
+            patch.object(app_update, "_DOWNLOAD_CHUNK_BYTES", 32_768),
+            patch.object(app_update, "_READ_BLOCK_BYTES", 8_192),
+            patch.object(app_update, "_CHUNK_RETRY_BASE_SECONDS", 0),
+            patch.object(app_update.urllib.request, "urlopen", side_effect=ranged_open),
+            patch.object(app_update.subprocess, "Popen") as launched,
+            patch.object(app_update.os, "name", "nt"),
+        ):
+            start_resp = self.client.post("/api/update/download/start", HTTP_X_QB_REQUEST="1")
+            self.assertEqual(start_resp.status_code, 200)
+            progress = self.wait_for_update()
+
+        self.assertGreaterEqual(failures["count"], 6)
+        self.assertEqual(progress["status"], "ready", progress)
+        self.assertEqual(progress["bytes_downloaded"], len(installer))
+        self.assertEqual((self.root / "TiYouJu-Setup-9.9.9.exe").read_bytes(), installer)
+        launched.assert_not_called()
+
     def test_cached_verified_installer_skips_redownload_and_launches_visible_autostart(self):
         installer = b"cached-official-installer-9.9.9"
         digest = hashlib.sha256(installer).hexdigest()

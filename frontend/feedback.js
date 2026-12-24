@@ -400,20 +400,14 @@
     if (!doc?.body) return;
     const pathname = String(root.location?.pathname || "");
     const isSettingsPage = pathname === "/settings";
-    // 白板始终为全屏沉浸画布，绝不挂右下角悬浮小相机遮挡板书与数位笔操作（改由更多菜单与快捷键进入）。
-    const isWhiteboardPage = /^\/whiteboard(?:\/|$)/.test(pathname);
-    const slots = Array.from(doc.querySelectorAll("[data-feedback-trigger-slot]"));
-    if (slots.length) {
+    // 反馈入口只保留在 设置→反馈 面板内：不在任何业务页面挂载悬浮小相机或触发按钮。
+    if (isSettingsPage) {
+      const slots = Array.from(doc.querySelectorAll("[data-feedback-trigger-slot]"));
       for (const slot of slots) {
         if (!slot.querySelector("[data-feedback-trigger]")) {
           slot.appendChild(buildTriggerNode(doc));
         }
       }
-    } else if (!isSettingsPage && !isWhiteboardPage && !state.dom.cornerDock) {
-      const dock = el(doc, "div", "tug-fb-corner-dock");
-      dock.appendChild(buildTriggerNode(doc));
-      doc.body.appendChild(dock);
-      state.dom.cornerDock = dock;
     }
     updateTriggers();
   }
@@ -1049,7 +1043,7 @@
         doc,
         "p",
         "tug-fb-sub",
-        "平时在任意界面遇到问题，随手按快捷键或点小相机截进反馈箱；攒好后在这里集中写几句说明，一键发给作者或打包发给其他人。",
+        "在设置里遇到问题就在这里反馈：截取当前设置页、粘贴或添加截图，写好说明后发给作者；题库、录入、白板和右键菜单里不再出现悬浮小相机。",
       ),
     );
 
@@ -1097,7 +1091,12 @@
       }
     });
 
-    toolbar.append(pasteBtn, addFileBtn, fileInput, clearBtn);
+    const snapNowBtn = el(doc, "button", "tug-fb-btn is-primary is-small", "截取当前设置页");
+    snapNowBtn.type = "button";
+    snapNowBtn.disabled = state.capturing;
+    snapNowBtn.addEventListener("click", () => void captureNow());
+
+    toolbar.append(snapNowBtn, pasteBtn, addFileBtn, fileInput, clearBtn);
     inboxHead.append(headLeft, toolbar);
     inboxCard.appendChild(inboxHead);
 
@@ -1109,12 +1108,11 @@
 
     if (!items.length) {
       const empty = el(doc, "div", "tug-fb-empty");
-      const keyLabel = prefs.shortcut_enabled ? prefs.shortcut : "顶部小相机按钮";
       empty.append(
         el(doc, "strong", "", "反馈箱目前是空的"),
         doc.createElement("br"),
         doc.createTextNode(
-          `回到题库或录入界面后，随时按 ${keyLabel} 或点小相机即可快速截图并提示「已送入反馈箱」；攒满 ${prefs.remind_threshold || 3} 张会自动提醒你来这里编辑。你也可以直接在这里按 Ctrl+V 粘贴截图，或者先只写文字发给作者。`,
+          "点上方「截取当前设置页」或按 Ctrl+V 粘贴截图；也可以直接在这里写文字发给作者。",
         ),
       );
       inboxCard.appendChild(empty);
@@ -1296,33 +1294,18 @@
     const prefHead = el(doc, "div", "tug-fb-card-head");
     const prefLeft = el(doc, "div");
     prefLeft.append(
-      el(doc, "h3", "tug-fb-card-title", "快捷截图与提醒设置"),
-      el(doc, "p", "tug-fb-sub", "默认只用低冲突的应用内组合键，不抢占系统快捷键与审题单键；担心误触也可随时关闭。"),
+      el(doc, "h3", "tug-fb-card-title", "快捷截图（仅设置页内生效）"),
+      el(doc, "p", "tug-fb-sub", "反馈入口只留在 设置→反馈。不会在题库、录入、白板界面显示悬浮小相机，也不会在其它页面响应全局快捷键。"),
     );
     prefHead.appendChild(prefLeft);
     prefCard.appendChild(prefHead);
 
-    // 开关 1：显示界面按钮
-    const rowBtnVis = el(doc, "div", "tug-fb-setting-row");
-    const copyBtnVis = el(doc, "div", "tug-fb-setting-copy");
-    copyBtnVis.append(
-      el(doc, "strong", "", "在界面显示快捷截图小按钮"),
-      el(doc, "small", "", "默认隐藏（随时可用快捷键或右键菜单截图）。开启后在工作台与录入页显示低调小相机图标，白板画布内不悬浮遮挡。"),
-    );
-    const cbBtnVis = doc.createElement("input");
-    cbBtnVis.type = "checkbox";
-    cbBtnVis.setAttribute("role", "switch");
-    cbBtnVis.checked = Boolean(prefs.button_visible);
-    cbBtnVis.addEventListener("change", () => void savePrefs({ button_visible: cbBtnVis.checked }));
-    rowBtnVis.append(copyBtnVis, cbBtnVis);
-    prefCard.appendChild(rowBtnVis);
-
-    // 开关 2：启用快捷键
+    // 开关 1：启用快捷键
     const rowKeyOn = el(doc, "div", "tug-fb-setting-row");
     const copyKeyOn = el(doc, "div", "tug-fb-setting-copy");
     copyKeyOn.append(
-      el(doc, "strong", "", "启用应用内快捷截图键"),
-      el(doc, "small", "", "仅在题有据窗口内生效，且输入法组字时不触发；想完全防止误触可关闭。"),
+      el(doc, "strong", "", "启用设置页内快捷截图键"),
+      el(doc, "small", "", "仅当前 设置→反馈 面板打开时生效，切到别的页面不响应，输入法组字时也不触发。"),
     );
     const cbKeyOn = doc.createElement("input");
     cbKeyOn.type = "checkbox";
@@ -1368,36 +1351,6 @@
     kbdGroup.append(kbdSpan, recordBtn, resetKeyBtn);
     rowKeyBind.append(copyKeyBind, kbdGroup);
     prefCard.appendChild(rowKeyBind);
-
-    // 行 4：积攒提醒张数
-    const rowRemind = el(doc, "div", "tug-fb-setting-row");
-    const copyRemind = el(doc, "div", "tug-fb-setting-copy");
-    copyRemind.append(
-      el(doc, "strong", "", "积攒截图自动提醒"),
-      el(doc, "small", "", "反馈箱里攒够设定张数时，右下角弹出非阻断轻提醒条，点「去反馈箱编辑」即可集中发送。"),
-    );
-    const remindSelect = doc.createElement("select");
-    remindSelect.className = "tug-fb-select";
-    remindSelect.style.maxWidth = "210px";
-    const options = [
-      [2, "攒满 2 张时提醒"],
-      [3, "攒满 3 张时提醒（推荐）"],
-      [4, "攒满 4 张时提醒"],
-      [5, "攒满 5 张时提醒"],
-      [0, "关闭自动提醒"],
-    ];
-    for (const [val, text] of options) {
-      const opt = doc.createElement("option");
-      opt.value = String(val);
-      opt.textContent = text;
-      if (Number(prefs.remind_threshold) === val) opt.selected = true;
-      remindSelect.appendChild(opt);
-    }
-    remindSelect.addEventListener("change", () => {
-      void savePrefs({ remind_threshold: Number(remindSelect.value) });
-    });
-    rowRemind.append(copyRemind, remindSelect);
-    prefCard.appendChild(rowRemind);
 
     wrap.appendChild(prefCard);
 
@@ -1500,6 +1453,7 @@
 
     const prefs = state.data.prefs || DEFAULT_PREFS;
     if (!prefs.shortcut_enabled) return;
+    if (!hasVisibleMount()) return;
     if (state.dom.annotator) return;
     if (!matchShortcutEvent(event, prefs.shortcut)) return;
     event.preventDefault();
@@ -1528,6 +1482,8 @@
 
   function init() {
     if (state.initialized || !root.document) return;
+    // 反馈箱只在独立的 设置 页面初始化；即使共享入口脚本被其它路由加载也不挂载任何触发器。
+    if (String(root.location?.pathname || "") !== "/settings") return;
     state.initialized = true;
     // 局域网设备无法调用本机反馈接口，跳过初始化请求并避免多余 403。
     if (root.document.documentElement?.dataset?.qbLan === "1") {
