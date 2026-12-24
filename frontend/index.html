@@ -1172,6 +1172,8 @@
       <section id="intakeSetup" hidden>
         <label class="intake-choice"><input type="radio" name="intakeMode" value="local" checked>
           <span><strong>本机提取</strong><small id="intakeLocalInfo"></small></span></label>
+        <label class="intake-choice"><input type="radio" name="intakeMode" value="fast">
+          <span><strong>整页直出（推荐）</strong><small id="intakeFastInfo">每页只调用一次，直出结构化题卡；疑点自动标黄并局部放大重读</small></span></label>
         <label class="intake-choice"><input type="radio" name="intakeMode" value="ai">
           <span><strong>推理录题</strong><small id="intakeModelHint"></small></span></label>
         <div id="intakeEngineFields" class="intake-engine" hidden>

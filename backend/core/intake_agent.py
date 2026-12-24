@@ -17,6 +17,7 @@ from . import (
     agent_cutting,
     imaging,
     intake_agent_settings as agent_settings,
+    intake_fast as fast,
     intake_geometry,
     intake_panels as panels,
     library_ai_settings as ai,
@@ -34,6 +35,8 @@ from .models import IntakeAgentJob as Job, Paper
 logger = logging.getLogger(__name__)
 
 MAX_PAGES = 40
+FAST_CONCURRENCY = 2
+FAST_REREAD_LIMIT = 6
 ACTIVE = ("queued", "running")
 ANCHOR = re.compile(r"^\s*(?:例\s*)?([1-9]\d{0,2})\s*(?:[．、]|[.](?!\d))")
 
@@ -162,7 +165,7 @@ def command(paper_id, data):
         _check_startable(paper)
         mode = data.get("mode")
         job = Job(paper=paper, mode=mode, source=stamp)
-    if mode == "ai":
+    if mode in ("ai", "fast"):
         config = settings_info()
         if not config["ready"]:
             raise Invalid("请在 API 配置中开启答案模型的思考并测试连接。")
@@ -170,6 +173,8 @@ def command(paper_id, data):
             raise Invalid("请核对本次录题所用模型并明确允许发送原卷。")
         if job.provider_token and job.provider_token != config["token"]:
             raise Invalid("模型配置已变化，请重新开始。")
+        if mode == "fast" and not config["vision"]:
+            raise Invalid("整页直出需要支持看图的推理模型，请在「API 配置」中切换图文模型。")
         if not config["vision"] and len(set(paper.blocks.exclude(text="").values_list("page_idx", flat=True))) < len(
             paper.pages
         ):
@@ -180,7 +185,7 @@ def command(paper_id, data):
             raise Invalid("请填写高于已用次数、最多 200 次的总调用上限。")
         job.budget = budget
     elif mode != "local":
-        raise Invalid("请选择本机或推理录题。")
+        raise Invalid("请选择本机、整页直出或推理录题。")
     elif not paper.blocks.exclude(text="").exists():
         raise Invalid("本机未提取到文字，请改用支持图片的推理模型。")
     job.state, job.run, job.message = "queued", uuid.uuid4(), "等待后台录题"
@@ -332,9 +337,12 @@ boxes 是本页题目完整范围，包含选项与图，跨栏可多框。坐�
 选择题（含只有 A/B/C 三项或更多项的题）必须把各选项正文分别填入 options 对象对应字母下，绝不要把 A/B/C/D 选项留在 stem 里。图框需包含顶点字母、坐标刻度等，勿遗漏图外字母。无填空位置的计算题通常为 free_response。题型限 single_choice,multiple_choice,fill_blank,free_response,true_false,unknown。无题页返回空数组。跨页续题必须是本页第一项，continued=true，沿用上页末题号，仅写新增部分。题干不重复题号，选项不重复字母。若原卷/网题截图（如菁优网、答案版试卷）明确印有印刷答案或解析栏（【答案】【分析】【解答】【解析】【考点】【点评】等），绝不混入 stem，可原样誊录到可选字段 printed_answer（仅最终答案）和 printed_analysis（解析原文，忽略网页按钮和版权水印）；原卷未印时必须省略这两个字段，绝不自行解题。无法可靠识读时 stem 留空，疑点写入 warnings 字符串数组。"""
 
 
-def parse_page(raw, paper, idx, previous):
+def parse_page(raw, paper, idx, previous, *, structured=False):
     try:
-        obj = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
+        obj = fast.decode_json(raw)
+    except ValueError as error:
+        raise Invalid("请按格式返回有合法题号、题框和选项的完整 JSON。") from error
+    try:
         rows = obj["questions"]
         warnings = obj.get("warnings", [])
         if (
@@ -405,6 +413,24 @@ def parse_page(raw, paper, idx, previous):
                             if sec_kind == "multiple_choice" or "多选" in card["stem"]
                             else "single_choice"
                         )
+            if structured:
+                confidence = row.get("confidence")
+                card["_confidence"] = (
+                    round(max(0.0, min(1.0, float(confidence))), 3)
+                    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+                    else None
+                )
+                raw_warnings = row.get("warnings")
+                card["_warnings"] = (
+                    [str(w).strip()[:200] for w in raw_warnings if isinstance(w, (str, int, float)) and str(w).strip()][
+                        :8
+                    ]
+                    if isinstance(raw_warnings, list)
+                    else []
+                )
+                raw_ids = row.get("block_ids")
+                if isinstance(raw_ids, list):
+                    card["_block_ids"] = [v for v in raw_ids if type(v) is int][:80]
             raw_printed_answer = row.get("printed_answer")
             raw_printed_analysis = row.get("printed_analysis")
             printed_ans = (
@@ -697,7 +723,7 @@ def finish(job, cards, report):
     if aligned:
         report.setdefault("notes", []).extend(aligned)
     _assign_card_groups(paper, cards)
-    if job.mode == "ai":
+    if job.mode in ("ai", "fast"):
         config = settings_info()
         if not config["ready"] or job.provider_token != config["token"]:
             raise Invalid("模型设置发生变化，未写入题卡。")
@@ -766,6 +792,247 @@ def _local_page_cards(paper, blocks, plan, idx):
     return cards, [f"第 {idx + 1} 页直接采用 MinerU 版面块建卡（未调用看图模型），请核对公式。"]
 
 
+def _previous_plan_number(plan, idx):
+    previous = None
+    for item in plan or []:
+        number = item.get("number")
+        if type(number) is not int:
+            continue
+        if any(
+            isinstance(region, dict) and type(region.get("page_idx")) is int and region["page_idx"] < idx
+            for region in item.get("regions", [])
+        ):
+            previous = number
+    return previous
+
+
+def _fast_finalize(job, config, paper, store, cards):
+    """Audit fast-mode cards, re-read only flagged cards locally, then re-audit."""
+    notes = []
+    for card in cards:
+        fast.refresh_audit(card)
+    candidates = []
+    for card in cards:
+        if card.get("_reread"):
+            continue
+        if not fast.needs_reread(card):
+            continue
+        if fast.primary_page(card) is None:
+            notes.append(f"第 {card.get('number')} 题为跨页题，未自动局部重读，请对照原卷核对。")
+            continue
+        candidates.append(card)
+    candidates.sort(key=fast.reread_priority)
+    if len(candidates) > FAST_REREAD_LIMIT:
+        skipped = candidates[FAST_REREAD_LIMIT:]
+        candidates = candidates[:FAST_REREAD_LIMIT]
+        notes.append(
+            f"自动局部重读已达上限 {FAST_REREAD_LIMIT} 题，其余 {len(skipped)} 题保留黄卡请人工核对："
+            + "、".join(f"第 {card.get('number')} 题" for card in skipped)
+            + "。"
+        )
+    remaining_budget = max(0, job.budget - job.calls)
+    if len(candidates) > remaining_budget:
+        skipped = candidates[remaining_budget:]
+        candidates = candidates[:remaining_budget]
+        notes.append(
+            "调用上限不足，以下题目未做局部重读，保留黄卡请人工核对："
+            + "、".join(f"第 {card.get('number')} 题" for card in skipped)
+            + "。"
+        )
+    prepared = []
+    image_cache = {}
+    for card in candidates:
+        idx = fast.primary_page(card)
+        try:
+            if idx not in image_cache:
+                image_cache[idx] = panels.aligned_photo(paper, idx, store.load(idx))
+            crop = fast.crop_card(image_cache[idx], card, idx)
+        except Exception:
+            crop = None
+        if crop is None:
+            notes.append(f"第 {card.get('number')} 题无法裁剪放大，保留黄卡请人工核对。")
+            continue
+        reserve(job, f"第 {card.get('number')} 题 · 黄卡局部重读")
+        prepared.append((card, imaging.jpeg_data_url(crop, long_side=1600)))
+
+    reread_results = []
+    if prepared:
+        outcomes = {}
+        if len(prepared) == 1:
+            card, url = prepared[0]
+            try:
+                outcomes[id(card)] = ai.intake_request(
+                    fast.REREAD_PROMPT, [url], job.provider_token, max_tokens=6000, config=config, fast=False
+                )
+            except Exception as exc:
+                outcomes[id(card)] = exc
+        else:
+            with ThreadPoolExecutor(max_workers=min(FAST_CONCURRENCY, len(prepared))) as pool:
+                futures = {
+                    pool.submit(
+                        ai.intake_request,
+                        fast.REREAD_PROMPT,
+                        [url],
+                        job.provider_token,
+                        max_tokens=6000,
+                        config=config,
+                        fast=False,
+                    ): card
+                    for card, url in prepared
+                }
+                for future in as_completed(futures):
+                    card = futures[future]
+                    try:
+                        outcomes[id(card)] = future.result()
+                    except Exception as exc:
+                        outcomes[id(card)] = exc
+        for card, _url in prepared:
+            outcome = outcomes.get(id(card))
+            if isinstance(outcome, Exception) or outcome is None:
+                reason = type(outcome).__name__ if isinstance(outcome, Exception) else "无结果"
+                notes.append(f"第 {card.get('number')} 题局部重读未完成（{reason}），保留黄卡请人工核对。")
+                card["_reread"] = True
+                reread_results.append({"number": card.get("number"), "ok": False})
+                continue
+            try:
+                # Keep the original page geometry and figures; only text fields are replaced.
+                idx = fast.primary_page(card)
+                updated = fast.parse_reread(outcome, paper, idx, card, parse_page)
+                if fast.apply_reread(card, updated):
+                    notes.append(f"第 {card.get('number')} 题已局部放大重读，请对照原卷核对。")
+                    reread_results.append({"number": card.get("number"), "ok": True})
+                else:
+                    notes.append(f"第 {card.get('number')} 题局部重读结果不完整，保留初稿请人工核对。")
+                    card["_reread"] = True
+                    reread_results.append({"number": card.get("number"), "ok": False})
+            except Exception:
+                notes.append(f"第 {card.get('number')} 题局部重读结果格式异常，保留初稿请人工核对。")
+                card["_reread"] = True
+                reread_results.append({"number": card.get("number"), "ok": False})
+
+    flagged = []
+    for card in cards:
+        flags = fast.refresh_audit(card)
+        if flags:
+            flagged.append({"number": card.get("number"), "flags": flags})
+            notes.append(f"第 {card.get('number')} 题需重点核对：{'；'.join(flags)}。")
+    page_meta = job.report.get("_fast_pages") or {}
+    sources = {str(entry.get("source")) for entry in page_meta.values() if isinstance(entry, dict)}
+    if sources == {"block"}:
+        strategy = "block_guided"
+    elif "block" in sources:
+        strategy = "mixed"
+    else:
+        strategy = "vision_fallback"
+    info = {
+        "strategy": strategy,
+        "flagged": flagged,
+        "reread": reread_results,
+        "reread_limit": FAST_REREAD_LIMIT,
+        "pages": page_meta,
+    }
+    return notes, info
+
+
+def _execute_fast(job, paper):
+    config = agent_settings.load()
+    blocks = blocks_for(paper)
+    plan = local_plan(paper, blocks)
+    store = pipeline.ReadOnlyPageStore(paper)
+    cards = job.drafts
+    notes = list(job.report.get("notes") or [])
+    page_meta = dict(job.report.get("_fast_pages") or {})
+    total = len(paper.pages)
+    while job.progress < total:
+        capacity = job.budget - job.calls
+        if capacity <= 0:
+            raise Invalid("已达调用上限，调高总上限后可从上次完成的页面继续。")
+        batch = list(range(job.progress, min(total, job.progress + min(FAST_CONCURRENCY, capacity))))
+        prepared = {}
+        for idx in batch:
+            page_blocks = [b for b in blocks if b.get("page_idx") == idx]
+            image = panels.aligned_photo(paper, idx, store.load(idx))
+            prompt, images, source, visible = fast.build_page_request(
+                paper, idx, image, page_blocks, total, _previous_plan_number(plan, idx)
+            )
+            reserve(job, f"第 {idx + 1} 页 · 整页直出")
+            prepared[idx] = (prompt, images, source, visible)
+        raw_results = {}
+        errors = {}
+        if len(batch) == 1:
+            idx = batch[0]
+            prompt, images, _source, _visible = prepared[idx]
+            try:
+                raw_results[idx] = ai.intake_request(
+                    prompt, images, job.provider_token, max_tokens=16000, config=config, fast=False
+                )
+            except Exception as error:
+                errors[idx] = error
+        else:
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                futures = {
+                    pool.submit(
+                        ai.intake_request,
+                        prompt,
+                        images,
+                        job.provider_token,
+                        max_tokens=16000,
+                        config=config,
+                        fast=False,
+                    ): idx
+                    for idx, (prompt, images, _source, _visible) in prepared.items()
+                }
+                for future in as_completed(futures):
+                    idx = futures[future]
+                    try:
+                        raw_results[idx] = future.result()
+                    except Exception as error:
+                        errors[idx] = error
+        for idx in batch:
+            if idx in errors:
+                raise errors[idx]
+            prompt, images, source, visible = prepared[idx]
+            previous = cards[-1] if cards and cards[-1]["regions"][-1]["page_idx"] == idx - 1 else None
+            page_cards, page_notes = fast.normalize_response(
+                raw_results[idx], paper, idx, previous, parse_page, blocks=visible if source == "block" else None
+            )
+            if not page_cards:
+                notes.append(f"第 {idx + 1} 页整页直出未识别到题目，请核查是否漏页。")
+            merge(cards, page_cards)
+            notes.extend(page_notes)
+            page_meta[str(idx)] = {"source": source, "questions": len(page_cards), "blocks": len(visible), "calls": 1}
+            if len(cards) > 500:
+                raise Invalid("超过 500 道题，请拆分资料。")
+            update(
+                job,
+                progress=idx + 1,
+                drafts=cards,
+                report={"notes": notes, "count": len(cards), "_fast_pages": page_meta},
+            )
+    notes.extend(fast.postprocess(cards))
+    assign_groups(cards)
+    notes.extend(tidy_cards(cards))
+    final_notes, fast_info = _fast_finalize(job, config, paper, store, cards)
+    notes.extend(final_notes)
+    missing = {p["number"] for p in plan} - {c["number"] for c in cards}
+    if missing:
+        notes.append(f"本机参考范围中另有题号 {sorted(missing)}，请核查。")
+    include_point_labels(cards, blocks)
+    notes = list(dict.fromkeys(notes + audit(cards, blocks, range(total))))
+    clean_cards = fast.strip_internal(cards)
+    finish(
+        job,
+        clean_cards,
+        {
+            "notes": notes,
+            "count": len(clean_cards),
+            "figures": sum(len(c["figures"]) for c in clean_cards),
+            "cross": sum(len({r["page_idx"] for r in c["regions"]}) > 1 for c in clean_cards),
+            "fast": fast_info,
+        },
+    )
+
+
 def execute(job):
     paper = job.paper
     if paper.archived:
@@ -783,6 +1050,9 @@ def execute(job):
         config = settings_info()
         if not config["ready"] or job.provider_token != config["token"]:
             raise Invalid("请检查推理模型配置，重新开始。")
+        if job.mode == "fast":
+            _execute_fast(job, paper)
+            return
         store = pipeline.ReadOnlyPageStore(paper)
         cards = job.drafts
         notes = job.report.get("notes", [])

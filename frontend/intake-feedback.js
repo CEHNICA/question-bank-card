@@ -82,7 +82,7 @@
     } else {
       const state = STATE_TEXT[job.state] || job.state || "未知";
       lines.push(`录题任务：${state} · 已核查 ${Number(job.progress) || 0} / ${pages} 页`);
-      if (job.mode === "ai") lines.push(`调用次数：${Number(job.calls) || 0} / ${Number(job.budget) || 0}`);
+      if (job.mode === "ai" || job.mode === "fast") lines.push(`调用次数：${Number(job.calls) || 0} / ${Number(job.budget) || 0}`);
       lines.push(`使用模型：${job.model || (job.mode === "local" ? "本机提取" : "未知")}`);
       if (job.updated_at) {
         const age = jobAgeSeconds(job, input.now);

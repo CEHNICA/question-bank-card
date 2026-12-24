@@ -44,7 +44,7 @@ window.QBIntakeAgent = {
       busy = false,
       engines = [],
       modelChoices = {};
-    const mode = () => (radio("ai").checked ? "ai" : "local");
+    const mode = () => (radio("fast").checked ? "fast" : radio("ai").checked ? "ai" : "local");
     const suspended = () => ["paused", "failed"].includes(info?.job?.state);
     const budget = el("Budget");
     const modelInput = el("Model");
@@ -108,6 +108,12 @@ window.QBIntakeAgent = {
         config.provider + " · " + config.model + (config.vision ? " · 图文" : " · 文字") +
           (config.ready ? " · 已测试" : " · 未测试") + (visionMissing ? " · 请切换到图文模型" : ""),
       );
+      text(
+        "FastInfo",
+        config.vision
+          ? "每页只调用一次，直出结构化题卡；疑点自动标黄并局部放大重读"
+          : "当前模型不能看图，无法使用整页直出；请换用图文模型或使用本机提取",
+      );
       status.dataset.state = config.key_configured ? (config.ready ? (config.vision ? "ok" : "") : "") : "error";
       if (!config.key_configured) text("ModelStatus", "这个引擎还没有可用的 Key，请先在「API 配置」里填写。");
       else if (config.provider === "custom" && !config.base_url) text("ModelStatus", "请填写中转站接口地址（Base URL），再点「保存并测试」。");
@@ -152,7 +158,8 @@ window.QBIntakeAgent = {
     }
 
     function pricing() {
-      const cloud = mode() === "ai";
+      const cloud = mode() !== "local";
+      const fastMode = mode() === "fast";
       const resume = suspended() && info.job.mode === mode();
       const calls = resume && cloud ? info.job.calls : 0;
       const limitReached = calls >= 200;
@@ -176,7 +183,7 @@ window.QBIntakeAgent = {
         "Privacy",
         (config?.vision ? "原页、局部图片和版面文字" : "版面文字和坐标") +
           "会发送至 " + engine + "，可能计费。原卷中的个人信息会一同发送。" +
-          (config?.vision ? "密集页面可分区识读、放大复核。" : ""),
+          (config?.vision ? (fastMode ? "整页直出，疑点题会局部放大重读。" : "密集页面可分区识读、放大复核。") : ""),
       );
       syncModelStatus();
     }
@@ -247,7 +254,7 @@ window.QBIntakeAgent = {
         data.pages +
           " 页 · " +
           (job?.model || (job ? "本机提取" : data.has_text ? "已提取版面文字" : "未检测到文字层")) +
-          (job?.mode === "ai" ? " · 已调用 " + job.calls + " / " + job.budget + " 次" : ""),
+          (job?.mode === "ai" || job?.mode === "fast" ? " · 已调用 " + job.calls + " / " + job.budget + " 次" : ""),
       );
       renderProgress(data);
       let status = job?.message || "";
@@ -282,7 +289,7 @@ window.QBIntakeAgent = {
       text(
         "Hint",
         running
-          ? "关闭后继续运行，可从「录题助手」查看进度。" + (job.mode === "ai" ? "已发出的请求仍可能计费。" : "") +
+          ? "关闭后继续运行，可从「录题助手」查看进度。" + (job.mode === "ai" || job.mode === "fast" ? "已发出的请求仍可能计费。" : "") +
             "暂停会在当前页完成后生效。"
           : suspended() && (Number(job?.progress) || 0) > 0
             ? `已保留前 ${job.progress} / ${data.pages} 页的进度：继续同一方式录题会从第 ${Math.min(data.pages, job.progress + 1)} 页接着跑，已完成的页不会重复调用；换方式或「停止并丢弃草稿」会清空进度。`
@@ -299,12 +306,14 @@ window.QBIntakeAgent = {
         );
         const needsVision = !config.vision && !data.has_text;
         radio("ai").disabled = !config.ready || needsVision;
+        radio("fast").disabled = !config.ready || !config.vision;
         // 模型提示（图文/文字、是否已测试、是否需要换图文模型）统一由 syncModelStatus 维护，
         // 以前这里写一遍、pricing() 里又覆盖一遍，「文字/图文」的信息会被冲掉。
         syncModelStatus(needsVision);
         if (initial || previous?.run !== job?.run || active(previous) || budget.value === "") {
-          radio(suspended() ? job.mode : !radio("ai").disabled || !data.has_text ? "ai" : "local").checked = true;
-          budget.value = suspended() && job.mode === "ai" ? job.budget : suggestedLimit();
+          const preferred = !radio("fast").disabled ? "fast" : !radio("ai").disabled || !data.has_text ? "ai" : "local";
+          radio(suspended() ? job.mode : preferred).checked = true;
+          budget.value = suspended() && (job.mode === "ai" || job.mode === "fast") ? job.budget : suggestedLimit();
         }
         pricing();
       }
@@ -412,7 +421,7 @@ window.QBIntakeAgent = {
         if (suspended() && info.job.mode === mode()) body.action = "resume";
         if (suspended() && body.action === "start" && !window.confirm("切换录题方式将丢弃旧草稿，重新开始？")) return;
         body.mode = mode();
-        if (body.mode === "ai") {
+        if (body.mode !== "local") {
           if (!budget.reportValidity()) return;
           Object.assign(body, { allow_cloud: true, token: config.token, budget: budget.valueAsNumber });
         }
@@ -557,7 +566,7 @@ window.QBIntakeAgent = {
     el("Stop").onclick = () => act("stop");
     el("Pause").onclick = () => act("pause");
     el("Pause").title = "暂停会在当前页请求完成后生效；已发出的请求仍可能计费。";
-    radio("ai").onchange = radio("local").onchange = pricing;
+    radio("ai").onchange = radio("local").onchange = radio("fast").onchange = pricing;
 
     // 「复制诊断信息」：把当前任务现场（状态、第几页、调用次数、模型、最后错误）抄进剪贴板，
     // 网友反馈时直接粘贴，不用再靠截图猜停在哪一步。内容只取白名单字段，不含 Key。
