@@ -72,8 +72,10 @@ describe("自定义标签与新建标签弹窗", () => {
           add: (...xs) => xs.forEach((x) => classes.add(x)),
           remove: (...xs) => xs.forEach((x) => classes.delete(x)),
           toggle: (x, force) => {
-            if (force === undefined) classes.has(x) ? classes.delete(x) : classes.add(x);
-            else if (force) classes.add(x);
+            if (force === undefined) {
+              if (classes.has(x)) classes.delete(x);
+              else classes.add(x);
+            } else if (force) classes.add(x);
             else classes.delete(x);
           },
           contains: (x) => classes.has(x),
@@ -139,6 +141,21 @@ describe("自定义标签与新建标签弹窗", () => {
     sandbox.selectTagCreateKind("custom");
     assert.equal(sandbox.tagCreateModalState.kind, "custom");
     sandbox.tagCreateModalState.levels = ["高中"];
+    elements.tagCreateNameInput.value = "2024年";
+    sandbox.tagCatalogue.push({ id: "k1", name: "2024年", kind: "knowledge", active: true });
+    await sandbox.submitTagCreateModal();
+    assert.equal(submitted, null, "全局同名（跨分组）时不应提交创建");
+    assert.equal(elements.tagCreateModal.classList.contains("hidden"), false, "重名时保持弹窗打开");
+    assert.match(elements.tagCreateError.textContent, /已有同名标签「2024年」/, "错误提示说明已有同名标签");
+    assert.match(elements.tagCreateError.textContent, /知识点/, "错误提示说明已有标签所在分组");
+
+    sandbox.tagCatalogue.splice(0, sandbox.tagCatalogue.length, { id: "c2", name: "YearTag", kind: "custom", active: true });
+    elements.tagCreateNameInput.value = "yeartag";
+    await sandbox.submitTagCreateModal();
+    assert.equal(submitted, null, "忽略大小写也视为同名");
+    assert.match(elements.tagCreateError.textContent, /自定义/, "提示已有自定义标签分组");
+
+    sandbox.tagCatalogue.length = 0;
     elements.tagCreateNameInput.value = "2024年";
     await sandbox.submitTagCreateModal();
     assert.ok(submitted, "应提交 create_tag");

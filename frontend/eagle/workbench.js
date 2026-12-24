@@ -11038,8 +11038,9 @@
       const batchIds = selectedQuestionIds.size > 1 ? [...selectedQuestionIds] : null;
       const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
       if (!activeQ && !batchIds) { showToast('请先在中间列表选中一道题', 'error'); return; }
-      // 目录里已有同名标签（包括还没贴题的自定义标签）时直接贴它，别重复建到后端报唯一约束。
-      const existing = tagCatalogue.find(t => t && t.active !== false && String(t.name || '').trim() === name);
+      const targetName = name.toLowerCase();
+      // 目录里已有同名标签（忽略大小写，包括还没贴题的自定义标签）时直接贴它，别重复建到后端报唯一约束。
+      const existing = tagCatalogue.find(t => t && t.active !== false && String(t.name || '').trim().toLowerCase() === targetName);
       if (existing) {
         if (batchIds) return await assignTagToQuestions(existing.id, batchIds);
         const okExisting = await assignTagsToQuestion(activeQ, [existing.id], []);
@@ -12467,7 +12468,11 @@
       syncTagCreateModalUi();
       const modal = document.getElementById('tagCreateModal');
       if (modal) modal.classList.remove('hidden');
-      if (input) setTimeout(() => { try { input.focus(); } catch (_) {} }, 30);
+      if (input) {
+        setTimeout(() => {
+          if (input && typeof input.focus === 'function') input.focus();
+        }, 30);
+      }
     }
 
     async function submitTagCreateModal() {
@@ -12481,10 +12486,10 @@
         return;
       }
       const duplicate = tagCatalogue.find(t =>
-        t && t.active !== false && t.kind === st.kind && String(t.name || '').trim() === name
+        t && t.active !== false && String(t.name || '').trim().toLowerCase() === name.toLowerCase()
       );
       if (duplicate) {
-        setTagCreateModalError('已有同类型标签「' + name + '」，可在列表里直接选用');
+        setTagCreateModalError('已有同名标签「' + duplicate.name + '」（位于「' + tagKindLabel(duplicate.kind) + '」分组），请直接使用它或换个名称');
         if (input) input.focus();
         return;
       }
@@ -15455,7 +15460,6 @@
         '🌐': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
         '\u{1F3F7}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
         '\u{1F9E9}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
-        '\u{1F516}': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
         '🔖': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
         '📁': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         '📂': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>'
