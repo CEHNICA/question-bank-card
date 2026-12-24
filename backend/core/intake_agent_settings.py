@@ -69,10 +69,11 @@ def _answer_fallback() -> dict:
 
 
 def load() -> dict:
-    config = _read() or _answer_fallback()
+    raw = _read()
+    config = raw or _answer_fallback()
     provider = str(config.get("provider") or "")
     if provider not in provider_catalog.ANSWER_DEFAULTS:
-        return _answer_fallback() | {"key_configured": False, "ready": False, "token": ""}
+        return _answer_fallback() | {"key_configured": False, "ready": False, "token": "", "synced_from": ""}
     defaults = provider_catalog.ANSWER_DEFAULTS[provider]
     model = str(config.get("model") or defaults["model"]).strip()
     base_url = str(config.get("base_url") or defaults["base_url"]).rstrip("/")
@@ -107,7 +108,8 @@ def load() -> dict:
             if migrated
             else str(config.get("unverified_reason") or "")
         ),
-        "source": "agent" if _read() else "answer",
+        "source": "agent" if raw else "answer",
+        "synced_from": str(raw.get("synced_from") or "") if raw else "",
         "key_configured": key_configured,
     }
     result["ready"] = bool(
@@ -264,3 +266,76 @@ def test(payload: dict) -> dict:
         }
     )
     return load()
+
+
+def sync_from_verified_reading(provider: str, model: str, *, resolved_model: str = "") -> dict | None:
+    """看图读题连接测试通过后，自动同步到录题推理引擎，避免同一份密钥重复测试。
+
+    仅在满足以下条件时写入：
+    - provider 同时支持视觉读题与录题推理，且本机已保存可用密钥；
+    - model 合法、非纯文字模型，且符合录题引擎的思考策略（保证同步后 ready=True）；
+    - 用户尚未显式验证过另一套可用的独立录题推理模型（不静默覆盖高级用户的独立配置）。
+    """
+    clean_provider = str(provider or "").strip()
+    if clean_provider not in provider_catalog.VISION or clean_provider not in provider_catalog.ANSWER_DEFAULTS:
+        return None
+    defaults = provider_catalog.ANSWER_DEFAULTS[clean_provider]
+    vision_spec = provider_catalog.VISION[clean_provider]
+    candidate_model = str(model or "").strip() or str(vision_spec.get("default_model") or "").strip()
+    if not provider_catalog.is_valid_model_id(candidate_model):
+        return None
+    if clean_provider == "minimax" and candidate_model in ai.MINIMAX_TEXT_MODELS:
+        return None
+    if ai.saved_key_status().get(clean_provider, {}).get("configured") is not True:
+        return None
+    thinking = bool(defaults.get("thinking", True))
+    if candidate_model in NO_GENERIC_THINKING:
+        thinking = False
+    if not (thinking or candidate_model in NO_GENERIC_THINKING):
+        return None
+    base_url = str(defaults.get("base_url") or "").rstrip("/")
+    if not base_url:
+        return None
+
+    existing = _read()
+    if existing and existing.get("verified") is True and existing.get("synced_from") != "reading":
+        current = load()
+        if current.get("ready"):
+            return None
+
+    config = {
+        "version": VERSION,
+        "provider": clean_provider,
+        "model": candidate_model,
+        "base_url": base_url,
+        "supports_images": True,
+        "thinking": thinking,
+        "reasoning_effort": "high",
+        "verified": True,
+        "verified_at": timezone.now().isoformat(),
+        "resolved_model": str(resolved_model or candidate_model),
+        "unverified_reason": "",
+        "synced_from": "reading",
+    }
+    _write(config)
+    loaded = load()
+    return loaded if loaded.get("ready") else None
+
+
+def sync_credential_change(changed_services: set[str]) -> None:
+    """在统一凭据变更后同步录题推理引擎的校验状态；仅当所选服务密钥变动时重置已测试标记。"""
+    if not changed_services:
+        return
+    existing = _read()
+    if not existing or existing.get("provider") not in changed_services:
+        return
+    if not existing.get("verified"):
+        return
+    updated = {
+        **existing,
+        "verified": False,
+        "verified_at": "",
+        "resolved_model": "",
+        "unverified_reason": "密钥已更新，请重新测试连接。",
+    }
+    _write(updated)
