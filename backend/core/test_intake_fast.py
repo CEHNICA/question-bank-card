@@ -1391,3 +1391,239 @@ class FastIntakeTests(TestCase):
         self.assertEqual(cards[0]["regions"][0]["bbox"], [80.0, 120.0, 900.0, 225.0])
         self.assertEqual(cards[1]["_block_ids"], [12])
         self.assertEqual(cards[1]["regions"][0]["bbox"], [80.0, 340.0, 580.0, 400.0])
+
+    def test_sliding_window_starts_page2_before_slow_page1_and_caps_in_flight_at_two(self):
+        doc = _make_pdf_bytes([["1. Q1 stem"], ["2. Q2 stem"], ["3. Q3 stem"]])
+        created = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("slide.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        Block.objects.filter(paper=self.paper).delete()
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+
+        def page_json(number, stem, warning=None):
+            return json.dumps(
+                {
+                    "questions": [
+                        {
+                            "number": number,
+                            "section": "",
+                            "question_type": "fill_blank",
+                            "boxes": [[80, 80, 900, 160]],
+                            "stem": stem,
+                            "options": {},
+                            "confidence": 0.95,
+                            "warnings": [warning] if warning else [],
+                        }
+                    ],
+                    "warnings": [],
+                },
+                ensure_ascii=False,
+            )
+
+        page2_started = threading.Event()
+        in_flight = 0
+        max_seen = 0
+        lock = threading.Lock()
+
+        def fake_request(prompt, *args, **kwargs):
+            nonlocal in_flight, max_seen
+            with lock:
+                in_flight += 1
+                max_seen = max(max_seen, in_flight)
+            try:
+                if prompt == fast.REREAD_PROMPT:
+                    return json.dumps(
+                        {
+                            "number": 1,
+                            "question_type": "fill_blank",
+                            "stem": "Q1 stem reread ok",
+                            "options": {},
+                            "confidence": 0.98,
+                            "warnings": [],
+                        },
+                        ensure_ascii=False,
+                    )
+                if "第 1/3 页" in prompt:
+                    return page_json(1, "Q1 stem", warning="题干可能不完整")
+                if "第 2/3 页" in prompt:
+                    # Would deadlock under a fixed [0, 1] batch barrier: Page 2 must
+                    # start immediately as soon as Page 0 finishes.
+                    self.assertTrue(page2_started.wait(3))
+                    return page_json(2, "Q2 stem")
+                if "第 3/3 页" in prompt:
+                    page2_started.set()
+                    return page_json(3, "Q3 stem")
+                raise AssertionError(f"unexpected prompt: {prompt[:60]}")
+            finally:
+                with lock:
+                    in_flight -= 1
+
+        self.request.side_effect = fake_request
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertLessEqual(max_seen, 2)
+        self.assertEqual(status["report"]["fast"]["timing"]["max_in_flight"], 2)
+        self.assertIn("elapsed_s", status["report"]["fast"]["pages"]["0"])
+
+    def test_vision_then_snap_skips_witness_confirmed_and_geometry_only_rereads(self):
+        doc = _make_pdf_bytes([["1. stem", "2. stem", "3. stem"]])
+        created = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("witness.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        Block.objects.filter(paper=self.paper).delete()
+        Block.objects.create(
+            paper=self.paper,
+            seq=1,
+            type="text",
+            page_idx=0,
+            bbox=[80, 60, 900, 140],
+            text="1. 已知定义在实数集上的函数 f(x)=x^2+2x-3，求函数的最小值。",
+        )
+        Block.objects.create(
+            paper=self.paper, seq=2, type="text", page_idx=0, bbox=[80, 145, 900, 185], text="A. -4 B. -3 C. 0 D. 1"
+        )
+        Block.objects.create(
+            paper=self.paper,
+            seq=3,
+            type="text",
+            page_idx=0,
+            bbox=[80, 210, 900, 290],
+            text="2. 已知三角形 ABC 的三边长分别为 3, 4, 5，求其外接圆半径。",
+        )
+        Block.objects.create(
+            paper=self.paper,
+            seq=4,
+            type="text",
+            page_idx=0,
+            bbox=[80, 320, 900, 400],
+            text="3. 已知等差数列前 n 项和为 S_n，求公差 d。",
+        )
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+
+        page0 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[75, 55, 905, 190]],
+                        "stem": "已知定义在实数集上的函数 $f(x)=x^2+2x-3$，求函数的最小值。",
+                        "options": {"A": "-4", "B": "-3", "C": "0", "D": "1"},
+                        # Soft doubt only; MinerU independently matches 100% -> skip reread!
+                        "confidence": 0.76,
+                        "warnings": ["图片略模糊，需核对"],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "free_response",
+                        "boxes": [[75, 205, 905, 295]],
+                        "stem": "已知三角形 $ABC$ 的三边长分别为 $3, 4, 5$，求其外接圆半径。",
+                        "options": {},
+                        # Geometry-only warning -> flag yellow, never waste a text reread!
+                        "confidence": 0.92,
+                        "warnings": ["题框边界位置需核对"],
+                    },
+                    {
+                        "number": 3,
+                        "section": "",
+                        "question_type": "free_response",
+                        "boxes": [[75, 315, 905, 405]],
+                        "stem": "已知等差数列前 $n$ 项和为 [无法辨认]，求公差 $d$。",
+                        "options": {},
+                        # Hard doubt -> MUST still reread!
+                        "confidence": 0.70,
+                        "warnings": ["公式无法辨认"],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        reread3 = json.dumps(
+            {
+                "number": 3,
+                "question_type": "free_response",
+                "stem": "已知等差数列前 $n$ 项和为 $S_n$，求公差 $d$。",
+                "options": {},
+                "confidence": 0.96,
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [page0, reread3]
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        # Only 1 page call + 1 reread for Q3 (Q1 witness-confirmed, Q2 geometry-only).
+        self.assertEqual(self.request.call_count, 2)
+        fast_info = status["report"]["fast"]
+        self.assertEqual(fast_info["reread"], [{"number": 3, "ok": True, "result": "accepted"}])
+        self.assertEqual(fast_info["reread_skipped_witness"], [1])
+        flagged_nums = [item["number"] for item in fast_info["flagged"]]
+        self.assertIn(1, flagged_nums)
+        self.assertIn(2, flagged_nums)
+        self.assertIn("$S_n$", self.paper.questions.get(number=3).stem)
+
+    def test_provider_gate_and_anchor_guards(self):
+        # Paid model on mixed provider OpenCode Go is not serialized; free model is.
+        self.assertFalse(agent.ai._is_rate_limited_free_provider("opencode_go", "deepseek-v4.1-flash"))
+        self.assertTrue(agent.ai._is_rate_limited_free_provider("opencode_go", "minimax-m3.1-flash-free"))
+        self.assertFalse(agent.ai._is_rate_limited_free_provider("minimax", "DeepSeek-Flash"))
+        self.assertTrue(agent.ai._is_rate_limited_free_provider("modelscope", "Qwen/Qwen4-35B-A3B"))
+
+        # Tilted pre-anchor block above Q1 and short option block below Q2's anchor must not leak into Q1.
+        cards = [
+            {
+                "number": 1,
+                "section": "一、选择题",
+                "question_type": "single_choice",
+                "stem": "已知集合 $A=\\{1,2\\}$，求元素个数。",
+                "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+                "regions": [{"page_idx": 0, "bbox": [60, 90, 930, 310]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "single_choice",
+                "stem": "已知复数 $z=1+i$，求 $|z|$。",
+                "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+                "regions": [{"page_idx": 0, "bbox": [60, 235, 930, 330]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+        ]
+        blocks = [
+            {"seq": 1, "type": "text", "page_idx": 0, "bbox": [80, 95, 500, 124], "text": "高一上期中"},
+            {
+                "seq": 2,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 120, 900, 175],
+                "text": "1. 已知集合 A={1,2}，求元素个数。",
+            },
+            {"seq": 3, "type": "text", "page_idx": 0, "bbox": [80, 180, 900, 218], "text": "A. 1 B. 2 C. 3 D. 4"},
+            {
+                "seq": 4,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 238, 900, 278],
+                "text": "2. 已知复数 z=1+i，求 |z|。",
+            },
+            {"seq": 5, "type": "text", "page_idx": 0, "bbox": [80, 282, 900, 315], "text": "A. 1 B. 2 C. 3 D. 4"},
+        ]
+        res = fast.snap_page_to_blocks(cards, 0, blocks)
+        self.assertEqual(res["snapped"], 2)
+        self.assertEqual(cards[0]["_block_ids"], [2, 3])
+        self.assertEqual(cards[1]["_block_ids"], [4, 5])

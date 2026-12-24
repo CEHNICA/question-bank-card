@@ -51,7 +51,7 @@ VISION_PROMPT = """你是题有据的试卷结构化录入员。只看这一页�
 8. figures 只填本题内明显配图/图表的小框（slot 为 stem 或 A/B/C/D...，bbox 0–1000）；没有配图就 []。figures 的框要落在 boxes 内。
 9. 忽略手写、批改、纸夹、桌面和阴影；手写答案不是印刷答案，绝不要抄进 printed_answer 或 stem。
 10. 若本页第一题是上一页最后一题的续写，设 "continued": true；知道上页末题号就沿用该题号，不知道时题号填 0，系统会并入上页末题；否则不要设置 continued。
-11. confidence 取 0–1；疑点写入 warnings。只输出 JSON，不要 Markdown 代码块或解释。
+11. confidence 取 0–1；warnings 只写确实看不清、影响文字/公式/选项/配图准确性的实质疑点，能看清的题留空 []。只输出 JSON，不要 Markdown 代码块或解释。
 """
 
 REREAD_PROMPT = """你是题有据的试卷结构化录入员。这是一次独立复核：原图已按本题范围裁出并放大，只看这张裁图重新核对，不要参考任何已有的识读结果，也不要为了迎合显示编号补写题号。请输出这一题的结构化题卡 JSON，严格只输出一个 JSON 对象。
@@ -82,6 +82,34 @@ AUDIT_WORDS = (
 )
 
 BENIGN_FLAGS = {"图片选项，需看图确认", "带印刷答案解析"}
+_GEOMETRY_WARNING_WORDS = ("题框", "配图框", "框选", "边界", "切分", "跨栏", "重叠", "混合块", "位置")
+_TEXT_WARNING_WORDS = (
+    "无法辨认",
+    "辨认",
+    "模糊",
+    "看不清",
+    "看清",
+    "公式",
+    "符号",
+    "字母",
+    "数字",
+    "指数",
+    "下标",
+    "上标",
+    "选项",
+    "题干",
+    "文字",
+    "漏字",
+    "缺字",
+    "错字",
+    "遮挡",
+    "不完整",
+    "缺读",
+    "漏读",
+    "涂改",
+    "手写覆盖",
+)
+_HARD_WARNING_WORDS = ("无法辨认", "无法识别", "不完整", "缺读", "漏读", "漏字", "缺字")
 PALETTE = (
     (230, 57, 70),
     (29, 53, 87),
@@ -983,13 +1011,26 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
             if blk["_opt_label"] and info["is_choice"] and (not page_splits or bcol in vcols) and y_dist <= 65.0:
                 geo_score += 0.8
 
-            # Pre-anchor guard: text blocks strictly above a card's confirmed "N."
-            # start block in the same column do not belong to this card.
+            # Pre-anchor guard: text blocks above a card's confirmed "N." start
+            # block in the same column (including slightly tilted photo headers)
+            # do not belong to this card.
             if (
                 anchor_info is not None
                 and j < anchor_info[0]
                 and bcol == anchor_info[1]
-                and bbox[3] <= anchor_info[2] + 2.0
+                and (bbox[3] <= anchor_info[2] + 5.0 or bcy <= anchor_info[2] + 5.0 or bbox[1] < anchor_info[2] - 4.0)
+                and text_score < 1.5
+            ):
+                geo_score -= 3.5
+
+            # Post-next-anchor guard: blocks at or below the next card's confirmed
+            # start block in the same column do not belong to this card.
+            next_anchor = confirmed_anchor[i + 1] if i + 1 < num_cards else None
+            if (
+                next_anchor is not None
+                and j >= next_anchor[0]
+                and bcol == next_anchor[1]
+                and bbox[1] >= next_anchor[2] - 4.0
                 and text_score < 1.5
             ):
                 geo_score -= 3.5
@@ -1469,6 +1510,61 @@ def refresh_audit(card):
     return card["_audit_flags"]
 
 
+def _is_geometry_only_warning(text):
+    value = str(text or "")
+    return any(word in value for word in _GEOMETRY_WARNING_WORDS) and not any(
+        word in value for word in _TEXT_WARNING_WORDS
+    )
+
+
+def has_hard_reread_flag(card):
+    flags = card.get("_audit_flags") or refresh_audit(card)
+    for flag in flags:
+        if flag in ("含[无法辨认]", "选项不足", "选项有缺读", "空题干"):
+            return True
+        if flag.startswith("模型疑点:"):
+            body = flag[5:]
+            if not _is_geometry_only_warning(body) and any(word in body for word in _HARD_WARNING_WORDS):
+                return True
+    return False
+
+
+def witness_confirms_card(card, witness):
+    """Whether independent MinerU OCR strongly agrees with a vision_snapped card."""
+    if card.get("_fast_source") != "vision_snapped":
+        return False
+    if has_hard_reread_flag(card):
+        return False
+    witness_norm = textnorm.canon(witness or "")
+    stem_norm = textnorm.canon(card.get("stem") or "")
+    if len(stem_norm) < 15 or len(witness_norm) < 15:
+        return False
+    stem_matched = sum(
+        blk.size
+        for blk in SequenceMatcher(None, stem_norm, witness_norm, autojunk=False).get_matching_blocks()
+        if blk.size >= 3
+    )
+    if stem_matched / len(stem_norm) < 0.88:
+        return False
+    options = card.get("options") or {}
+    for val in options.values():
+        opt_norm = textnorm.canon(val)
+        if not opt_norm:
+            continue
+        if opt_norm in witness_norm:
+            continue
+        if len(opt_norm) < 4:
+            return False
+        opt_matched = sum(
+            blk.size
+            for blk in SequenceMatcher(None, opt_norm, witness_norm, autojunk=False).get_matching_blocks()
+            if blk.size >= 2
+        )
+        if opt_matched / len(opt_norm) < 0.85:
+            return False
+    return True
+
+
 def has_strong_flag(card):
     flags = card.get("_audit_flags") or refresh_audit(card)
     for flag in flags:
@@ -1476,7 +1572,7 @@ def has_strong_flag(card):
             continue
         if flag in ("含[无法辨认]", "选项不足", "选项有缺读"):
             return True
-        if flag.startswith("模型疑点:"):
+        if flag.startswith("模型疑点:") and not _is_geometry_only_warning(flag[5:]):
             return True
     return False
 
@@ -1488,7 +1584,7 @@ def needs_reread(card):
             continue
         if flag.startswith("低置信度") or flag in ("含[无法辨认]", "选项不足", "选项有缺读"):
             return True
-        if flag.startswith("模型疑点:"):
+        if flag.startswith("模型疑点:") and not _is_geometry_only_warning(flag[5:]):
             return True
     return False
 

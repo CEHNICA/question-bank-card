@@ -1333,17 +1333,28 @@ def _has_ready_alternate_key(config: dict) -> bool:
         return any(now >= _KEY_COOLDOWN_UNTIL.get((provider, _key_digest(k)), 0.0) for k in keys)
 
 
-def _is_rate_limited_free_provider(provider: str) -> bool:
+def _is_rate_limited_free_provider(provider: str, model: str = "") -> bool:
     if provider in _RATE_LIMITED_FREE_PROVIDERS:
         return True
     spec = provider_catalog.VISION.get(provider)
-    return bool(spec is not None and spec.get("free_models"))
+    if spec is None:
+        return False
+    free_models = set(spec.get("free_models") or ())
+    if not free_models:
+        return False
+    # Mixed paid+free providers (e.g. OpenCode Go) only serialize free models;
+    # paid models honor the caller's bounded concurrency.
+    suggested = set(spec.get("suggested") or ())
+    if model and suggested and not suggested.issubset(free_models):
+        return model in free_models
+    return True
 
 
 @contextmanager
 def _provider_gate(config: dict):
     provider = config.get("provider", "")
-    if not _is_rate_limited_free_provider(provider):
+    model = str(config.get("model") or "")
+    if not _is_rate_limited_free_provider(provider, model):
         yield
         return
     # 免费/限流服务按密钥池数量收敛在途并发（单账号严格串行，多账号最多 4 并发）。
