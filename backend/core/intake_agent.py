@@ -806,7 +806,7 @@ def _previous_plan_number(plan, idx):
     return previous
 
 
-def _fast_finalize(job, config, paper, store, cards):
+def _fast_finalize(job, config, paper, blocks, store, cards):
     """Audit fast-mode cards, re-read only flagged cards locally, then re-audit."""
     notes = []
     for card in cards:
@@ -815,12 +815,8 @@ def _fast_finalize(job, config, paper, store, cards):
     for card in cards:
         if card.get("_reread"):
             continue
-        if not fast.needs_reread(card):
-            continue
-        if fast.primary_page(card) is None:
-            notes.append(f"第 {card.get('number')} 题为跨页题，未自动局部重读，请对照原卷核对。")
-            continue
-        candidates.append(card)
+        if fast.needs_reread(card):
+            candidates.append(card)
     candidates.sort(key=fast.reread_priority)
     if len(candidates) > FAST_REREAD_LIMIT:
         skipped = candidates[FAST_REREAD_LIMIT:]
@@ -840,26 +836,29 @@ def _fast_finalize(job, config, paper, store, cards):
             + "。"
         )
     prepared = []
-    image_cache = {}
+    page_cache = {}
+
+    def load_page(idx):
+        if idx not in page_cache:
+            page_cache[idx] = panels.aligned_photo(paper, idx, store.load(idx))
+        return page_cache[idx]
+
     for card in candidates:
-        idx = fast.primary_page(card)
         try:
-            if idx not in image_cache:
-                image_cache[idx] = panels.aligned_photo(paper, idx, store.load(idx))
-            crop = fast.crop_card(image_cache[idx], card, idx)
+            crop = fast.crop_card(card, load_page)
         except Exception:
             crop = None
         if crop is None:
             notes.append(f"第 {card.get('number')} 题无法裁剪放大，保留黄卡请人工核对。")
             continue
         reserve(job, f"第 {card.get('number')} 题 · 黄卡局部重读")
-        prepared.append((card, imaging.jpeg_data_url(crop, long_side=1600)))
+        prepared.append((card, imaging.jpeg_data_url(crop, long_side=1600), fast.witness_text(card, blocks)))
 
     reread_results = []
     if prepared:
         outcomes = {}
         if len(prepared) == 1:
-            card, url = prepared[0]
+            card, url, _witness = prepared[0]
             try:
                 outcomes[id(card)] = ai.intake_request(
                     fast.REREAD_PROMPT, [url], job.provider_token, max_tokens=6000, config=config, fast=False
@@ -878,7 +877,7 @@ def _fast_finalize(job, config, paper, store, cards):
                         config=config,
                         fast=False,
                     ): card
-                    for card, url in prepared
+                    for card, url, _witness in prepared
                 }
                 for future in as_completed(futures):
                     card = futures[future]
@@ -886,29 +885,34 @@ def _fast_finalize(job, config, paper, store, cards):
                         outcomes[id(card)] = future.result()
                     except Exception as exc:
                         outcomes[id(card)] = exc
-        for card, _url in prepared:
+        for card, _url, witness in prepared:
             outcome = outcomes.get(id(card))
             if isinstance(outcome, Exception) or outcome is None:
                 reason = type(outcome).__name__ if isinstance(outcome, Exception) else "无结果"
                 notes.append(f"第 {card.get('number')} 题局部重读未完成（{reason}），保留黄卡请人工核对。")
                 card["_reread"] = True
-                reread_results.append({"number": card.get("number"), "ok": False})
+                reread_results.append({"number": card.get("number"), "ok": False, "result": "error"})
                 continue
             try:
                 # Keep the original page geometry and figures; only text fields are replaced.
                 idx = fast.primary_page(card)
                 updated = fast.parse_reread(outcome, paper, idx, card, parse_page)
-                if fast.apply_reread(card, updated):
-                    notes.append(f"第 {card.get('number')} 题已局部放大重读，请对照原卷核对。")
-                    reread_results.append({"number": card.get("number"), "ok": True})
+                result = fast.apply_reread(card, updated, witness=witness)
+                if result == "accepted":
+                    notes.append(f"第 {card.get('number')} 题已局部放大重读并采用重读结果，请对照原卷核对。")
+                elif result == "same":
+                    notes.append(f"第 {card.get('number')} 题局部重读与初稿一致，请对照原卷核对。")
+                elif result == "kept":
+                    notes.append(f"第 {card.get('number')} 题局部重读与初稿不一致，MinerU 旁证支持初稿，保留初稿请核对。")
+                elif result == "diff":
+                    notes.append(f"第 {card.get('number')} 题局部重读与初稿不一致且无旁证支持改写，保留初稿请核对。")
                 else:
                     notes.append(f"第 {card.get('number')} 题局部重读结果不完整，保留初稿请人工核对。")
-                    card["_reread"] = True
-                    reread_results.append({"number": card.get("number"), "ok": False})
+                reread_results.append({"number": card.get("number"), "ok": result in ("accepted", "same"), "result": result})
             except Exception:
                 notes.append(f"第 {card.get('number')} 题局部重读结果格式异常，保留初稿请人工核对。")
                 card["_reread"] = True
-                reread_results.append({"number": card.get("number"), "ok": False})
+                reread_results.append({"number": card.get("number"), "ok": False, "result": "invalid"})
 
     flagged = []
     for card in cards:
@@ -1012,7 +1016,7 @@ def _execute_fast(job, paper):
     notes.extend(fast.postprocess(cards))
     assign_groups(cards)
     notes.extend(tidy_cards(cards))
-    final_notes, fast_info = _fast_finalize(job, config, paper, store, cards)
+    final_notes, fast_info = _fast_finalize(job, config, paper, blocks, store, cards)
     notes.extend(final_notes)
     missing = {p["number"] for p in plan} - {c["number"] for c in cards}
     if missing:

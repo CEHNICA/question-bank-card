@@ -250,7 +250,7 @@ class FastIntakeTests(TestCase):
         status = self.run_job()
         self.assertEqual(status["state"], "done", status)
         self.assertEqual(self.request.call_count, 3)
-        self.assertEqual(status["report"]["fast"]["reread"], [{"number": 2, "ok": True}])
+        self.assertEqual(status["report"]["fast"]["reread"], [{"number": 2, "ok": True, "result": "accepted"}])
         q = self.paper.questions.get(number=2)
         self.assertIn("check the root", q.stem)
         self.assertEqual(q.regions[0]["bbox"], [80.0, 170.0, 900.0, 260.0])
@@ -273,6 +273,34 @@ class FastIntakeTests(TestCase):
         self.assertEqual(status["state"], "done", status)
         self.assertEqual(self.request.call_count, 2)
         self.assertEqual(self.paper.questions.count(), 3)
+
+    def test_reread_guard_keeps_first_reading_when_witness_supports_it(self):
+        first = {
+            "number": 2,
+            "stem": "若 AD⊥BD，AB=5，BC=3，EF=8，求点 D 到 AF 的距离。",
+            "options": {},
+            "question_type": "fill_blank",
+            "regions": [{"page_idx": 0, "bbox": [80, 170, 900, 260]}],
+            "_confidence": 0.95,
+            "_warnings": ["题干可能不完整"],
+        }
+        second = {
+            "number": 2,
+            "stem": "若 AD⊥BD，AB=5，BC=3，FE=8，求点 D 到 AF 的距离。",
+            "options": {},
+            "question_type": "fill_blank",
+            "regions": [{"page_idx": 0, "bbox": [80, 170, 900, 260]}],
+            "_confidence": 0.99,
+            "_warnings": [],
+        }
+        result = fast.apply_reread(first, second, witness="(2) 若 AD⊥BD, AB=5, BC=3, EF=8, 求点 D 到 AF 的距离. ∴AE=CF")
+        self.assertEqual(result, "kept")
+        self.assertIn("EF=8", first["stem"])
+        self.assertTrue(first["_reread"])
+        # Without a decisive witness the reread must remove a concrete doubt to be accepted.
+        first2 = {**first, "_reread": False, "_audit_flags": []}
+        same = fast.apply_reread(first2, {**first, "_warnings": []})
+        self.assertEqual(same, "same")
 
     def test_block_geometry_derives_image_option_figures_and_clears_placeholders(self):
         blocks = fast.visible_blocks(

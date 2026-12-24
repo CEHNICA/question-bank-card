@@ -15,7 +15,7 @@ import re
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import imaging, segment, tables
+from . import imaging, segment, tables, textnorm
 
 BLOCK_PROMPT = """你是题有据的试卷结构化录入员。页面上的彩色框和数字是版面块编号，下方按 seq 给出块列表（[id|type|bbox 0-1000|文字]）。请结合原页图像与版面块，按阅读顺序提取本页所有独立印刷题目，直接生成结构化题卡，严格输出一个 JSON 对象。
 
@@ -53,7 +53,7 @@ VISION_PROMPT = """你是题有据的试卷结构化录入员。只看这一页�
 11. confidence 取 0–1；疑点写入 warnings。只输出 JSON，不要 Markdown 代码块或解释。
 """
 
-REREAD_PROMPT = """你是题有据的试卷结构化录入员。这是一道从试卷中裁出的题（只含一题）。请对照这张放大裁图重新核对并输出这一题的结构化题卡 JSON，严格只输出一个 JSON 对象。
+REREAD_PROMPT = """你是题有据的试卷结构化录入员。这是一次独立复核：原图已按本题范围裁出并放大，只看这张裁图重新核对，不要参考任何已有的识读结果，也不要为了迎合显示编号补写题号。请输出这一题的结构化题卡 JSON，严格只输出一个 JSON 对象。
 
 字段：
 {"number":题号整数,"question_type":"single_choice|multiple_choice|fill_blank|free_response|true_false|unknown","stem":"题干原文（含小问，不含题号、不含选项正文、不含答案解析）","options":{"A":"...","B":"..."},"printed_answer":"","printed_analysis":"","confidence":0.95,"warnings":[]}
@@ -441,30 +441,55 @@ def reread_priority(card):
 
 def primary_page(card):
     pages = sorted({r["page_idx"] for r in card.get("regions", []) if isinstance(r, dict)})
-    return pages[0] if len(pages) == 1 else None
+    return pages[0] if pages else None
 
 
-def crop_card(image, card, idx, margin_x=25, margin_y=18):
-    boxes = [r["bbox"] for r in card.get("regions", []) if isinstance(r, dict) and r.get("page_idx") == idx]
-    boxes = [b for b in (_valid_box(box) for box in boxes) if b]
-    if not boxes:
+def witness_text(card, blocks):
+    """Printed text witness for a fast card, preferring its assigned block ids."""
+    by_seq = {b.get("seq"): b for b in blocks or [] if isinstance(b, dict)}
+    selected = [by_seq[bid] for bid in card.get("_block_ids") or [] if bid in by_seq]
+    regions = [r for r in card.get("regions", []) if isinstance(r, dict)]
+    if not selected and regions:
+        selected = [
+            b
+            for b in blocks or []
+            if isinstance(b, dict)
+            and b.get("bbox")
+            and any(
+                b.get("page_idx") == r.get("page_idx")
+                and segment.center_in_regions(r["page_idx"], b["bbox"], [r])
+                for r in regions
+            )
+        ]
+    parts = []
+    for block in selected:
+        text = ""
+        if block.get("html"):
+            try:
+                text = tables.to_text(block["html"])
+            except Exception:
+                text = ""
+        if not text:
+            text = str(block.get("text") or "")
+        if text.strip():
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def crop_card(card, page_loader):
+    """Crop every region of a card (also cross-page) with the shared recheck helpers."""
+    from . import doubt_recheck
+
+    padded = doubt_recheck._padded_regions(card.get("regions") or [])
+    if not padded:
         return None
-    x0 = max(0.0, min(b[0] for b in boxes) - margin_x)
-    y0 = max(0.0, min(b[1] for b in boxes) - margin_y)
-    x1 = min(1000.0, max(b[2] for b in boxes) + margin_x)
-    y1 = min(1000.0, max(b[3] for b in boxes) + margin_y)
-    width, height = image.size
-    left = max(0, int(x0 / 1000 * width))
-    top = max(0, int(y0 / 1000 * height))
-    right = min(width, max(left + 1, int(x1 / 1000 * width)))
-    bottom = min(height, max(top + 1, int(y1 / 1000 * height)))
-    if right - left < 20 or bottom - top < 20:
+    try:
+        image, _ = imaging.stack_regions(padded, page_loader)
+    except Exception:
         return None
-    crop = image.crop((left, top, right, bottom)).convert("RGB")
-    if crop.width < 1200:
-        scale = 1200 / crop.width
-        crop = crop.resize((1200, max(1, int(crop.height * scale))), Image.Resampling.LANCZOS)
-    return crop
+    if image.width < 20 or image.height < 20:
+        return None
+    return doubt_recheck._upscale_for_recheck(image)
 
 
 def parse_reread(raw, paper, idx, original, parse_page):
@@ -494,12 +519,47 @@ def parse_reread(raw, paper, idx, original, parse_page):
     return cards[0]
 
 
-def apply_reread(original, updated):
+def apply_reread(original, updated, witness=""):
+    """Merge a focused re-read conservatively.
+
+    Reuses the old doubt-recheck guard: an independent re-read is evidence,
+    not an unconditional replacement.  It is accepted when MinerU's printed
+    text settles a difference in its favour; otherwise it must remove at
+    least one concrete doubt without introducing a new one.  The original
+    page geometry and figures are always kept.
+    Returns ``accepted`` / ``same`` / ``kept`` / ``diff`` / ``rejected``.
+    """
     stem = str(updated.get("stem") or "").strip()
     if not stem or stem == "续题":
-        return False
+        return "rejected"
     if "[无法辨认]" in stem and "[无法辨认]" not in str(original.get("stem") or ""):
-        return False
+        return "rejected"
+    before_flags = refresh_audit(original)
+    candidate = dict(original)
+    candidate["stem"] = updated["stem"]
+    if updated.get("options") or not original.get("options"):
+        candidate["options"] = updated.get("options") or {}
+    if updated.get("question_type") and updated.get("question_type") != "unknown":
+        candidate["question_type"] = updated["question_type"]
+    candidate["_confidence"] = updated.get("_confidence", original.get("_confidence"))
+    candidate["_warnings"] = updated.get("_warnings") or []
+    after_flags = refresh_audit(candidate)
+    if textnorm.same_reading(original, updated):
+        original["_reread"] = True
+        return "same"
+    choice = textnorm.witness_choice(original, updated, witness) if witness else None
+    accept = False
+    if choice == "b":
+        accept = True
+    elif choice == "a":
+        accept = False
+    else:
+        before_core = [flag for flag in before_flags if flag not in BENIGN_FLAGS]
+        after_core = [flag for flag in after_flags if flag not in BENIGN_FLAGS]
+        accept = len(after_core) < len(before_core)
+    original["_reread"] = True
+    if not accept:
+        return "kept" if choice == "a" else "diff"
     original["stem"] = updated["stem"]
     if updated.get("options") or not original.get("options"):
         original["options"] = updated.get("options") or {}
@@ -511,8 +571,7 @@ def apply_reread(original, updated):
     if updated.get("_confidence") is not None:
         original["_confidence"] = updated["_confidence"]
     original["_warnings"] = updated.get("_warnings") or []
-    original["_reread"] = True
-    return True
+    return "accepted"
 
 
 def strip_internal(cards):
