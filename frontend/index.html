@@ -329,7 +329,7 @@
         <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
         <span class="drop-text">
           <strong>上传资料</strong>
-          <span>PDF / 图片 · 整卷核查</span>
+          <span>PDF / Word / 多张照片</span>
         </span>
       </label>
       <input id="classicFileInput" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.doc" multiple>
@@ -339,7 +339,7 @@
         <span>粘贴截图</span>
         <span class="side-paste-hint">Ctrl+V</span>
       </button>
-      <button id="uploadClassic" class="side-classic-upload" type="button" title="用原来的上传流程处理 Word、多张照片或需要手动排序的资料">
+      <button id="uploadClassic" class="side-classic-upload" type="button" hidden aria-hidden="true" tabindex="-1" title="用原来的上传流程处理 Word、多张照片或需要手动排序的资料">
         普通上传（Word / 多张照片）
       </button>
       <button id="intakeOpen" type="button" hidden aria-hidden="true" tabindex="-1"></button>
@@ -1146,11 +1146,10 @@
     <div class="intake-content">
       <div id="intakePick">
         <p id="intakeLimit">每次选择一份资料，最多 40 页。</p>
-        <label class="intake-source">选择 PDF 或图片
-          <input id="intakeFile" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp">
+        <label class="intake-source">选择 PDF 或试卷照片（可多选照片）
+          <input id="intakeFile" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" multiple>
         </label>
-        <label class="intake-check"><input id="intakeMineru" type="checkbox" checked> 使用 MinerU 扫描版面</label>
-        <small>默认在本机准备原卷并用 MinerU 对齐图框坐标。勾选后，选择文件会把原件发送至 MinerU，可能计费。</small>
+        <small>拖入或选择后会自动按当前配置录题：已配看图模型走整页直出，无模型且含文字层自动本机提取；只生成待核对题卡。</small>
         <div class="intake-links">
           <button id="intakeRecent" class="button quiet" type="button" hidden>最近任务</button>
           <button id="intakeExisting" class="button quiet" type="button" hidden>查看当前试卷</button>
@@ -1170,32 +1169,37 @@
         </details>
       </section>
       <section id="intakeSetup" hidden>
-        <label class="intake-choice"><input type="radio" name="intakeMode" value="local" checked>
-          <span><strong>本机提取</strong><small id="intakeLocalInfo"></small></span></label>
-        <label class="intake-choice"><input type="radio" name="intakeMode" value="fast">
-          <span><strong>整页直出（推荐）</strong><small id="intakeFastInfo">每页只调用一次，直出结构化题卡；疑点自动标黄并局部放大重读</small></span></label>
-        <label class="intake-choice"><input type="radio" name="intakeMode" value="ai">
-          <span><strong>推理录题</strong><small id="intakeModelHint"></small></span></label>
-        <div id="intakeEngineFields" class="intake-engine" hidden>
-          <label>推理引擎
-            <select id="intakeEngine"></select>
+        <div class="intake-auto-card">
+          <p id="intakeSummary" class="intake-summary"></p>
+          <small id="intakeModelHint"></small>
+          <small id="intakePrivacy"></small>
+          <label id="intakeRememberRow" class="intake-check intake-remember" hidden>
+            <input id="intakeRememberCloud" type="checkbox">
+            <span>记住我的确认，以后拖入资料直接开始录题</span>
           </label>
-          <label>模型
-            <input id="intakeModel" type="text" list="intakeModels" autocomplete="off" spellcheck="false">
-            <datalist id="intakeModels"></datalist>
-          </label>
-          <label id="intakeBaseUrlRow" hidden>接口地址（Base URL）
-            <input id="intakeBaseUrl" type="text" autocomplete="off" spellcheck="false" placeholder="例如 https://你的中转站域名/v1">
-          </label>
-          <button id="intakeSaveModel" class="button quiet" type="button">保存并测试</button>
-          <small id="intakeModelStatus" role="status" aria-live="polite"></small>
         </div>
         <a href="/settings#ai" id="intakeSettings" hidden>管理 Key / API 配置</a>
-        <div id="intakeCost" hidden>
-          <label>总调用上限 <input id="intakeBudget" type="number" min="1" max="200" step="1" required aria-describedby="intakeBudgetInfo"> 次</label>
-          <small id="intakeBudgetInfo"></small>
-          <small id="intakePrivacy"></small>
-        </div>
+        <details id="intakeAdvanced" class="intake-advanced">
+          <summary>调整模型或高级设置</summary>
+          <div id="intakeEngineFields" class="intake-engine" hidden>
+            <label>推理引擎
+              <select id="intakeEngine"></select>
+            </label>
+            <label>模型
+              <input id="intakeModel" type="text" list="intakeModels" autocomplete="off" spellcheck="false">
+              <datalist id="intakeModels"></datalist>
+            </label>
+            <label id="intakeBaseUrlRow" hidden>接口地址（Base URL）
+              <input id="intakeBaseUrl" type="text" autocomplete="off" spellcheck="false" placeholder="例如 https://你的中转站域名/v1">
+            </label>
+            <button id="intakeSaveModel" class="button quiet" type="button">保存并测试</button>
+            <small id="intakeModelStatus" role="status" aria-live="polite"></small>
+          </div>
+          <div id="intakeCost" hidden>
+            <label>总调用上限 <input id="intakeBudget" type="number" min="1" max="200" step="1" required aria-describedby="intakeBudgetInfo"> 次</label>
+            <small id="intakeBudgetInfo"></small>
+          </div>
+        </details>
       </section>
       <p id="intakeError" role="alert" hidden></p>
       <small id="intakeHint">只生成待核对题卡，不会自动通过或入库。</small>

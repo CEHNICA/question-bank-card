@@ -1,17 +1,19 @@
 # 快速结构化试卷：整页直出（fast-intake）
 
 **适用**：手机拍的几页试卷或 PDF，想尽快拿到题有据的**待核对题卡**。
-**流程**：一次上传 → 块引导整页单遍识读（无版面块时纯视觉整页兜底）→ 规则后处理 → 黄卡局部放大重读（后台与后续页读取重叠）→ 返回题卡与疑点。实测基线（4 页 19 题、DeepSeek-Flash 开思考）：纯视觉约 **2 分 11 秒**，块引导约 **2 分 55 秒**；旧多轮流程约 5 分 29 秒。实际以返回的 `elapsed_seconds` 和 `job.calls` 为准。
+**流程**：一次上传 → 2 并发滑动窗口整页单遍识读（无版面块时纯视觉整页兜底；宽幅双页横拍照片自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读（与后续页重叠跑；MinerU 独立旁证高度一致时免冗余重读）→ 返回题卡与疑点。实测基线（4 页 19 题、开思考）：`block_guided` 约 **3 分钟**（题框最稳），`vision_then_snap` 干净轮次约 **2 分 40 秒**；旧多轮流程约 5 分 29 秒。实际以返回的 `elapsed_seconds` 和 `job.calls` 为准。
 
-**容错**：单页整页直出解析失败时，只用同页带错误说明的提示重试 1 次；仍失败就只对该页回退现有的分区识读兜底，同批其它已读成功的页不受影响，成功页会立即写入 `progress`。纯视觉跨页不知道上页末题号时，模型可把续题写成 `continued=true`、`number=0`，系统会把它并入上页末题并加核对提示；续题号对不上也只降级合并并提示，不再让整卷失败。
+**容错与版本探查**：
+- 先用 `tiyouju capabilities --json`（MCP `capabilities`）确认 `runtime.features` 含 `"fast_intake"` 且命令/工具存在；旧版未包含时走文末回退流程。
+- 单页整页直出解析失败或触发长度截断时，重试请求直接并入滑动窗口并发池（不再串行阻塞其它页），截断重试自动抬高上限到 32k 并精简思考；仍失败才只对该页回退分区识读兜底，同批其它成功页不受影响并立即写入 `progress`。纯视觉跨页不知道上页末题号时，模型可把续题写成 `continued=true`、`number=0`，系统会并入上页末题并加核对提示；续题号对不上也只降级合并并提示。
 
 **版面块与等待规则**：CLI/MCP 侧不再先空等 MinerU（已消除 CLI + 后端双等待），是否等待版面块由模式和策略唯一决定：
 - `--parse-mode native`：不调用也不等待 MinerU；有本地 PDF 文字层用块，纯照片/扫描件 0 秒等待直接纯视觉直出。
 - `--parse-mode mineru`：明确跑 MinerU，默认走 `block_guided` 策略，**仅后端单次等待**最多约 50 秒拿块后走块引导（最准基线）；扫描失败或超时立即退出等待改纯视觉。
-- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；默认策略在混合流程通过真机验收前仍保持 `block_guided`。
-- `--strategy vision_then_snap`（混合提速策略）：**0 秒等待**，上传后立即纯视觉整页识读（MinerU 后台并行扫描）；哪批页完成时 MinerU 块已落库，就只做**本地几何/文本对齐吸附**，把题框、配图框和块归属校准到 MinerU 块上，**不重新调用模型改写文字**；整批块晚到、部分页有块、全部无块和已有块续跑均自动适配。边界不确定或命中混合块时会写 notes 并标黄卡（不额外触发模型重读）。
+- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；默认策略保持 `block_guided`（最稳）。
+- `--strategy vision_then_snap`（可选提速策略）：**0 秒等待**，上传后立即纯视觉整页识读（MinerU 后台并行扫描）；哪页完成时 MinerU 块已落库，就只做**本地几何/文本对齐吸附**，把题框、配图框和块归属校准到 MinerU 块上，**不重新调用模型改写文字**；整批块晚到、部分页有块、全部无块和已有块续跑均自动适配。边界不确定或命中混合块时会写 notes 并标黄卡（不额外触发模型重读）。
 
-每页最终来源记在 `fast.pages[*].source`（`block` / `vision` / `vision_snapped` / `ai_fallback`）。
+每页最终来源记在 `fast.pages[*].source`（`block` / `vision` / `vision_snapped` / `spread_split` / `ai_fallback`）。
 
 CLI 直接看本篇：`tiyouju skill --topic fast`；MCP 用 `skill_guide(topic="fast")`。
 CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
@@ -51,11 +53,12 @@ tiyouju fast-intake --paper <试卷编号> --allow-cloud --budget 40 --json
 {
   "paths": ["C:\\path\\01.jpg", "C:\\path\\02.jpg"],
   "allow_cloud": true,
-  "parse_mode": "auto"
+  "parse_mode": "auto",
+  "strategy": "auto"
 }
 ```
 
-对应工具 `fast_intake_paper`（在 core profile 里）。已有试卷时传 `"paper": "<编号>"`；需要教材模式传 `"book": true`；可选 `"budget"`、`"timeout"`。它内部完成「上传（`scan_only=1`）→ 启动 `mode=fast` → 轮询到结束 → 取题卡」一次调用：**不要在它返回前反复 `upload_paper` 或重复启动**。
+对应工具 `fast_intake_paper`（在 core profile 里）。已有试卷时传 `"paper": "<编号>"`；需要教材模式传 `"book": true`；可选 `"strategy"`（默认 `"auto"` 走 `block_guided`，提速尝鲜可传 `"vision_then_snap"`）、`"budget"`、`"timeout"`。它内部完成「上传（`scan_only=1`）→ 等待页就绪 → 启动 `mode=fast` → 轮询到结束 → 取题卡」一次调用：**不要在它返回前反复 `upload_paper` 或重复启动**。
 
 返回重点字段：
 
@@ -67,8 +70,11 @@ tiyouju fast-intake --paper <试卷编号> --allow-cloud --budget 40 --json
 | `job` | 任务状态、`calls`/`budget`、`progress`、`message` |
 | `fast.strategy` | `block_guided`（块引导）/ `vision_then_snap`（纯视觉+本地块校准）/ `mixed`（块+视觉）/ `vision_fallback`（纯视觉兜底） |
 | `fast.snapped_pages` | `vision_then_snap` 下完成本地块校准的页码列表（从 0 起） |
+| `fast.pages` | 每页明细：`source`、`questions`、`calls`、`started_s`、`elapsed_s`、`retried`、`retry_reason`、`fallback` |
+| `fast.timing` | 任务并发耗时观测：`wall_s`、`max_in_flight`、`page_cap`、`total_cap`、`rereads` |
 | `fast.flagged` | **优先核对**的题号与疑点 flags |
 | `fast.reread` | 黄卡局部放大重读记录（最多 6 题；`result` 为 `accepted` / `same` / `kept` / `diff` / `rejected`） |
+| `fast.reread_skipped_witness` | 因 MinerU 独立旁证与纯视觉高度一致而免重读的题号列表（仍保留黄卡提示） |
 | `summary` / `cards` | 题卡汇总与待核对题卡列表；`todo_numbers` 是黄卡题号 |
 | `next` | 建议的下一步命令（如 `cards <paper> --filter todo --json`） |
 

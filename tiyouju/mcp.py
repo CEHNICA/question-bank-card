@@ -241,9 +241,9 @@ MCP_TOOLS = [
                     "type": "string",
                     "enum": ["auto", "block_guided", "vision_then_snap"],
                     "description": (
-                        "可选整页直出策略：block_guided 后端单次等块后块引导；"
-                        "vision_then_snap 零等待立即纯视觉、块到后只做本地题框/配图校准不重调模型；"
-                        "默认 auto"
+                        "可选整页直出策略：默认 auto（沿用最稳的 block_guided 块引导）；"
+                        "block_guided 后端单次等块后块引导；"
+                        "vision_then_snap 可选提速模式，零等待立即纯视觉、块到后只做本地题框/配图校准不重调模型"
                     ),
                 },
                 "allow_cloud": {

@@ -13198,7 +13198,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     syncPhotoStagingBar();
   });
 
-  async function uploadPhotoFiles(files, { policy, materialType, turns = [], enhance = true } = {}) {
+  async function uploadPhotoFiles(files, { policy, materialType, turns = [], enhance = true, scanOnly = false } = {}) {
     const prepared = await Promise.all(files.map((file, idx) => {
       const rotation = Number(turns[idx]) || 0;
       if (!rotation || !window.QBIntakeStaging?.rotateImageFile) return file;
@@ -13208,7 +13208,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     prepared.forEach((file) => form.append("file", file));
     form.append("enhance", enhance ? "1" : "0");
     form.append("material_type", materialType);
-    QBUpload.appendUploadPolicy(form, policy);
+    if (scanOnly) {
+      form.append("scan_only", "1");
+      form.append("parse_mode", cloudCutReady() ? "mineru" : "native");
+      form.append("allow_cloud", "1");
+    } else {
+      QBUpload.appendUploadPolicy(form, policy);
+    }
     return sendUpload(form, prepared.length > 1 ? `${prepared.length} 张照片` : prepared[0].name);
   }
 
@@ -13221,15 +13227,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const enhance = Boolean($("photoEnhance")?.checked);
     $("photoUpload").disabled = true;
     try {
+      const useFast =
+        intakeAgentReady() &&
+        Boolean(policy.allowCloud) &&
+        !policy.cutOnly &&
+        typeof window.QBIntakeAgent.canAutoFast === "function" &&
+        typeof window.QBIntakeAgent.openAndStart === "function" &&
+        (await window.QBIntakeAgent.canAutoFast());
       const paper = await uploadPhotoFiles(files, {
         policy,
         materialType,
         turns,
-        enhance
+        enhance,
+        scanOnly: useFast,
       });
       $("photoDialog").close();
       await loadPapers();
       selectPaper(paper.id);
+      if (useFast) void window.QBIntakeAgent.openAndStart(paper.id);
     } catch (error) {
       toast(error.message, "error");
       $("photoUpload").disabled = false;
@@ -13263,13 +13278,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   });
   const zone = $("dropZone");
   zone.addEventListener("click", (event) => {
-    if (event.target.closest?.("#fileInput") || !intakeAgentReady()) return;
-    event.preventDefault();
     if ($("fileInput").disabled) {
+      event.preventDefault();
       toast(state.status?.ready_reason || "当前暂不能上传资料", "error");
-      return;
     }
-    void window.QBIntakeAgent.open(null);
   });
   ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => { event.preventDefault(); zone.classList.add("over"); }));
   ["dragleave", "drop"].forEach((name) => zone.addEventListener(name, () => zone.classList.remove("over")));

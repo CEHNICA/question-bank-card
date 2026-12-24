@@ -1,11 +1,13 @@
 """Offline acceptance tests for the fast whole-page structured intake mode."""
 
+import io
 import json
 import threading
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from PIL import Image
 
 from . import intake_agent as agent, intake_fast as fast
 from .models import Block, Paper, PublishedQuestion, Question
@@ -1756,3 +1758,111 @@ class FastIntakeTests(TestCase):
         # Page 0 was already merged and checkpointed before failing on Page 1's retry budget.
         self.assertEqual(status["progress"], 1)
         self.assertEqual(status["calls"], 2)
+
+    def test_auto_mode_routes_vision_text_only_and_local_automatically(self):
+        # 1) Vision model ready + mode="auto" without explicit budget -> resolves to fast with auto budget.
+        start_auto = {
+            "action": "start",
+            "run": None,
+            "mode": "auto",
+            "allow_cloud": True,
+            "token": self.config["token"],
+        }
+        res = self.post(**start_auto)
+        self.assertEqual(res.status_code, 200, res.json())
+        job = res.json()["job"]
+        self.assertEqual(job["mode"], "fast")
+        self.assertGreaterEqual(job["budget"], 12)
+        self.assertEqual(self.post(action="stop", run=job["run"]).status_code, 200)
+
+        # 2) Text-only model ready + full text blocks -> resolves to ai.
+        text_only_cfg = {**self.config, "vision": False, "supports_images": False}
+        with patch.object(agent, "settings_info", return_value=text_only_cfg):
+            res2 = self.post(
+                action="start", run=self.status()["run"], mode="auto", allow_cloud=True, token=text_only_cfg["token"]
+            )
+        self.assertEqual(res2.status_code, 200, res2.json())
+        self.assertEqual(res2.json()["job"]["mode"], "ai")
+        self.assertEqual(self.post(action="stop", run=res2.json()["job"]["run"]).status_code, 200)
+
+        # 3) No cloud model configured + text blocks -> resolves to local without allow_cloud.
+        unready_cfg = {**self.config, "ready": False}
+        with patch.object(agent, "settings_info", return_value=unready_cfg):
+            res3 = self.post(action="start", run=self.status()["run"], mode="auto")
+        self.assertEqual(res3.status_code, 200, res3.json())
+        self.assertEqual(res3.json()["job"]["mode"], "local")
+        self.assertEqual(self.post(action="stop", run=res3.json()["job"]["run"]).status_code, 200)
+
+        # 4) No cloud model + no text blocks -> actionable 409 error.
+        Block.objects.filter(paper=self.paper).delete()
+        with patch.object(agent, "settings_info", return_value=unready_cfg):
+            res4 = self.post(action="start", run=self.status()["run"], mode="auto")
+        self.assertEqual(res4.status_code, 409)
+        self.assertIn("看图模型", res4.json()["error"])
+
+    def test_fast_mode_auto_splits_wide_two_page_photo_spread(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (1400, 900), "white").save(buf, format="JPEG")
+        created = self.client.post(
+            "/api/papers",
+            {
+                "parse_mode": "native",
+                "scan_only": "1",
+                "file": SimpleUploadedFile("spread.jpg", buf.getvalue(), content_type="image/jpeg"),
+            },
+            **self.headers,
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+
+        scouted_two = [
+            {"bbox": [0.0, 0.0, 500.0, 1000.0], "rotate": 0, "section": ""},
+            {"bbox": [500.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": ""},
+        ]
+        spread_cards = [
+            {
+                "number": 1,
+                "section": "",
+                "question_type": "fill_blank",
+                "stem": "Left sheet Q1",
+                "options": {},
+                "figures": [],
+                "regions": [{"page_idx": 0, "bbox": [40.0, 80.0, 460.0, 220.0]}],
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "fill_blank",
+                "stem": "Right sheet Q2",
+                "options": {},
+                "figures": [],
+                "regions": [{"page_idx": 0, "bbox": [540.0, 80.0, 960.0, 220.0]}],
+            },
+        ]
+
+        def fake_photo_page(job, idx, store, plan=None):
+            # Pre-scouted regions must already be injected so scout_regions is not called twice.
+            self.assertEqual(job.report.get("_regions"), scouted_two)
+            return spread_cards, []
+
+        with (
+            patch.object(agent, "scout_regions", return_value=scouted_two) as scout_mock,
+            patch.object(agent, "photo_page", side_effect=fake_photo_page) as photo_mock,
+        ):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        scout_mock.assert_called_once()
+        photo_mock.assert_called_once()
+        self.assertEqual(status["report"]["fast"]["pages"]["0"]["source"], "spread_split")
+        self.assertEqual(self.paper.questions.count(), 2)
+
+    def test_capabilities_and_intake_agent_expose_fast_intake_and_mineru(self):
+        cap = self.client.get("/api/assistant/capabilities")
+        self.assertEqual(cap.status_code, 200)
+        self.assertIn("fast_intake", cap.json()["features"])
+
+        info = self.client.get("/api/intake-agent")
+        self.assertEqual(info.status_code, 200)
+        self.assertIn("mineru", info.json())
+        self.assertIsInstance(info.json()["mineru"], bool)

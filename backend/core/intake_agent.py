@@ -148,6 +148,23 @@ def update(job, **values):
         setattr(job, key, value)
 
 
+def _resolve_auto_mode(paper, data):
+    """Pick the single best intake mode automatically (vision fast -> text ai -> local)."""
+    config = settings_info()
+    text_pages = len(set(paper.blocks.exclude(text="").values_list("page_idx", flat=True)))
+    has_any_text = text_pages > 0
+    all_pages_text = text_pages >= len(paper.pages)
+    if config["ready"] and config["vision"]:
+        return "fast"
+    if config["ready"] and not config["vision"] and all_pages_text:
+        return "ai"
+    if not config["ready"] and has_any_text:
+        return "local"
+    if config["ready"] and not config["vision"]:
+        raise Invalid("原卷有页面缺少文字层，请在「API 配置」中切换支持看图的推理模型，或先用 MinerU 扫描。")
+    raise Invalid("尚未配置看图模型，且原卷没有本机文字层；请先在「API 配置」中配置并测试图文模型。")
+
+
 @transaction.atomic
 def command(paper_id, data):
     # Acquire the SQLite writer before reading the generation and the paper.
@@ -172,6 +189,7 @@ def command(paper_id, data):
         return job
     if action not in ("start", "resume") or job and job.state in ACTIVE:
         raise Invalid("请先查看当前任务状态。")
+    requested_auto = False
     if action == "resume":
         if not job or job.state not in ("paused", "failed"):
             raise Invalid("无法继续旧任务，请重新开始。")
@@ -182,9 +200,15 @@ def command(paper_id, data):
             raise Invalid("无法继续旧任务，请重新开始。")
         _check_pages(paper)
         mode = job.mode
+        requested_auto = data.get("mode") == "auto"
     else:
         _check_startable(paper)
-        mode = data.get("mode")
+        raw_mode = data.get("mode")
+        if raw_mode == "auto":
+            requested_auto = True
+            mode = _resolve_auto_mode(paper, data)
+        else:
+            mode = raw_mode
         stamp = source(paper, include_blocks=(mode != "fast"))
         job = Job(paper=paper, mode=mode, source=stamp)
         if mode == "fast":
@@ -205,11 +229,14 @@ def command(paper_id, data):
             raise Invalid("原卷有页面缺少文字层，请选择支持图片的推理模型，或先用 MinerU 扫描。")
         job.model, job.provider_token = config["model"], config["token"]
         budget = data.get("budget")
+        if budget is None and requested_auto:
+            per_page = 6 if mode == "fast" else 16
+            budget = min(200, max(job.calls + 8, 12, len(paper.pages) * per_page))
         if type(budget) is not int or not job.calls < budget <= 200:
             raise Invalid("请填写高于已用次数、最多 200 次的总调用上限。")
         job.budget = budget
     elif mode != "local":
-        raise Invalid("请选择本机、整页直出或推理录题。")
+        raise Invalid("请选择自动、本机、整页直出或推理录题。")
     elif not paper.blocks.exclude(text="").exists():
         raise Invalid("本机未提取到文字，请改用支持图片的推理模型。")
     job.state, job.run, job.message = "queued", uuid.uuid4(), "等待后台录题"
@@ -1126,16 +1153,25 @@ def _fast_wait_blocks(paper, timeout=None):
     return blocks_for(paper)
 
 
-def _fast_fallback_page(job, idx, store, plan):
-    """Read one failed page with the resumable region/part intake engine.
+def _is_wide_spread_photo(paper, image) -> bool:
+    """True when a photo is large and wide enough to hold a two-page spread or rotated sheet."""
+    return paper.kind == "image" and image.width >= 1200 and image.height >= 700 and image.width > image.height * 1.15
+
+
+def _fast_fallback_page(job, idx, store, plan, *, pre_scouted=None):
+    """Read one failed or wide-spread page with the resumable region/part engine.
 
     ``photo_page`` keeps its region checkpoint in ``job.report['_regions']``;
     clear it before each fallback page so regions from the previous page are
-    never reused for this one.
+    never reused for this one.  When ``pre_scouted`` is provided, reuse it so
+    wide spreads are never scouted twice.
     """
-    job.report = {
+    cleaned = {
         key: value for key, value in (job.report or {}).items() if key not in ("_regions", "total_parts", "parts")
     }
+    if pre_scouted:
+        cleaned["_regions"] = pre_scouted
+    job.report = cleaned
     return photo_page(job, idx, store, plan)
 
 
@@ -1347,6 +1383,23 @@ def _execute_fast(job, paper):
         idx = next_submit
         page_blocks = [] if vision_then_snap else [b for b in blocks if b.get("page_idx") == idx]
         image = panels.aligned_photo(paper, idx, store.load(idx))
+        if _is_wide_spread_photo(paper, image):
+            scout_started = time.monotonic()
+            scouted = scout_regions(job, idx, image)
+            if len(scouted) > 1 or scouted[0].get("rotate", 0) != 0:
+                prepared_pages[idx] = ("", [], "spread", [])
+                page_stats[idx] = {
+                    "attempts": 1,
+                    "started_s": scout_started - run_started,
+                    "elapsed_s": time.monotonic() - scout_started,
+                    "retry_reason": "",
+                    "scouted_regions": scouted,
+                }
+                next_submit += 1
+                done_pages[idx] = (None, None, 0)
+                return True
+            if job.calls >= job.budget:
+                return False
         previous_number = _previous_plan_number(plan, idx)
         if (
             previous_number is None
@@ -1401,16 +1454,32 @@ def _execute_fast(job, paper):
             page_notes = []
             source_used = source_kind
             page_error = None
-            try:
-                if error is not None:
-                    raise error
-                page_cards, page_notes = fast.normalize_response(
-                    raw, paper, idx, previous, parse_page, blocks=visible if source_kind == "block" else None
-                )
-            except Stopped:
-                raise
-            except Exception as exc:
-                page_error = exc
+            if attempt == 0 and source_kind == "spread":
+                spread_started = time.monotonic()
+                scouted = (page_stats.get(idx) or {}).get("scouted_regions")
+                try:
+                    page_cards, page_notes = _fast_fallback_page(job, idx, store, plan, pre_scouted=scouted)
+                except Stopped:
+                    raise
+                except Exception as spread_error:
+                    if isinstance(spread_error, Invalid) and "调用上限" in str(spread_error):
+                        raise
+                    raise Invalid(f"第 {idx + 1} 页双页分纸页识读未完成：{spread_error}") from spread_error
+                if idx in page_stats:
+                    page_stats[idx]["elapsed_s"] += time.monotonic() - spread_started
+                source_used = "spread_split"
+                page_notes = [*page_notes, f"第 {idx + 1} 页检测到双页摊拍或旋转照片，已自动分纸页/纠偏识读。"]
+            else:
+                try:
+                    if error is not None:
+                        raise error
+                    page_cards, page_notes = fast.normalize_response(
+                        raw, paper, idx, previous, parse_page, blocks=visible if source_kind == "block" else None
+                    )
+                except Stopped:
+                    raise
+                except Exception as exc:
+                    page_error = exc
             if page_cards is None:
                 if attempt == 1:
                     _queue_page_retry(idx, page_error)

@@ -158,6 +158,39 @@
   gap: 9px;
   cursor: pointer;
 }
+#intakeDialog .intake-auto-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2, #fafafa);
+}
+#intakeDialog .intake-summary {
+  margin: 0;
+  font-weight: 500;
+  color: var(--ink);
+}
+#intakeDialog .intake-remember {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+#intakeDialog .intake-advanced {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+#intakeDialog .intake-advanced > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+#intakeDialog .intake-advanced > summary:hover {
+  color: var(--ink);
+}
 #intakeDialog input {
   accent-color: #237c66;
 }
