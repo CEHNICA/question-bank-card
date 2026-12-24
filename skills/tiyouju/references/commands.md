@@ -30,7 +30,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `skill-pack [--out 路径或目录]` | 离线导出可直接拖入 **豆包电脑版 / WorkBuddy / MiniMax Agent** 的标准 `tiyouju-skill.zip` 技能压缩包 |
 | `start [--timeout 90]` | 打开题有据，等它就绪 |
 | `papers` | 列出试卷：编号、名字、状态、题数、通过数、入库数 |
-| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--archive-only] [--wait] [--timeout 秒]` | 默认 `auto` 本地优先。常规试卷默认快车道：`--parse-mode mineru --cut-only` 让软件先自动批量切出原图题卡再由助手复核（仍需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读。加 `--scan-only` 时仅解析原页与版面块（`blocks`），跳过自动切题与 `NEEDS_GROUPING` 停在 `READY`，供复杂教辅或自动切不对时助手自主切题。加 `--archive-only` 仅收档入库（跳过切题与识读队列），原卷立即就绪供浏览和按需抽题 |
+| `fast-intake 文件… [--book] [--parse-mode auto\|native\|mineru] --allow-cloud [--budget 1..200] [--timeout 秒]` 或 `fast-intake --paper <试卷> --allow-cloud` | **推荐：整页直出快速结构化一份试卷**。上传 `scan_only=1` → 启动 `mode=fast`（块引导整页单遍 + 规则后处理 + 黄卡局部放大重读）→ 轮询 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`flagged`/`reread`）、`summary`、`cards`、`todo_numbers`。必须带 `--allow-cloud` 且模型支持看图；只生成待核对题卡，不自动通过或入库。`auto` 按 `/api/status` 的 `mineru` 优先选 `mineru`，否则 `native`；MinerU 不可用或想要纯视觉时显式 `--parse-mode native`。超时/暂停后用 `--paper` 再运行可继续等/续跑，失败加 `--budget` 从已完成页续跑 |
+| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--archive-only] [--wait] [--timeout 秒]` | 旧版上传/切题入口（快速结构化优先用上一行 `fast-intake`）。默认 `auto` 本地优先；`--parse-mode mineru --cut-only` 让软件先批量切出原图题卡由助手复核（需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读；`--scan-only` 仅解析原页与版面块跳过自动切题停在 `READY`（`fast-intake` 内部即用此方式上传）；`--archive-only` 仅收档入库 |
 | `wait <试卷> [--timeout 秒]` | 等试卷读完，打印进度。读完后告诉你有几道需要逐题核对 |
 | `pages <试卷> [--pages 0,1 \| 0-3] [--grid] [--out 目录]` | 导出原页高清图；加 `--grid` 在导出副本上叠加 `0–1000` 坐标网格便于视觉精确定位切题坐标（不改动本机原页缓存） |
 | `blocks <试卷> [--pages 0,1]` | 读取资料已提取的 MinerU / 本地文字层版面块（`seq`、`type`、`bbox`、`text`、`table_markdown`）及 `suggested_scopes` 结构 |
@@ -85,7 +86,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|merge\|intersect\|delete-doc\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、文件夹并集/交集（`merge`/`intersect`）、删除资料文件夹（`delete-doc` 默认只删文件夹保留题）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速录卷、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
+| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速结构化（整页直出）、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
 | `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
 | `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 已注册的核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
@@ -360,7 +361,8 @@ tiyouju layout undo latest --json
 
 - `status`、`start_app`、`list_papers`
 - `configure_reading(reader, checker, minimax_plan)`：同 `config`，不传参数只看现状
-- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false, archive_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；常规试卷默认 `parse_mode="mineru", cut_only=true, allow_cloud=true`（须明确云授权）让软件先自动批量切出原图题卡再复核，MinerU 切题模式不需要看图读题密钥；`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题（复杂教辅或自动切不对时的回退）；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
+- `fast_intake_paper(paths=[...], paper=..., book=false, parse_mode="auto"|"native"|"mineru", allow_cloud=true, budget=..., timeout≤900)`：**推荐快速结构化试卷**。上传（`scan_only=1`）或指定已有试卷 → 启动 `mode=fast` 整页直出 → 等完成 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`flagged`/`reread`/`reread_limit`/`pages`）、`summary`、`cards`、`todo_numbers`。必须显式 `allow_cloud:true` 且模型支持看图；只生成待核对题卡，不自动通过或入库。`done:false` 时用 `paper` 再调可继续等/续跑；`failed` 可加 `budget` 从已完成页续跑
+- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false, archive_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；旧版上传入口，快速结构化优先 `fast_intake_paper`。`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
 - `confirm_paper_structure(paper)`：`needs_grouping` 时确认题号重启的资料属于同一份（重复题号分属不同题组）继续切题；多份资料要拆分交用户。
 - `get_paper_pages(paper, pages, grid=false)`：导出原页高清图（单次最多附加 8 张），`grid=true` 时叠加 `0–1000` 归一化网格。
 - `get_paper_blocks(paper, pages)`：返回 MinerU/本地文字版面块及 `bbox`、`table_markdown` 与 `structure`。

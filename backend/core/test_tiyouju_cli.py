@@ -689,7 +689,7 @@ class TiyoujuCliTests(LiveServerTestCase):
 
         guide, _ = cli.mcp_call(client, "skill_guide", {"topic": "fast"})
         self.assertEqual(guide["topic"], "fast")
-        self.assertIn("快速录卷", guide["guide"])
+        self.assertIn("整页直出", guide["guide"])
 
     def test_status_names_the_free_keys_still_missing(self):
         nothing = {"QB_MODEL_PREFERENCES_FILE": str(self.temp / "prefs.json")}
@@ -1411,7 +1411,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
             code, payload = run_json("skill", "--topic", "fast")
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["topic"], "fast")
-        self.assertIn("快速录卷", payload["guide"])
+        self.assertIn("整页直出", payload["guide"])
 
     def test_show_onenote_formats_notebook_and_section_aliases(self):
         import tiyouju.library as cli_lib

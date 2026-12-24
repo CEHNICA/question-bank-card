@@ -29,6 +29,7 @@ from .assistant import (
 )
 from .capabilities import cmd_lan_status, discover
 from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper, paper_detail
+from .fast_intake import cmd_fast_intake
 from .figures_batch import cmd_figures_apply, cmd_figures_export
 from .folders import SORT_MODES
 from .ingest import (
@@ -82,6 +83,7 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "lan_status",
         "skill_guide",
         "status",
+        "fast_intake_paper",
         "upload_paper",
         "wait_paper",
         "list_papers",
@@ -129,7 +131,8 @@ def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, di
 
 
 CORE_INSTRUCTIONS = (
-    "题有据。按需用 capabilities 查询当前工具和版本，skill_guide 按主题读取本机操作指南（整卷快录先读 topic=fast）。"
+    "题有据。快速结构化试卷优先 fast_intake_paper(paths=[...], allow_cloud=true)（需要使用者明确云授权；"
+    "先读 skill_guide(topic='fast')）；按需用 capabilities 查询当前工具和版本。"
     "读题用 locate_question，批改用 read_onenote_note，录题前先读 intake。"
     "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
     "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
@@ -138,7 +141,12 @@ CORE_INSTRUCTIONS = (
 
 MCP_INSTRUCTIONS = (
     "遇到版本差异先用 capabilities 按当前档位查找可用工具。lan_status 只读检查局域网，不能代开共享。\n"
-    "整卷快录（同一份照片 19 题从上传到入库压到 15 分钟内）：先 skill_guide(topic='fast') 读一屏流水线，然后 "
+    "整页直出快速结构化（推荐，4 页 19 题约 2–4 分钟）：先 skill_guide(topic='fast')，然后 "
+    "fast_intake_paper(paths=[...], allow_cloud=true)（须先得到使用者明确云授权；已有 scan-only 试卷可传 paper 续跑/等待）。"
+    "它一次完成上传、块引导整页单遍直出、规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计；"
+    "只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) 对照原卷核对，"
+    "batch_fix_cards 一次改字，set_figures 处理配图，最后由使用者确认后再 approve_cards / publish_paper。\n"
+    "旧版没有 fast_intake_paper 时再走下面的上传与一屏流水线：整卷快录先 skill_guide(topic='fast')，然后 "
     "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
     "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
     "set_figures(cards=[...], none=true) 一次确认多题无图、set_figures(replace_figure={'1': A, ...}) 一次换多张清稿图 → "
@@ -212,8 +220,31 @@ MCP_TOOLS = [
     ),
     ("list_papers", "列出所有试卷和进度。", _schema({})),
     (
+        "fast_intake_paper",
+        "整页直出快速结构化试卷（推荐）：上传照片/PDF（或传已有试卷 paper）→ 块引导整页单遍直出 → 规则后处理与黄卡局部重读 → 返回待核对题卡、疑点与统计。"
+        "必须显式 allow_cloud=true（已得到使用者同意把原卷发送给当前配置的看图模型）；只生成待核对题卡，不自动通过或入库。",
+        _schema(
+            {
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "本机文件完整路径（与 paper 二选一）"},
+                "paper": PAPER,
+                "book": {"type": "boolean", "description": "是一本教材/讲义而不是一份试卷"},
+                "parse_mode": {
+                    "type": "string",
+                    "enum": ["auto", "native", "mineru"],
+                    "description": "默认 auto：配置了 MinerU 优先用 mineru，否则 native；native 本地文字层/纯视觉；mineru 明确云解析",
+                },
+                "allow_cloud": {
+                    "type": "boolean",
+                    "description": "必须为 true：已得到使用者明确同意把原卷发送给当前配置的看图模型",
+                },
+                "budget": {"type": "integer", "minimum": 1, "maximum": 200, "description": "总调用上限，省略按页数估算"},
+                "timeout": {"type": "integer", "minimum": 5, "maximum": 900, "description": "最多等待秒数，省略 900"},
+            }
+        ),
+    ),
+    (
         "upload_paper",
-        "上传一份试卷（PDF、Word，或几张照片合成一份）。",
+        "上传一份试卷（PDF、Word，或几张照片合成一份）。只上传不跑整页直出；要快速结构化优先 fast_intake_paper。",
         _schema(
             {
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "本机文件的完整路径"},
@@ -1388,6 +1419,22 @@ def mcp_call(
         ), []
     if name == "list_papers":
         return cmd_papers(client, _ns()), []
+    if name == "fast_intake_paper":
+        timeout = a.get("timeout")
+        timeout = 900 if timeout is None else int(timeout)
+        return cmd_fast_intake(
+            client,
+            _ns(
+                files=a.get("paths") or [],
+                paper=a.get("paper") or "",
+                book=bool(a.get("book")),
+                parse_mode=a.get("parse_mode") or "auto",
+                allow_cloud=a.get("allow_cloud") is True,
+                budget=a.get("budget"),
+                timeout=min(900, max(5, timeout)),
+                json=True,
+            ),
+        ), []
     if name == "upload_paper":
         return cmd_upload(
             client,

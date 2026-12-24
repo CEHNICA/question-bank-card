@@ -24,9 +24,9 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 ## 其他任务按需查阅
 
 - 安装升级、助手接入、权限和命令选择见 [助手操作](references/assistant-operations.md)。安装收尾见 [安装设置](references/install-finish.md)。
-- 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。导入试卷前先在 [录卷前一次性确认清单](references/intake-review.md#录卷前一次性确认清单含配图清稿) 里问清配图是否清稿、通道、范围和去向，不要中途打断。已入库题的修改原则上先交提案，由用户采纳（用户明确要求的清稿换图除外，见配图清稿）。云识读按该次资料的上传授权执行。
+- 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。**快速结构化试卷优先用整页直出 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）**，它上传、识读、后处理、黄卡重读一次完成，只生成待核对题卡，不自动通过或入库；调用前必须已得到用户明确云上传授权，模型必须支持看图。详细用法见 [快速录卷](references/fast-intake.md)。导入试卷前先在 [录卷前一次性确认清单](references/intake-review.md#录卷前一次性确认清单含配图清稿) 里问清配图是否清稿、通道、范围和去向，不要中途打断。已入库题的修改原则上先交提案，由用户采纳（用户明确要求的清稿换图除外，见配图清稿）。云识读按该次资料的上传授权执行。
 - 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表，或让豆包等 Agent 批量处理一个题库文件夹或一道题的配图并替换时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题；模板自带**摆正纠偏**（照片斜拍也能把数学图拉正，斜二测立体图保持原斜视画法）；批量用 `figures-export` 导出 → Agent 处理并放进 `清稿/` → `figure_compare.py` 出对照 → 默认先 `figures-apply` 预览，用户确认后才加 `--apply` 写回题库（单题也可继续用 `figures --replace-figure`）。
 - **豆包端到端成卷（拍照 → 清稿 → 入库 → 组卷 → 直接导出 PDF/Word，无需打开软件界面）：** 见 [豆包成卷流程](references/paper-export.md) 或直接 `tiyouju skill --topic export`。组卷后用 `tiyouju export --draft <草稿ID> --formats pdf docx --out <目录>`（MCP `export_paper`）直接导出；公式由服务端自动排版，`--formats split` 出题目卷+答案卷 ZIP，`--out` 可给目录或单个文件路径。不需要打开预览，也不要在回复里让用户「自己去软件点导出」。
-- 录题提速、一屏流水线（4 页 19 题压到 15 分钟内：整页通读 → 一次改字 → 清图与改字并行 → 一次 approve --green 收尾；`show` 多题一次导出、`figures 多题 --none` 批量确认无图、500 自动重试）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。
+- 快速结构化试卷（整页直出：块引导单遍 + 规则后处理 + 黄卡局部放大重读，4 页 19 题约 2–4 分钟，返回带疑点的待核对题卡）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。无 fast-intake 的旧版再走一屏人工复核流水线（上传完成后 `cards/pages/show → batch-fix → figures → approve`）。
 - 外部助手接管与教辅结构提取见 [教辅结构](references/book-structure.md)。
 - 目录整理、统计查重、组卷和备份见 [题库操作](references/library-operations.md)。参数与 MCP 工具见 [命令手册](references/commands.md)。

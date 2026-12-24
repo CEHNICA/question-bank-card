@@ -57,7 +57,8 @@
 | --- | --- | --- |
 | 看软件在不在、版本、密钥配了没 | `tiyouju status --json` | `status` |
 | 看当前界面（只读调试） | `tiyouju ui` / `tiyouju ui history` | `look_at_screen` / `wait_for_screen_change` |
-| 导入试卷 | `tiyouju upload <文件> --wait` | `upload_paper` |
+| 快速结构化试卷（整页直出，推荐） | `tiyouju fast-intake <文件...> --allow-cloud --json` | `fast_intake_paper(paths=[...], allow_cloud=true)` |
+| 上传原始试卷（旧流程/仅需原页） | `tiyouju upload <文件> --wait` | `upload_paper` |
 | 等试卷读完 | `tiyouju wait <试卷>` | `wait_paper` |
 | 导出原页高清图（带 0–1000 坐标网格） | `tiyouju pages <试卷> --grid` | `get_paper_pages` |
 | 读版面块（文字/表格/bbox） | `tiyouju blocks <试卷> --json` | `get_paper_blocks` |

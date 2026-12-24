@@ -27,6 +27,7 @@ from .assistant import (
 )
 from .capabilities import cmd_capabilities, cmd_lan_status
 from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
+from .fast_intake import cmd_fast_intake, show_fast_intake
 from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
@@ -188,6 +189,7 @@ SHOWERS = {
     "stage-figure": show_stage_figure,
     "handoff": show_handoff,
     "skill": show_skill,
+    "fast-intake": show_fast_intake,
     "setup-agents": show_setup_agents,
     "mcp-config": show_mcp_config,
     "skill-pack": show_skill_pack,
@@ -199,7 +201,7 @@ SHOWERS = {
 WORKFLOW = """\
 处理一份试卷的标准步骤（详见 skills/tiyouju/SKILL.md）：
   1. tiyouju status                         看软件开没开、密钥填没填（缺什么、去哪免费申请）
-  2. tiyouju upload 卷子.pdf --wait         上传并等它读完
+  2. tiyouju fast-intake 卷子.pdf --allow-cloud --json  推荐：整页直出快速结构化（需明确云授权；旧版用 upload --wait）
   3. tiyouju cards latest --filter todo     列出需要逐题核对的题
   4. tiyouju show latest 9                  看第 9 题：文字 + 原卷截图（打开图片逐字对照）
   5. tiyouju fix latest 9 --stem-file 9.txt 不对就改；配图用 figures
@@ -306,6 +308,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     upload.add_argument("--wait", action="store_true", help="上传后等它读完")
     upload.add_argument("--timeout", type=int, default=3600)
+
+    fast_intake = sub.add_parser(
+        "fast-intake",
+        parents=[common],
+        help="整页直出快速结构化试卷（推荐；上传/续跑 → 整页单遍直出 → 黄卡重读 → 返回题卡）",
+    )
+    fast_intake.add_argument("files", nargs="*", help="试卷照片/PDF/Word；与 --paper 二选一")
+    fast_intake.add_argument("--paper", help="已有试卷编号、latest 或名字片段；与文件二选一")
+    fast_intake.add_argument("--book", action="store_true", help="是一本教材/讲义而不是一份试卷")
+    fast_intake.add_argument(
+        "--parse-mode",
+        choices=["auto", "native", "mineru"],
+        default="auto",
+        help="auto 配置了 MinerU 优先用 mineru，否则 native；native 本地文字层/纯视觉；mineru 明确云解析",
+    )
+    fast_intake.add_argument(
+        "--allow-cloud",
+        action="store_true",
+        help="必需：明确同意把原卷发送给当前配置的看图模型（只生成待核对题卡，不自动通过/入库）",
+    )
+    fast_intake.add_argument("--budget", type=int, default=None, help="总调用上限（最多 200；默认按页数自动估算）")
+    fast_intake.add_argument("--timeout", type=int, default=900, help="等待完成的最多秒数，默认 900；超时后再运行可继续等")
 
     pages_p = sub.add_parser("pages", parents=[common], help="导出原页高清图（可选叠加 0–1000 网格）")
     pages_p.add_argument("paper")
@@ -970,6 +994,7 @@ COMMANDS = {
     "start": cmd_start,
     "papers": cmd_papers,
     "upload": cmd_upload,
+    "fast-intake": cmd_fast_intake,
     "wait": cmd_wait,
     "pages": cmd_pages,
     "blocks": cmd_blocks,
