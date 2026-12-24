@@ -321,7 +321,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--parse-mode",
         choices=["auto", "native", "mineru"],
         default="auto",
-        help="auto 配置了 MinerU 优先用 mineru，否则 native；native 本地文字层/纯视觉；mineru 明确云解析",
+        help=(
+            "native 不调用/不等待 MinerU（有本地文字层用块，扫描件直接纯视觉）；"
+            "mineru 明确云解析，后端统一等一次块走块引导基线；"
+            "auto 配置了 MinerU 时后台扫描（是否等块取决于 --strategy）"
+        ),
+    )
+    fast_intake.add_argument(
+        "--strategy",
+        choices=["auto", "block_guided", "vision_then_snap"],
+        default="auto",
+        help=(
+            "整页直出策略：block_guided 后端单次等块后块引导；"
+            "vision_then_snap 不等块立即纯视觉，MinerU 块落库后只做本地几何校准不重调模型；"
+            "auto 沿用默认策略"
+        ),
     )
     fast_intake.add_argument(
         "--allow-cloud",

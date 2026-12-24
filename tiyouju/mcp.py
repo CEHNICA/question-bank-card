@@ -231,7 +231,20 @@ MCP_TOOLS = [
                 "parse_mode": {
                     "type": "string",
                     "enum": ["auto", "native", "mineru"],
-                    "description": "默认 auto：配置了 MinerU 优先用 mineru，否则 native；native 本地文字层/纯视觉；mineru 明确云解析",
+                    "description": (
+                        "默认 auto：配置了 MinerU 后台扫描，否则 native；"
+                        "native 不调用也不等待 MinerU（扫描件直接纯视觉）；"
+                        "mineru 明确云解析，后端单次等块走块引导基线（CLI/MCP 侧不再重复空等）"
+                    ),
+                },
+                "strategy": {
+                    "type": "string",
+                    "enum": ["auto", "block_guided", "vision_then_snap"],
+                    "description": (
+                        "可选整页直出策略：block_guided 后端单次等块后块引导；"
+                        "vision_then_snap 零等待立即纯视觉、块到后只做本地题框/配图校准不重调模型；"
+                        "默认 auto"
+                    ),
                 },
                 "allow_cloud": {
                     "type": "boolean",
@@ -1429,6 +1442,7 @@ def mcp_call(
                 paper=a.get("paper") or "",
                 book=bool(a.get("book")),
                 parse_mode=a.get("parse_mode") or "auto",
+                strategy=a.get("strategy") or "auto",
                 allow_cloud=a.get("allow_cloud") is True,
                 budget=a.get("budget"),
                 timeout=min(900, max(5, timeout)),

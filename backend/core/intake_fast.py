@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import json
 import re
+from difflib import SequenceMatcher
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import ImageDraw, ImageFont
 
-from . import imaging, segment, tables, textnorm
+from . import imaging, qtypes, segment, tables, textnorm
 
 BLOCK_PROMPT = """你是题有据的试卷结构化录入员。页面上的彩色框和数字是版面块编号，下方按 seq 给出块列表（[id|type|bbox 0-1000|文字]）。请结合原页图像与版面块，按阅读顺序提取本页所有独立印刷题目，直接生成结构化题卡，严格输出一个 JSON 对象。
 
@@ -154,7 +155,7 @@ def compact_blocks(blocks):
         text = re.sub(r"\s+", " ", text).strip()
         if len(text) > 800:
             text = text[:800] + "…"
-        out.append(f'[{block["seq"]}|{block.get("type") or "text"}|{block["bbox"]}] {text}')
+        out.append(f"[{block['seq']}|{block.get('type') or 'text'}|{block['bbox']}] {text}")
     return "\n".join(out)
 
 
@@ -319,7 +320,9 @@ def attach_block_geometry(obj, blocks):
                 if key in options and (
                     not value
                     or "见块" in value
-                    or re.match(r"^[\[【（(]\s*(图象|图像|图片|图)\s*[A-Ha-h]?\s*(?:[，,：:]?\s*见块\s*\d+)?\s*[\]】）)]", value)
+                    or re.match(
+                        r"^[\[【（(]\s*(图象|图像|图片|图)\s*[A-Ha-h]?\s*(?:[，,：:]?\s*见块\s*\d+)?\s*[\]】）)]", value
+                    )
                 ):
                     options[key] = ""
     return obj
@@ -351,8 +354,851 @@ def _shared_block_notes(obj, blocks, idx):
     notes = []
     for seq, labels in sorted(usage.items()):
         if len(labels) > 1:
-            notes.append(f"第 {idx + 1} 页块{seq}同时被第{'、'.join(str(n) for n in labels)}题引用，题框会重叠，请核对。")
+            notes.append(
+                f"第 {idx + 1} 页块{seq}同时被第{'、'.join(str(n) for n in labels)}题引用，题框会重叠，请核对。"
+            )
     return notes
+
+
+_SNAP_NON_CONTENT = segment.NON_CONTENT | {"discarded", "page_header", "page_footer", "footnote", "watermark"}
+_SNAP_HEADER_KEYWORDS = re.compile(
+    r"(?:试卷|试题卷|考试时间|满分\s*\d+|注意事项|密封线|第[一二三四]卷|秘密★|第\s*\d+\s*页\s*[（(]?\s*共\s*\d+\s*页)"
+)
+_SNAP_LEADING_NUM_RE = re.compile(
+    r"^\s*(?:\*{1,2}\s*)?(?:例题?\s*)?([1-9]\d{0,2})\s*(?:[.．、]{1,2}(?!\d)|(?=\d{4}\s*年))"
+)
+_SNAP_EMBEDDED_NUM_RE = re.compile(
+    r"(?:^|\n|(?<=[。．.!?！？；;）)]))\s*(?:\*{1,2}\s*)?([1-9]\d{0,2})\s*[.．、]{1,2}(?!\d)"
+)
+_SNAP_BARE_ONE_RE = re.compile(r"^\s*1\s+(?=[\u4e00-\u9fff])")
+_SNAP_OPT_TRANS = str.maketrans("ＡＢＣＤＥＦＧＨａｂｃｄｅｆｇｈ", "ABCDEFGHabcdefgh")
+_SNAP_OPTION_LABEL_RE = re.compile(r"^([A-H])\s*[.．、:：)）]?$")
+_SNAP_OPTION_PART_RE = re.compile(r"(?:^|[\s\n])([A-H])\s*[.．、:：)）]\s*")
+_SNAP_VISUAL_TYPES = {"image", "chart"}
+
+
+def _box_area(box):
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _box_inter_area(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy
+
+
+def _box_y_dist(a, b):
+    if a[3] < b[1]:
+        return b[1] - a[3]
+    if b[3] < a[1]:
+        return a[1] - b[3]
+    return 0.0
+
+
+def _block_plain_text(block):
+    text = ""
+    if block.get("html"):
+        try:
+            text = tables.to_text(block["html"])
+        except Exception:
+            text = ""
+    if not text.strip():
+        text = str(block.get("text") or "")
+    return segment._plain_block_text(text).strip()
+
+
+def _leading_question_number(raw_text, page_card_numbers):
+    if not raw_text or segment.instruction_like(raw_text):
+        return None
+    match = _SNAP_LEADING_NUM_RE.match(raw_text)
+    if match:
+        return int(match.group(1))
+    if 1 in page_card_numbers and _SNAP_BARE_ONE_RE.match(raw_text):
+        return 1
+    return None
+
+
+def _embedded_question_numbers(raw_text, page_card_numbers):
+    if not raw_text or not page_card_numbers:
+        return []
+    found = []
+    for match in _SNAP_EMBEDDED_NUM_RE.finditer(raw_text):
+        num = int(match.group(1))
+        if num in page_card_numbers and num not in found:
+            found.append(num)
+    return found
+
+
+def _option_label_key(raw_text):
+    text = str(raw_text or "").strip().translate(_SNAP_OPT_TRANS)
+    match = _SNAP_OPTION_LABEL_RE.match(text)
+    return match.group(1) if match else ""
+
+
+def _split_option_parts(raw_text):
+    text = str(raw_text or "").translate(_SNAP_OPT_TRANS)
+    matches = list(_SNAP_OPTION_PART_RE.finditer(text))
+    if not matches:
+        return []
+    parts = []
+    for idx, match in enumerate(matches):
+        key = match.group(1)
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body = text[start:end].strip()
+        if body:
+            parts.append((key, body))
+    return parts
+
+
+def _text_match_scores(raw_text, card_info):
+    """Return (coverage, reverse_coverage, effective_len, matched_chars) for block vs card."""
+    stripped = _SNAP_LEADING_NUM_RE.sub("", raw_text, count=1).strip()
+    blk_norm = textnorm.canon(stripped)
+    full_norm = card_info["full_norm"]
+    cov = 0.0
+    rev_cov = 0.0
+    matched_chars = 0
+    if len(blk_norm) >= 4 and full_norm:
+        min_run = 3 if len(blk_norm) >= 6 else 2
+        matched_chars = sum(
+            block.size
+            for block in SequenceMatcher(None, blk_norm, full_norm, autojunk=False).get_matching_blocks()
+            if block.size >= min_run
+        )
+        cov = matched_chars / len(blk_norm)
+        rev_cov = matched_chars / max(1, len(full_norm))
+
+    opt_cov = 0.0
+    opt_eff_len = 0
+    opts_norm = card_info["opts_norm"]
+    if opts_norm:
+        parts = _split_option_parts(raw_text)
+        if parts:
+            matched_keys = 0
+            matched_opt_chars = 0
+            total_opt_chars = 0
+            for key, body in parts:
+                body_norm = textnorm.canon(body)
+                if not body_norm:
+                    continue
+                total_opt_chars += len(body_norm)
+                target = opts_norm.get(key)
+                if not target:
+                    continue
+                if body_norm == target or (len(body_norm) >= 2 and (body_norm in target or target in body_norm)):
+                    matched_keys += 1
+                    matched_opt_chars += len(body_norm)
+                else:
+                    min_r = 2 if len(body_norm) >= 3 else 1
+                    m = sum(
+                        blk.size
+                        for blk in SequenceMatcher(None, body_norm, target, autojunk=False).get_matching_blocks()
+                        if blk.size >= min_r
+                    )
+                    if m / len(body_norm) >= 0.6:
+                        matched_keys += 1
+                        matched_opt_chars += m
+            if total_opt_chars > 0 and matched_keys > 0:
+                opt_cov = matched_opt_chars / total_opt_chars
+                # Multi-option lines (e.g. "A. 3 B. 4 C. 5 D. 7") are highly
+                # discriminative even when individual values are 1–2 chars.
+                opt_eff_len = matched_opt_chars + (matched_keys * 2 if matched_keys >= 2 else 0)
+
+    if opt_cov > cov and opt_eff_len >= 3:
+        return opt_cov, rev_cov, max(len(blk_norm), opt_eff_len), max(matched_chars, opt_eff_len)
+    return cov, rev_cov, len(blk_norm), matched_chars
+
+
+def _page_column_splits(page_idx, card_infos, content_blocks):
+    xs = []
+    for info in card_infos:
+        for box in info["vision_boxes"]:
+            xs.append(box[0])
+    card_nums = {info["number"] for info in card_infos if type(info["number"]) is int}
+    for blk in content_blocks:
+        if _leading_question_number(blk["_plain"], card_nums) is not None:
+            xs.append(blk["bbox"][0])
+    if len(xs) < 2:
+        return []
+    margins = segment._cluster_margins(xs)
+    if len(margins) < 2:
+        return []
+    norm_blocks = [{**b, "page_idx": page_idx} for b in content_blocks]
+    return [
+        split
+        for split in (max(0.0, margin - 15.0) for margin in margins[1:])
+        if segment._valid_split(page_idx, split, norm_blocks)
+    ]
+
+
+def _sort_blocks_reading_order(blocks, page_splits):
+    """Sort blocks by (column, visual_row, x0, seq) and mark midline fragments."""
+    by_col: dict[int, list[dict]] = {}
+    for block in blocks:
+        bbox = block["bbox"]
+        col = segment.column_of(page_splits, (bbox[0] + bbox[2]) / 2)
+        block["_col"] = col
+        by_col.setdefault(col, []).append(block)
+    ordered = []
+    for col in sorted(by_col):
+        col_blocks = sorted(by_col[col], key=lambda b: (b["bbox"][1], b["bbox"][0], b["seq"]))
+        rows: list[list[dict]] = []
+        row_bounds: list[list[float]] = []
+        for blk in col_blocks:
+            y0, y1 = blk["bbox"][1], blk["bbox"][3]
+            h = max(1.0, y1 - y0)
+            placed = False
+            if rows:
+                ry0, ry1 = row_bounds[-1]
+                rh = max(1.0, ry1 - ry0)
+                overlap = min(y1, ry1) - max(y0, ry0)
+                if overlap >= 0.5 * min(h, rh):
+                    rows[-1].append(blk)
+                    row_bounds[-1][0] = min(ry0, y0)
+                    row_bounds[-1][1] = max(ry1, y1)
+                    placed = True
+            if not placed:
+                rows.append([blk])
+                row_bounds.append([y0, y1])
+        for row in rows:
+            row.sort(key=lambda b: (b["bbox"][0], b["seq"]))
+            for pos, blk in enumerate(row):
+                blk["_midline"] = any(other["bbox"][2] <= blk["bbox"][0] + 2.0 for other in row[:pos])
+                ordered.append(blk)
+    return ordered
+
+
+def _conflicts_foreign(box, foreign_bboxes):
+    for fb in foreign_bboxes:
+        farea = _box_area(fb)
+        if farea <= 0:
+            continue
+        if _box_inter_area(box, fb) / farea >= 0.20:
+            return True
+    return False
+
+
+def _build_safe_regions(page_idx, owned_blocks, foreign_bboxes, page_splits):
+    """Build tight per-column unions of owned blocks without swallowing foreign blocks."""
+    by_col: dict[int, list[dict]] = {}
+    for blk in owned_blocks:
+        bbox = blk["bbox"]
+        col = segment.column_of(page_splits, (bbox[0] + bbox[2]) / 2)
+        by_col.setdefault(col, []).append(blk)
+    boxes = []
+    for col in sorted(by_col):
+        col_blocks = sorted(by_col[col], key=lambda b: (b["bbox"][1], b["bbox"][0], b["seq"]))
+        col_bboxes = [b["bbox"] for b in col_blocks]
+        whole = _union(col_bboxes)
+        if not _conflicts_foreign(whole, foreign_bboxes):
+            boxes.append(whole)
+            continue
+        clusters = [col_bboxes[0]]
+        for box in col_bboxes[1:]:
+            merged = _union([clusters[-1], box])
+            if not _conflicts_foreign(merged, foreign_bboxes):
+                clusters[-1] = merged
+            else:
+                clusters.append(box)
+        if len(clusters) > 12:
+            # Collapse closest pairs only when needed to stay within region cap.
+            while len(clusters) > 12:
+                best_idx = min(range(len(clusters) - 1), key=lambda k: _box_y_dist(clusters[k], clusters[k + 1]))
+                clusters[best_idx : best_idx + 2] = [_union([clusters[best_idx], clusters[best_idx + 1]])]
+        boxes.extend(clusters)
+    regions = []
+    for box in boxes:
+        valid = _valid_box(box)
+        if valid and not any(r["bbox"] == valid for r in regions):
+            regions.append({"page_idx": page_idx, "bbox": valid})
+    return regions
+
+
+def _add_snap_flag(card, flag):
+    flags = card.setdefault("_snap_flags", [])
+    if flag not in flags:
+        flags.append(flag)
+
+
+def _merge_card_block_ids(card, seqs):
+    existing = [v for v in (card.get("_block_ids") or []) if type(v) is int]
+    for seq in seqs:
+        if type(seq) is int and seq not in existing:
+            existing.append(seq)
+    card["_block_ids"] = existing[:80]
+
+
+def snap_page_to_blocks(cards, page_idx, page_blocks):
+    """Snap pure-vision card geometry on ``page_idx`` to MinerU blocks locally.
+
+    Never calls a model and never rewrites question text.  Combines question
+    number anchors, canonical text matching, 2D spatial overlap and monotonic
+    reading-order partitioning to align regions, figures and ``_block_ids``.
+    Ambiguous boundaries (shared mixed blocks, missing blocks, severe block
+    truncation) are surfaced via notes and ``_snap_flags`` without triggering
+    extra LLM re-reads.
+    """
+    blocks = visible_blocks(page_blocks)
+    page_entries = []
+    for card in cards or []:
+        vision_boxes = [
+            _valid_box(r.get("bbox"))
+            for r in (card.get("regions") or [])
+            if isinstance(r, dict) and r.get("page_idx") == page_idx
+        ]
+        vision_boxes = [b for b in vision_boxes if b is not None]
+        if vision_boxes:
+            page_entries.append((card, vision_boxes))
+    if not blocks or not page_entries:
+        return {"snapped": 0, "total": len(page_entries), "notes": [], "blocks": len(blocks)}
+
+    # Build card descriptors once.
+    card_infos = []
+    page_card_numbers = set()
+    for card, vision_boxes in page_entries:
+        number = card.get("number")
+        if type(number) is int:
+            page_card_numbers.add(number)
+        stem = str(card.get("stem") or "")
+        options = card.get("options") or {}
+        stem_norm = textnorm.canon(stem)
+        opts_norm = {str(k): textnorm.canon(v) for k, v in options.items() if isinstance(v, str) and str(v).strip()}
+        full_norm = stem_norm + "".join(f"{k}{v}" for k, v in sorted(opts_norm.items()))
+        is_cont = any(
+            isinstance(r, dict) and type(r.get("page_idx")) is int and r["page_idx"] < page_idx
+            for r in (card.get("regions") or [])
+        )
+        is_choice = card.get("question_type") in qtypes.CHOICE_TYPES or len(options) >= 2
+        card_infos.append(
+            {
+                "card": card,
+                "number": number,
+                "vision_boxes": vision_boxes,
+                "stem": stem,
+                "stem_norm": stem_norm,
+                "opts_norm": opts_norm,
+                "full_norm": full_norm,
+                "is_cont": is_cont,
+                "is_choice": is_choice,
+                "section": str(card.get("section") or "").strip(),
+            }
+        )
+
+    # Stage 1: Classify blocks into content blocks, visual blocks and skipped headings/headers.
+    content_blocks = []
+    visual_blocks = []
+    heading_blocks = []
+    by_seq = {}
+    for raw in blocks:
+        blk = dict(raw)
+        by_seq[blk["seq"]] = blk
+        btype = str(blk.get("type") or "text")
+        bbox = blk["bbox"]
+        bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        if btype in _SNAP_NON_CONTENT:
+            continue
+        if btype in _SNAP_VISUAL_TYPES:
+            # Skip full-page scan artifacts and tiny noise specks.
+            if (bw > 850 and bh > 700) or bw < 12 or bh < 12:
+                continue
+            visual_blocks.append(blk)
+            continue
+        plain = _block_plain_text(blk)
+        if not plain:
+            continue
+        blk["_plain"] = plain
+        blk["_opt_label"] = _option_label_key(plain)
+        lead_num = _leading_question_number(plain, page_card_numbers)
+        emb_nums = _embedded_question_numbers(plain, page_card_numbers)
+        if lead_num is not None and lead_num in page_card_numbers and lead_num not in emb_nums:
+            emb_nums.insert(0, lead_num)
+        blk["_lead_num"] = lead_num
+        blk["_emb_nums"] = emb_nums
+
+        # Determine whether this is a pure heading / page header / footer / exam notice.
+        is_heading = bool(segment.HEADING_RE.match(plain) or segment.EXAM_SUBHEADING_RE.match(plain))
+        is_notice = bool(segment.instruction_like(plain) or _SNAP_HEADER_KEYWORDS.search(plain))
+        is_edge_noise = (bbox[3] < 55 or bbox[1] > 945) and len(plain) <= 40 and not blk["_opt_label"]
+        if is_heading or is_notice or is_edge_noise:
+            # Keep if it actually embeds one of this page's questions or matches a card stem strongly.
+            has_card_content = bool(emb_nums)
+            if not has_card_content:
+                for info in card_infos:
+                    cov, rev_cov, eff_len, _ = _text_match_scores(plain, info)
+                    if (eff_len >= 8 and cov >= 0.50) or (rev_cov >= 0.45 and eff_len >= 6):
+                        has_card_content = True
+                        break
+            if not has_card_content:
+                if is_heading:
+                    heading_blocks.append(blk)
+                continue
+        content_blocks.append(blk)
+
+    if not content_blocks and not visual_blocks:
+        return {"snapped": 0, "total": len(card_infos), "notes": [], "blocks": len(blocks)}
+
+    # Detect page columns & sort content blocks in reading order.
+    page_splits = _page_column_splits(page_idx, card_infos, content_blocks)
+    for info in card_infos:
+        info["vision_cols"] = {segment.column_of(page_splits, (b[0] + b[2]) / 2) for b in info["vision_boxes"]}
+    content_blocks = _sort_blocks_reading_order(content_blocks, page_splits)
+    heading_positions = [
+        (segment.column_of(page_splits, (hb["bbox"][0] + hb["bbox"][2]) / 2), hb["bbox"][1], hb["bbox"][3])
+        for hb in heading_blocks
+    ]
+
+    # Stage 2: Score every (card_i, block_j) and solve monotonic DP partition.
+    num_cards = len(card_infos)
+    num_blocks = len(content_blocks)
+    match_cache = [[(0.0, 0.0, 0, 0) for _ in range(num_blocks)] for _ in range(num_cards)]
+    best_text_cov_by_block = [0.0] * num_blocks
+    best_text_owner_by_block = [-1] * num_blocks
+    for j, blk in enumerate(content_blocks):
+        for i, info in enumerate(card_infos):
+            scores = _text_match_scores(blk["_plain"], info)
+            match_cache[i][j] = scores
+            if scores[2] >= 8 and scores[0] > best_text_cov_by_block[j]:
+                best_text_cov_by_block[j] = scores[0]
+                best_text_owner_by_block[j] = i
+
+    emit = [[0.0] * num_blocks for _ in range(num_cards)]
+    for i, info in enumerate(card_infos):
+        vboxes = info["vision_boxes"]
+        vcols = info["vision_cols"]
+        num_i = info["number"]
+        v_top = min(b[1] for b in vboxes)
+        v_bot = max(b[3] for b in vboxes)
+        for j, blk in enumerate(content_blocks):
+            bbox = blk["bbox"]
+            barea = max(1.0, _box_area(bbox))
+            bcx, bcy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+            bcol = blk["_col"]
+            cov, rev_cov, eff_len, _ = match_cache[i][j]
+
+            # 1) Question number anchor signal.
+            anchor_score = 0.0
+            lead_num = None if blk.get("_midline") else blk.get("_lead_num")
+            emb_nums = blk.get("_emb_nums") or []
+            if lead_num is not None and type(num_i) is int:
+                if lead_num == num_i:
+                    anchor_score = 4.0 if not info["is_cont"] else 1.5
+                elif lead_num in page_card_numbers:
+                    # Mixed block containing num_i too is not penalized here.
+                    if num_i not in emb_nums and not (eff_len >= 8 and cov >= 0.45):
+                        anchor_score = -6.0
+            elif type(num_i) is int and num_i in emb_nums and not info["is_cont"]:
+                anchor_score = 2.5
+
+            # 2) Text witness signal.
+            text_score = 0.0
+            if eff_len >= 4:
+                len_weight = min(1.0, (eff_len - 2) / 10.0)
+                if cov >= 0.42:
+                    text_score = 3.5 * cov * len_weight
+                elif rev_cov >= 0.50 and eff_len >= 8:
+                    text_score = 2.5 * rev_cov
+                elif (
+                    cov < 0.20
+                    and eff_len >= 12
+                    and best_text_owner_by_block[j] not in (-1, i)
+                    and best_text_cov_by_block[j] >= 0.58
+                ):
+                    text_score = -2.0
+
+            # 3) 2D geometry signal (soft against vision vertical drift).
+            overlap_frac = max(_box_inter_area(bbox, vb) / barea for vb in vboxes)
+            center_in = any(vb[0] <= bcx <= vb[2] and vb[1] <= bcy <= vb[3] for vb in vboxes)
+            y_dist = min(_box_y_dist(bbox, vb) for vb in vboxes)
+            x_overlap_frac = max(
+                max(0.0, min(bbox[2], vb[2]) - max(bbox[0], vb[0])) / max(1.0, min(bbox[2] - bbox[0], vb[2] - vb[0]))
+                for vb in vboxes
+            )
+            geo_score = 1.8 * overlap_frac + (0.6 if center_in else 0.0)
+            if y_dist > 0:
+                geo_score -= min(2.5, y_dist / 80.0)
+                if y_dist <= 18.0 and x_overlap_frac >= 0.35 and anchor_score >= 0 and text_score >= 0:
+                    geo_score += 0.35 * (1.0 - y_dist / 25.0)
+            if page_splits and bcol not in vcols:
+                if anchor_score < 2.5 and text_score < 1.8:
+                    geo_score -= 4.0
+            elif not page_splits and x_overlap_frac < 0.10:
+                geo_score -= 0.4
+
+            # Option-label blocks ("A.", "B.", ...) attach naturally to nearby choice cards.
+            if blk["_opt_label"] and info["is_choice"] and (not page_splits or bcol in vcols) and y_dist <= 65.0:
+                geo_score += 0.8
+
+            # 4) Section heading barrier: avoid crossing a skipped section heading
+            # when another card lies on the opposite side of that heading.
+            section_penalty = 0.0
+            for hcol, hy0, hy1 in heading_positions:
+                if hcol != bcol:
+                    continue
+                if v_bot <= hy0 + 5.0 and bbox[1] >= hy1 - 5.0 and anchor_score < 2.5 and text_score < 1.8:
+                    section_penalty = -4.0
+                    break
+                if v_top >= hy1 - 5.0 and bbox[3] <= hy0 + 5.0 and anchor_score < 2.5 and text_score < 1.8:
+                    section_penalty = -4.0
+                    break
+
+            emit[i][j] = anchor_score + text_score + geo_score + section_penalty
+
+    assigned: list[list[dict]] = [[] for _ in range(num_cards)]
+    owner_of_block: list[int | None] = [None] * num_blocks
+    if num_blocks > 0:
+        # 2*M + 1 monotonic states: even = skipped gap, odd 2*i + 1 = card i.
+        num_states = 2 * num_cards + 1
+        neg_inf = -1e18
+        dp = [[neg_inf] * num_states for _ in range(num_blocks)]
+        back = [[-1] * num_states for _ in range(num_blocks)]
+        for s in range(num_states):
+            dp[0][s] = emit[s // 2][0] if (s % 2 == 1) else 0.0
+        for j in range(1, num_blocks):
+            best_prev_val = neg_inf
+            best_prev_state = 0
+            for s in range(num_states):
+                if dp[j - 1][s] > best_prev_val:
+                    best_prev_val = dp[j - 1][s]
+                    best_prev_state = s
+                val = emit[s // 2][j] if (s % 2 == 1) else 0.0
+                dp[j][s] = best_prev_val + val
+                back[j][s] = best_prev_state
+        best_last = max(range(num_states), key=lambda s: dp[num_blocks - 1][s])
+        states = [0] * num_blocks
+        states[num_blocks - 1] = best_last
+        for j in range(num_blocks - 1, 0, -1):
+            states[j - 1] = back[j][states[j]]
+        for j, state in enumerate(states):
+            if state % 2 == 1:
+                owner = state // 2
+                owner_of_block[j] = owner
+                assigned[owner].append(content_blocks[j])
+
+    # Stage 2C: Detect genuine mixed blocks shared by two adjacent cards.
+    notes = []
+    shared_seq_cards: dict[int, set[int]] = {}
+    for j, blk in enumerate(content_blocks):
+        owner = owner_of_block[j]
+        if owner is None:
+            continue
+        plain = blk.get("_plain") or ""
+        emb_nums = blk.get("_emb_nums") or []
+        emb_matches = [
+            (match.start(), int(match.group(1)))
+            for match in _SNAP_EMBEDDED_NUM_RE.finditer(plain)
+            if int(match.group(1)) in page_card_numbers
+        ]
+        for other in (owner - 1, owner + 1):
+            if not (0 <= other < num_cards):
+                continue
+            if blk in assigned[other]:
+                continue
+            other_info = card_infos[other]
+            other_num = other_info["number"]
+            cov, rev_cov, eff_len, matched_chars = match_cache[other][j]
+            has_other_num = type(other_num) is int and other_num in emb_nums
+            strong_split = False
+            if other == owner - 1:
+                # Common MinerU merge: tail/options of Q_k followed by "\n(k+1). stem..."
+                owner_num = card_infos[owner]["number"]
+                split_pos = next((pos for pos, num in emb_matches if pos > 0 and num == owner_num), None)
+                if split_pos is not None:
+                    prefix = plain[:split_pos].strip()
+                    pcov, prev_cov, peff, pmatched = _text_match_scores(prefix, other_info)
+                    if (peff >= 4 and pcov >= 0.45) or (pmatched >= 6 and prev_cov >= 0.30):
+                        strong_split = True
+                if not strong_split and has_other_num and (not assigned[other] or cov >= 0.30 or rev_cov >= 0.30):
+                    strong_split = True
+            else:
+                split_pos = next((pos for pos, num in emb_matches if pos > 0 and num == other_num), None)
+                if split_pos is not None:
+                    suffix = plain[split_pos:].strip()
+                    scov, srev_cov, seff, smatched = _text_match_scores(suffix, other_info)
+                    if (not assigned[other]) or (seff >= 4 and scov >= 0.40) or (smatched >= 6 and srev_cov >= 0.30):
+                        strong_split = True
+                if not strong_split and has_other_num and (not assigned[other] or cov >= 0.30 or rev_cov >= 0.30):
+                    strong_split = True
+            rescue_empty = (not assigned[other]) and rev_cov >= 0.45 and matched_chars >= 6
+            if strong_split or rescue_empty:
+                assigned[other].append(blk)
+                shared_seq_cards.setdefault(blk["seq"], set()).update({owner, other})
+
+    for seq, owners in sorted(shared_seq_cards.items()):
+        labels = [card_infos[idx]["number"] for idx in sorted(owners)]
+        notes.append(
+            f"第 {page_idx + 1} 页块{seq}同时匹配第{'、'.join(str(n) for n in labels)}题，题框会重叠，请核对。"
+        )
+        for idx in owners:
+            _add_snap_flag(card_infos[idx]["card"], "混合版面块重叠，需核对")
+
+    # Stage 3: Align existing vision figures and rescue missing image-option / "如图" figures.
+    claimed_visuals: set[int] = set()
+    for i, info in enumerate(card_infos):
+        card = info["card"]
+        for fig in card.get("figures") or []:
+            if not isinstance(fig, dict) or fig.get("page_idx") != page_idx:
+                continue
+            pred = _valid_box(fig.get("bbox"))
+            if not pred:
+                continue
+            px0, py0, px1, py1 = pred
+            parea = max(1.0, _box_area(pred))
+            pcx, pcy = (px0 + px1) / 2, (py0 + py1) / 2
+            pcol = segment.column_of(page_splits, pcx)
+            best_vb = None
+            best_score = 0.0
+            for vb in visual_blocks:
+                bx0, by0, bx1, by1 = vb["bbox"]
+                barea = max(1.0, _box_area(vb["bbox"]))
+                bcx, bcy = (bx0 + bx1) / 2, (by0 + by1) / 2
+                inter = _box_inter_area(pred, vb["bbox"])
+                overlap = inter / min(parea, barea)
+                pad_x, pad_y = 0.25 * (bx1 - bx0), 0.25 * (by1 - by0)
+                ppad_x, ppad_y = 0.25 * (px1 - px0), 0.25 * (py1 - py0)
+                centre_in = (bx0 - pad_x <= pcx <= bx1 + pad_x and by0 - pad_y <= pcy <= by1 + pad_y) or (
+                    px0 - ppad_x <= bcx <= px1 + ppad_x and py0 - ppad_y <= bcy <= py1 + ppad_y
+                )
+                dist = ((pcx - bcx) ** 2 + (pcy - bcy) ** 2) ** 0.5
+                near_limit = max(55.0, 0.75 * max(px1 - px0, py1 - py0, bx1 - bx0, by1 - by0))
+                same_col = not page_splits or segment.column_of(page_splits, bcx) == pcol
+                if (
+                    centre_in
+                    or overlap >= 0.30
+                    or (same_col and dist <= near_limit and vb["seq"] not in claimed_visuals)
+                ):
+                    score = overlap + (0.6 if centre_in else 0.0) + max(0.0, 0.4 * (1.0 - dist / max(1.0, near_limit)))
+                    if vb["seq"] in claimed_visuals:
+                        score -= 0.35
+                    if score > best_score:
+                        best_vb = vb
+                        best_score = score
+            if best_vb is not None:
+                fig["bbox"] = list(best_vb["bbox"])
+                claimed_visuals.add(best_vb["seq"])
+                if best_vb not in assigned[i]:
+                    assigned[i].append(best_vb)
+
+    # Pass 3B: Rescue image options, "如图" cues, and strictly enclosed visual blocks.
+    def _card_vertical_window(idx):
+        blks = assigned[idx]
+        if blks:
+            top = min(b["bbox"][1] for b in blks)
+            bot = max(b["bbox"][3] for b in blks)
+            cols = {segment.column_of(page_splits, (b["bbox"][0] + b["bbox"][2]) / 2) for b in blks}
+        else:
+            vboxes = card_infos[idx]["vision_boxes"]
+            top = min(b[1] for b in vboxes)
+            bot = max(b[3] for b in vboxes)
+            cols = set(card_infos[idx]["vision_cols"])
+        next_top = 1000.0
+        for nxt in range(idx + 1, num_cards):
+            nblks = assigned[nxt]
+            nboxes = [b["bbox"] for b in nblks] if nblks else card_infos[nxt]["vision_boxes"]
+            for nb in nboxes:
+                if not page_splits or segment.column_of(page_splits, (nb[0] + nb[2]) / 2) in cols:
+                    next_top = min(next_top, nb[1])
+                    break
+            if next_top < 1000.0:
+                break
+        return top, bot, next_top, cols
+
+    for i, info in enumerate(card_infos):
+        card = info["card"]
+        top, bot, next_top, cols = _card_vertical_window(i)
+        page_figs = [f for f in (card.get("figures") or []) if isinstance(f, dict) and f.get("page_idx") == page_idx]
+        owned_ids = [b["seq"] for b in assigned[i]]
+        labels = _option_labels(owned_ids, by_seq)
+        options = card.get("options") if isinstance(card.get("options"), dict) else {}
+        needs_option_images = (
+            info["is_choice"]
+            and len(labels) >= 2
+            and len(page_figs) < len(labels)
+            and (
+                len(options) < len(labels)
+                or any(not str(options.get(k) or "").strip() or "见块" in str(options.get(k) or "") for k, _ in labels)
+            )
+        )
+        if needs_option_images:
+            cand_vbs = [
+                vb
+                for vb in visual_blocks
+                if vb["seq"] not in claimed_visuals
+                and (not page_splits or segment.column_of(page_splits, (vb["bbox"][0] + vb["bbox"][2]) / 2) in cols)
+                and vb["bbox"][3] >= top - 25.0
+                and vb["bbox"][1] <= min(1000.0, next_top - 2.0)
+            ]
+            if len(cand_vbs) >= 2:
+                sorted_labels = sorted(labels, key=lambda item: (item[1][1], item[1][0]))
+                sorted_vbs = sorted(cand_vbs, key=lambda b: (b["bbox"][1], b["bbox"][0]))
+                existing_slots = {f.get("slot") for f in page_figs}
+                pairs = list(zip(sorted_labels, sorted_vbs)) if len(sorted_labels) == len(sorted_vbs) else []
+                if not pairs:
+                    used_vb = set()
+                    for key, lb in sorted_labels:
+                        if key in existing_slots:
+                            continue
+                        lcx, lcy = (lb[0] + lb[2]) / 2, (lb[1] + lb[3]) / 2
+                        avail = [vb for vb in sorted_vbs if vb["seq"] not in used_vb]
+                        if not avail:
+                            break
+                        best = min(
+                            avail,
+                            key=lambda vb: (
+                                abs((vb["bbox"][1] + vb["bbox"][3]) / 2 - lcy) * 2.0
+                                + abs((vb["bbox"][0] + vb["bbox"][2]) / 2 - lcx)
+                            ),
+                        )
+                        used_vb.add(best["seq"])
+                        pairs.append(((key, lb), best))
+                for (key, _), vb in pairs:
+                    if key in existing_slots:
+                        continue
+                    card.setdefault("figures", []).append({"page_idx": page_idx, "bbox": list(vb["bbox"]), "slot": key})
+                    existing_slots.add(key)
+                    claimed_visuals.add(vb["seq"])
+                    if vb not in assigned[i]:
+                        assigned[i].append(vb)
+                    if isinstance(options, dict) and key in options:
+                        val = str(options.get(key) or "").strip()
+                        if (
+                            not val
+                            or "见块" in val
+                            or re.match(
+                                r"^[\[【（(]\s*(图象|图像|图片|图)\s*[A-Ha-h]?\s*(?:[，,：:]?\s*见块\s*\d+)?\s*[\]】）)]",
+                                val,
+                            )
+                        ):
+                            options[key] = ""
+                page_figs = [
+                    f for f in (card.get("figures") or []) if isinstance(f, dict) and f.get("page_idx") == page_idx
+                ]
+
+        if not page_figs and ("如图" in info["stem"] or "下图" in info["stem"]):
+            cand_vbs = [
+                vb
+                for vb in visual_blocks
+                if vb["seq"] not in claimed_visuals
+                and (not page_splits or segment.column_of(page_splits, (vb["bbox"][0] + vb["bbox"][2]) / 2) in cols)
+                and (
+                    any(_box_inter_area(vb["bbox"], vbox) > 0 for vbox in info["vision_boxes"])
+                    or (vb["bbox"][3] >= top - 20.0 and vb["bbox"][1] <= min(bot + 45.0, next_top - 2.0))
+                )
+            ]
+            if cand_vbs:
+                best = min(
+                    cand_vbs,
+                    key=lambda vb: (
+                        min(_box_y_dist(vb["bbox"], b["bbox"]) for b in assigned[i])
+                        if assigned[i]
+                        else min(_box_y_dist(vb["bbox"], vbox) for vbox in info["vision_boxes"])
+                    ),
+                )
+                card.setdefault("figures", []).append(
+                    {"page_idx": page_idx, "bbox": list(best["bbox"]), "slot": "stem"}
+                )
+                claimed_visuals.add(best["seq"])
+                if best not in assigned[i]:
+                    assigned[i].append(best)
+
+        # Strictly enclosed unclaimed visual blocks belong to the card's block set.
+        if assigned[i]:
+            for vb in visual_blocks:
+                if vb["seq"] in claimed_visuals or vb in assigned[i]:
+                    continue
+                if page_splits and segment.column_of(page_splits, (vb["bbox"][0] + vb["bbox"][2]) / 2) not in cols:
+                    continue
+                if vb["bbox"][1] >= top - 5.0 and vb["bbox"][3] <= bot + 5.0:
+                    assigned[i].append(vb)
+                    claimed_visuals.add(vb["seq"])
+
+    # Stage 4: Build safe regions, enforce figure containment & guard against severe truncation.
+    snapped_count = 0
+    for i, info in enumerate(card_infos):
+        card = info["card"]
+        owned = assigned[i]
+        if not owned:
+            _add_snap_flag(card, "未匹配版面块，保留视觉题框")
+            notes.append(
+                f"第 {page_idx + 1} 页第 {card.get('number')} 题未匹配到 MinerU 版面块，保留纯视觉题框，请核对。"
+            )
+            refresh_audit(card)
+            continue
+
+        # Truncation guardrail: if MinerU missed the text stem or almost the
+        # whole question compared to pure vision, keep vision regions intact
+        # (any snapped figure boxes from Stage 3 are still preserved).
+        has_text_block = any(b.get("type") not in _SNAP_VISUAL_TYPES for b in owned)
+        vision_h = max(b[3] for b in info["vision_boxes"]) - min(b[1] for b in info["vision_boxes"])
+        snapped_h = max(b["bbox"][3] for b in owned) - min(b["bbox"][1] for b in owned)
+        owned_text_norm = textnorm.canon(" ".join(b.get("_plain", "") for b in owned))
+        severe_truncation = (
+            not info["is_cont"]
+            and len(info["full_norm"]) >= 20
+            and len(owned) == 1
+            and len(owned_text_norm) < 0.28 * len(info["full_norm"])
+            and vision_h >= 60.0
+            and snapped_h < 0.42 * vision_h
+        )
+        missing_stem_blocks = not has_text_block and len(info["stem_norm"]) >= 8
+        if severe_truncation or missing_stem_blocks:
+            _add_snap_flag(card, "版面块覆盖不全，保留视觉题框")
+            notes.append(
+                f"第 {page_idx + 1} 页第 {card.get('number')} 题 MinerU 块覆盖不完整，已保留视觉题框，请核对。"
+            )
+            _merge_card_block_ids(card, [b["seq"] for b in owned])
+            refresh_audit(card)
+            continue
+
+        owned_seqs = {b["seq"] for b in owned}
+        foreign_bboxes = [
+            b["bbox"] for other in range(num_cards) if other != i for b in assigned[other] if b["seq"] not in owned_seqs
+        ]
+        new_page_regions = _build_safe_regions(page_idx, owned, foreign_bboxes, page_splits)
+        if not new_page_regions:
+            _add_snap_flag(card, "未匹配版面块，保留视觉题框")
+            refresh_audit(card)
+            continue
+
+        # Keep every figure on this page inside the card's snapped regions.
+        for fig in card.get("figures") or []:
+            if not isinstance(fig, dict) or fig.get("page_idx") != page_idx:
+                continue
+            fbox = _valid_box(fig.get("bbox"))
+            if not fbox or segment.center_in_regions(page_idx, fbox, new_page_regions):
+                continue
+            fcol = segment.column_of(page_splits, (fbox[0] + fbox[2]) / 2)
+            expanded = False
+            for reg in new_page_regions:
+                if page_splits and segment.column_of(page_splits, (reg["bbox"][0] + reg["bbox"][2]) / 2) != fcol:
+                    continue
+                candidate = _union([reg["bbox"], fbox])
+                if not _conflicts_foreign(candidate, foreign_bboxes):
+                    reg["bbox"] = candidate
+                    expanded = True
+                    break
+            if not expanded:
+                new_page_regions.append({"page_idx": page_idx, "bbox": fbox})
+
+        before_regions = [
+            r for r in (card.get("regions") or []) if isinstance(r, dict) and r.get("page_idx", -1) < page_idx
+        ]
+        after_regions = [
+            r for r in (card.get("regions") or []) if isinstance(r, dict) and r.get("page_idx", -1) > page_idx
+        ]
+        card["regions"] = before_regions + new_page_regions + after_regions
+        _merge_card_block_ids(card, [b["seq"] for b in owned])
+        if card.get("_fast_source") == "vision":
+            card["_fast_source"] = "vision_snapped"
+        snapped_count += 1
+        refresh_audit(card)
+
+    return {
+        "snapped": snapped_count,
+        "total": len(card_infos),
+        "notes": list(dict.fromkeys(notes)),
+        "blocks": len(blocks),
+    }
 
 
 def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
@@ -371,7 +1217,7 @@ def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
 
 
 def _section_choice_kind(section):
-    head = re.split(r"[：:]", str(section or ""), 1)[0]
+    head = re.split(r"[：:]", str(section or ""), maxsplit=1)[0]
     if "多选" in head or "多项选择" in head:
         return "multiple_choice"
     if "单选" in head or "单项选择" in head:
@@ -443,6 +1289,10 @@ def refresh_audit(card):
         text = str(warning)
         if any(word in text for word in AUDIT_WORDS):
             flags.append("模型疑点:" + text[:70])
+    for snap_flag in card.get("_snap_flags") or []:
+        text = str(snap_flag).strip()
+        if text:
+            flags.append(text)
     card["_audit_flags"] = list(dict.fromkeys(flags))
     return card["_audit_flags"]
 
@@ -472,7 +1322,7 @@ def needs_reread(card):
 
 
 def reread_priority(card):
-    flags = card.get("_audit_flags") or refresh_audit(card)
+    card.get("_audit_flags") or refresh_audit(card)
     strong = 0 if has_strong_flag(card) else 1
     confidence = card.get("_confidence")
     if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
@@ -498,8 +1348,7 @@ def witness_text(card, blocks):
             if isinstance(b, dict)
             and b.get("bbox")
             and any(
-                b.get("page_idx") == r.get("page_idx")
-                and segment.center_in_regions(r["page_idx"], b["bbox"], [r])
+                b.get("page_idx") == r.get("page_idx") and segment.center_in_regions(r["page_idx"], b["bbox"], [r])
                 for r in regions
             )
         ]

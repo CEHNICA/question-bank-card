@@ -38,8 +38,10 @@ logger = logging.getLogger(__name__)
 MAX_PAGES = 40
 FAST_CONCURRENCY = 2
 FAST_REREAD_LIMIT = 6
-FAST_BLOCK_WAIT_SECONDS = 25
+FAST_BLOCK_WAIT_SECONDS = 50
 FAST_BLOCK_POLL_SECONDS = 0.5
+FAST_STRATEGIES = ("block_guided", "vision_then_snap")
+DEFAULT_FAST_STRATEGY = "block_guided"
 ACTIVE = ("queued", "running")
 ANCHOR = re.compile(r"^\s*(?:例\s*)?([1-9]\d{0,2})\s*(?:[．、]|[.](?!\d))")
 
@@ -66,18 +68,29 @@ def settings_info():
     }
 
 
-def source(paper):
+def source(paper, *, include_blocks=True):
     # layout_revision is deliberately excluded: opening the paper or making a
     # manual draft bumps it without changing the page images/blocks the job's
     # drafts were derived from, and must not invalidate a resumable job.
-    return layout.digest(
-        [
-            layout.source_epoch(paper),
-            paper.material_type,
-            paper.processing_plan.get("revision"),
-            list(paper.blocks.values_list("seq", "page_idx", "bbox", "type", "text", "html")),
-        ]
-    )
+    # Fast mode also excludes paper.blocks because MinerU blocks are expected
+    # to land asynchronously while a fast job is queued, running, or paused.
+    parts = [layout.source_epoch(paper), paper.material_type, paper.processing_plan.get("revision")]
+    if include_blocks:
+        parts.append(list(paper.blocks.values_list("seq", "page_idx", "bbox", "type", "text", "html")))
+    return layout.digest(parts)
+
+
+def _normalize_fast_strategy(raw):
+    if raw is None or raw == "":
+        return DEFAULT_FAST_STRATEGY
+    if not isinstance(raw, str):
+        raise Invalid("整页直出策略只能是 auto、block_guided 或 vision_then_snap。")
+    value = raw.strip().lower()
+    if value == "auto":
+        return DEFAULT_FAST_STRATEGY
+    if value in FAST_STRATEGIES:
+        return value
+    raise Invalid("整页直出策略只能是 auto、block_guided 或 vision_then_snap。")
 
 
 def describe(job):
@@ -156,9 +169,11 @@ def command(paper_id, data):
         return job
     if action not in ("start", "resume") or job and job.state in ACTIVE:
         raise Invalid("请先查看当前任务状态。")
-    stamp = source(paper)
     if action == "resume":
-        if not job or job.state not in ("paused", "failed") or job.source != stamp:
+        if not job or job.state not in ("paused", "failed"):
+            raise Invalid("无法继续旧任务，请重新开始。")
+        stamp = source(paper, include_blocks=(job.mode != "fast"))
+        if job.source != stamp:
             raise Invalid("无法继续旧任务，请重新开始。")
         if paper.archived:
             raise Invalid("无法继续旧任务，请重新开始。")
@@ -167,7 +182,10 @@ def command(paper_id, data):
     else:
         _check_startable(paper)
         mode = data.get("mode")
+        stamp = source(paper, include_blocks=(mode != "fast"))
         job = Job(paper=paper, mode=mode, source=stamp)
+        if mode == "fast":
+            job.report = {"_fast_strategy": _normalize_fast_strategy(data.get("fast_strategy"))}
     if mode in ("ai", "fast"):
         config = settings_info()
         if not config["ready"]:
@@ -763,7 +781,10 @@ def finish(job, cards, report):
         "client_request_id": str(job.run),
         "replace_scope": "none",
     }
-    agent_cutting.apply_cuts(job.pk, payload)
+    agent_cutting.apply_cuts(job.pk, payload, allow_unready_scan=True)
+    if (paper.processing_plan or {}).get("scan_only") and paper.status == Paper.Status.FAILED:
+        Paper.objects.filter(pk=job.pk, status=Paper.Status.FAILED).update(status=Paper.Status.READY)
+        report.setdefault("notes", []).append("MinerU 版面扫描未成功，已保留纯视觉生成的待核对题卡。")
     update(
         job,
         state="done",
@@ -864,7 +885,32 @@ def _fast_apply_reread_outcome(card, outcome, witness, paper, notes, reread_resu
         reread_results.append({"number": card.get("number"), "ok": False, "result": "invalid"})
 
 
-def _fast_final_audit(cards, notes, page_meta, reread_results):
+def _fast_snap_unsnapped_pages(cards, page_meta, all_blocks, notes, up_to_page):
+    """Snap any completed pure-vision pages whose MinerU blocks are now in DB."""
+    if not all_blocks or up_to_page < 0:
+        return False
+    changed = False
+    for page_idx in range(up_to_page + 1):
+        meta = page_meta.get(str(page_idx))
+        if not isinstance(meta, dict) or meta.get("snapped"):
+            continue
+        if meta.get("source") != "vision":
+            continue
+        page_blocks = [b for b in all_blocks if b.get("page_idx") == page_idx]
+        if not page_blocks:
+            continue
+        result = fast.snap_page_to_blocks(cards, page_idx, page_blocks)
+        meta["snapped"] = True
+        meta["blocks"] = result["blocks"]
+        meta["snapped_questions"] = result["snapped"]
+        if result["snapped"] > 0:
+            meta["source"] = "vision_snapped"
+        notes.extend(result["notes"])
+        changed = True
+    return changed
+
+
+def _fast_final_audit(cards, notes, page_meta, reread_results, *, requested_strategy=DEFAULT_FAST_STRATEGY):
     """Compute final yellow-card flags and strategy summary after re-reads."""
     flagged = []
     for card in cards:
@@ -872,15 +918,25 @@ def _fast_final_audit(cards, notes, page_meta, reread_results):
         if flags:
             flagged.append({"number": card.get("number"), "flags": flags})
             notes.append(f"第 {card.get('number')} 题需重点核对：{'；'.join(flags)}。")
-    sources = {str(entry.get("source")) for entry in page_meta.values() if isinstance(entry, dict)}
-    if sources == {"block"}:
-        strategy = "block_guided"
-    elif "block" in sources:
-        strategy = "mixed"
+    snapped_pages = sorted(
+        int(key)
+        for key, entry in page_meta.items()
+        if isinstance(entry, dict) and entry.get("snapped") and entry.get("snapped_questions", 0) > 0
+    )
+    if requested_strategy == "vision_then_snap":
+        strategy = "vision_then_snap" if snapped_pages else "vision_fallback"
     else:
-        strategy = "vision_fallback"
+        sources = {str(entry.get("source")) for entry in page_meta.values() if isinstance(entry, dict)}
+        if sources == {"block"}:
+            strategy = "block_guided"
+        elif "block" in sources:
+            strategy = "mixed"
+        else:
+            strategy = "vision_fallback"
     info = {
         "strategy": strategy,
+        "requested_strategy": requested_strategy,
+        "snapped_pages": snapped_pages,
         "flagged": flagged,
         "reread": reread_results,
         "reread_limit": FAST_REREAD_LIMIT,
@@ -928,16 +984,16 @@ def _fast_fallback_page(job, idx, store, plan):
     never reused for this one.
     """
     job.report = {
-        key: value
-        for key, value in (job.report or {}).items()
-        if key not in ("_regions", "total_parts", "parts")
+        key: value for key, value in (job.report or {}).items() if key not in ("_regions", "total_parts", "parts")
     }
     return photo_page(job, idx, store, plan)
 
 
 def _execute_fast(job, paper):
     config = agent_settings.load()
-    blocks = _fast_wait_blocks(paper)
+    requested_strategy = job.report.get("_fast_strategy") or DEFAULT_FAST_STRATEGY
+    vision_then_snap = requested_strategy == "vision_then_snap"
+    blocks = blocks_for(paper) if vision_then_snap else _fast_wait_blocks(paper)
     plan = local_plan(paper, blocks)
     store = pipeline.ReadOnlyPageStore(paper)
     cards = job.drafts
@@ -952,6 +1008,9 @@ def _execute_fast(job, paper):
     reread_skipped_budget = []
     reread_futures = {}
     reread_pool = ThreadPoolExecutor(max_workers=FAST_CONCURRENCY)
+
+    def _checkpoint_report():
+        return {"notes": notes, "count": len(cards), "_fast_pages": page_meta, "_fast_strategy": requested_strategy}
 
     def load_page(idx):
         if idx not in page_cache:
@@ -1022,6 +1081,12 @@ def _execute_fast(job, paper):
             reread_futures[future] = (card, witness)
 
     try:
+        # On resume, snap any earlier pure-vision pages whose MinerU blocks
+        # landed while the job was paused/failed (no extra model calls).
+        if vision_then_snap and job.progress > 0 and blocks:
+            if _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, job.progress - 1):
+                update(job, drafts=cards, report=_checkpoint_report())
+
         while job.progress < total:
             latest_blocks = blocks_for(paper)
             if latest_blocks != blocks:
@@ -1033,7 +1098,7 @@ def _execute_fast(job, paper):
             batch = list(range(job.progress, min(total, job.progress + min(FAST_CONCURRENCY, capacity))))
             prepared = {}
             for idx in batch:
-                page_blocks = [b for b in blocks if b.get("page_idx") == idx]
+                page_blocks = [] if vision_then_snap else [b for b in blocks if b.get("page_idx") == idx]
                 image = panels.aligned_photo(paper, idx, store.load(idx))
                 previous_number = _previous_plan_number(plan, idx)
                 if (
@@ -1091,7 +1156,12 @@ def _execute_fast(job, paper):
                     if idx in errors:
                         raise errors[idx]
                     page_cards, page_notes = fast.normalize_response(
-                        raw_results[idx], paper, idx, previous, parse_page, blocks=visible if source == "block" else None
+                        raw_results[idx],
+                        paper,
+                        idx,
+                        previous,
+                        parse_page,
+                        blocks=visible if source == "block" else None,
                     )
                 except Stopped:
                     raise
@@ -1116,12 +1186,7 @@ def _execute_fast(job, paper):
                             retry_prompt, images, job.provider_token, max_tokens=16000, config=config, fast=False
                         )
                         page_cards, page_notes = fast.normalize_response(
-                            raw_retry,
-                            paper,
-                            idx,
-                            previous,
-                            parse_page,
-                            blocks=visible if source == "block" else None,
+                            raw_retry, paper, idx, previous, parse_page, blocks=visible if source == "block" else None
                         )
                     except Stopped:
                         raise
@@ -1159,20 +1224,27 @@ def _execute_fast(job, paper):
                     meta["calls"] = attempts
                     meta["fallback"] = True
                 page_meta[str(idx)] = meta
+                if vision_then_snap:
+                    latest_blocks = blocks_for(paper)
+                    if latest_blocks != blocks:
+                        blocks = latest_blocks
+                        plan = local_plan(paper, blocks)
+                    _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, idx)
                 if len(cards) > 500:
                     raise Invalid("超过 500 道题，请拆分资料。")
-                update(
-                    job,
-                    progress=idx + 1,
-                    drafts=cards,
-                    report={"notes": notes, "count": len(cards), "_fast_pages": page_meta},
-                )
+                update(job, progress=idx + 1, drafts=cards, report=_checkpoint_report())
                 # Cards ending before this page are now final; launch their
                 # focused re-reads in the background while the next batch runs.
                 schedule_rereads(idx)
     except BaseException:
         reread_pool.shutdown(wait=False, cancel_futures=True)
         raise
+    if vision_then_snap:
+        latest_blocks = blocks_for(paper)
+        if latest_blocks != blocks:
+            blocks = latest_blocks
+            plan = local_plan(paper, blocks)
+        _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, total - 1)
     schedule_rereads(total)
     assign_groups(cards)
     notes.extend(tidy_cards(cards))
@@ -1182,8 +1254,21 @@ def _execute_fast(job, paper):
             outcome = future.result()
         except Exception as error:
             outcome = error
-        _fast_apply_reread_outcome(card, outcome, witness, paper, notes, reread_results)
+        if vision_then_snap:
+            latest_blocks = blocks_for(paper)
+            if latest_blocks != blocks:
+                blocks = latest_blocks
+                plan = local_plan(paper, blocks)
+            _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, total - 1)
+        effective_witness = witness or fast.witness_text(card, blocks)
+        _fast_apply_reread_outcome(card, outcome, effective_witness, paper, notes, reread_results)
     reread_pool.shutdown(wait=True)
+    if vision_then_snap:
+        latest_blocks = blocks_for(paper)
+        if latest_blocks != blocks:
+            blocks = latest_blocks
+            plan = local_plan(paper, blocks)
+        _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, total - 1)
     if reread_skipped_limit:
         notes.append(
             f"自动局部重读已达上限 {FAST_REREAD_LIMIT} 题，其余 {len(reread_skipped_limit)} 题保留黄卡请人工核对："
@@ -1196,13 +1281,11 @@ def _execute_fast(job, paper):
             + "、".join(f"第 {number} 题" for number in reread_skipped_budget)
             + "。"
         )
-    reread_results.sort(
-        key=lambda item: (0, item["number"]) if type(item.get("number")) is int else (1, 9999)
-    )
+    reread_results.sort(key=lambda item: (0, item["number"]) if type(item.get("number")) is int else (1, 9999))
     # A focused re-read may return a different question_type; re-apply the
     # section-title rule so a multiple-choice section is never regressed.
     notes.extend(fast.postprocess(cards))
-    fast_info = _fast_final_audit(cards, notes, page_meta, reread_results)
+    fast_info = _fast_final_audit(cards, notes, page_meta, reread_results, requested_strategy=requested_strategy)
     missing = {p["number"] for p in plan} - {c["number"] for c in cards}
     if missing:
         notes.append(f"本机参考范围中另有题号 {sorted(missing)}，请核查。")
@@ -1227,7 +1310,7 @@ def execute(job):
     if paper.archived:
         raise Invalid("原卷已归档，请重新开始。")
     _check_pages(paper)
-    if job.source != source(paper):
+    if job.source != source(paper, include_blocks=(job.mode != "fast")):
         raise Invalid("原卷已变化，请重新开始。")
     blocks = blocks_for(paper)
     plan = local_plan(paper, blocks)

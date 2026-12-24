@@ -69,9 +69,7 @@ class FastIntakeLiveTests(LiveServerTestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-        doc = _make_pdf_bytes(
-            [["1. Calculate 6 + 9.", "2. Solve x - 2 = 0."], ["3. Find the even number."]]
-        )
+        doc = _make_pdf_bytes([["1. Calculate 6 + 9.", "2. Solve x - 2 = 0."], ["3. Find the even number."]])
         response = self.client.post(
             "/api/papers",
             {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("math.pdf", doc)},
@@ -80,9 +78,15 @@ class FastIntakeLiveTests(LiveServerTestCase):
         self.assertIn(response.status_code, (200, 201), response.content)
         self.paper = Paper.objects.get(pk=response.json()["paper"]["id"])
         Block.objects.filter(paper=self.paper).delete()
-        Block.objects.create(paper=self.paper, seq=10, type="text", page_idx=0, bbox=[80, 80, 900, 160], text="1. Calculate 6 + 9.")
-        Block.objects.create(paper=self.paper, seq=11, type="text", page_idx=0, bbox=[80, 170, 900, 260], text="2. Solve x - 2 = 0.")
-        Block.objects.create(paper=self.paper, seq=21, type="text", page_idx=1, bbox=[80, 120, 900, 190], text="3. Find the even number.")
+        Block.objects.create(
+            paper=self.paper, seq=10, type="text", page_idx=0, bbox=[80, 80, 900, 160], text="1. Calculate 6 + 9."
+        )
+        Block.objects.create(
+            paper=self.paper, seq=11, type="text", page_idx=0, bbox=[80, 170, 900, 260], text="2. Solve x - 2 = 0."
+        )
+        Block.objects.create(
+            paper=self.paper, seq=21, type="text", page_idx=1, bbox=[80, 120, 900, 190], text="3. Find the even number."
+        )
 
         config = {"ready": True, "token": "cfg", "vision": True, "model": "test"}
         self.enterContext(mock.patch.object(agent, "settings_info", return_value=config))
@@ -250,3 +254,92 @@ class FastIntakeLiveTests(LiveServerTestCase):
         self.assertEqual(len(result["cards"]), 1)
         self.assertEqual(result["job"]["calls"], 1)
         self.assertNotIn("cfg", json.dumps(result, ensure_ascii=False))
+
+    def test_cli_fast_intake_vision_then_snap_end_to_end(self):
+        # Pure-vision responses with shifted boxes; blocks already exist on self.paper.
+        page0 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[70, 95, 910, 190]],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[70, 195, 910, 275]],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "",
+                        "question_type": "single_choice",
+                        "boxes": [[70, 130, 910, 210]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [page0, page1]
+        stop = threading.Event()
+
+        def worker():
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not stop.is_set():
+                    if agent.process_next():
+                        break
+                    time.sleep(0.05)
+            finally:
+                connection.close()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        try:
+            code, result = run_json(
+                "fast-intake",
+                "--paper",
+                str(self.paper.pk)[:8],
+                "--strategy",
+                "vision_then_snap",
+                "--allow-cloud",
+                "--timeout",
+                "15",
+            )
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["done"])
+        self.assertEqual(result["fast"]["strategy"], "vision_then_snap")
+        self.assertEqual(result["fast"]["snapped_pages"], [0, 1])
+        self.assertEqual(result["job"]["calls"], 2)
+        self.assertEqual(self.request.call_count, 2)
+        cards = {q.number: q for q in self.paper.questions.all()}
+        self.assertEqual(cards[1].regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(cards[2].regions[0]["bbox"], [80.0, 170.0, 900.0, 260.0])
+        self.assertEqual(cards[3].regions[0]["bbox"], [80.0, 120.0, 900.0, 190.0])

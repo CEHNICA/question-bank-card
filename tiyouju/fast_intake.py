@@ -12,8 +12,9 @@ from .ingest import cmd_cards, cmd_upload
 
 FAST_DEFAULT_TIMEOUT = 900
 FAST_PARSE_MODES = ("auto", "native", "mineru")
+FAST_STRATEGIES = ("auto", "block_guided", "vision_then_snap")
+DEFAULT_AUTO_FAST_STRATEGY = "block_guided"
 FAST_MAX_BUDGET = 200
-FAST_BLOCK_WAIT_SECONDS = 25
 
 
 def _agent_url(paper_id: str) -> str:
@@ -31,15 +32,26 @@ def _job_budget(job: dict | None, pages: int, requested: int | None) -> int:
     return min(FAST_MAX_BUDGET, max(12, pages + 8))
 
 
-def _resolve_parse_mode(client: Client, requested: str | None) -> str:
-    mode = (requested or "auto").strip().lower()
-    if mode not in FAST_PARSE_MODES:
+def _resolve_parse_mode(client: Client, requested: str | None) -> tuple[str, str]:
+    raw = (requested or "auto").strip().lower()
+    if raw not in FAST_PARSE_MODES:
         raise CliError("整页直出的处理方式只能是 auto、native 或 mineru。")
-    if mode != "auto":
-        return mode
+    if raw != "auto":
+        return raw, raw
     status = client.get("/api/status")
-    # 配置了 MinerU 就优先让版面块引导整页识读；没有配置时纯视觉直出也能跑。
-    return "mineru" if status.get("mineru") is True else "native"
+    # 配置了 MinerU 就让后台顺带跑版面扫描；没有配置时走 native。
+    return raw, ("mineru" if status.get("mineru") is True else "native")
+
+
+def _resolve_fast_strategy(requested_strategy: str | None, requested_parse_mode: str) -> str:
+    raw = (requested_strategy or "auto").strip().lower()
+    if raw not in FAST_STRATEGIES:
+        raise CliError("整页直出策略只能是 auto、block_guided 或 vision_then_snap。")
+    if raw != "auto":
+        return raw
+    if requested_parse_mode in ("mineru", "native"):
+        return "block_guided"
+    return DEFAULT_AUTO_FAST_STRATEGY
 
 
 def _fast_config(client: Client) -> tuple[dict, dict]:
@@ -59,40 +71,6 @@ def _fast_config(client: Client) -> tuple[dict, dict]:
     if not isinstance(config.get("token"), str) or not config["token"]:
         raise CliError("整页直出模型缺少本次授权令牌，请先在软件里重新测试模型。", EXIT_NEEDS_USER)
     return config, data
-
-
-def _wait_for_blocks(client: Client, paper_id: str, timeout: float, quiet: bool = False, interval: float = 1.0) -> bool:
-    """Wait briefly for MinerU blocks so the first fast pass can use block geometry.
-
-    Returns True when blocks landed, False when the scan failed, finished
-    without blocks, or did not finish before the short deadline.  A timeout is
-    not an error: the backend then falls back to pure vision.
-    """
-    deadline = time.monotonic() + max(0.0, float(timeout))
-    last = None
-    while True:
-        try:
-            detail = client.get(f"/api/papers/{paper_id}")
-        except CliError:
-            return False
-        paper = detail.get("paper") or {}
-        status = paper.get("status") or ""
-        has_blocks = paper.get("has_mineru_blocks")
-        if has_blocks is True:
-            return True
-        if has_blocks is None:
-            # 旧服务端没有这个字段，不在这里空等。
-            return False
-        if status in ("failed", "ready", "needs_grouping"):
-            return False
-        if time.monotonic() >= deadline:
-            return False
-        if not quiet:
-            line = f"MinerU 正在扫描版面，等待版面块 {paper.get('status_label') or status or ''}".rstrip()
-            if line != last:
-                print(f"  … {line}", file=sys.stderr, flush=True)
-                last = line
-        time.sleep(interval)
 
 
 def _wait_fast(client: Client, paper_id: str, timeout: float, quiet: bool = False, interval: float = 2.0) -> dict:
@@ -189,8 +167,11 @@ def cmd_fast_intake(client: Client, args) -> dict:
     max_pages = int(config_data.get("max_pages") or 40)
 
     upload_info = {"uploaded": False, "duplicate": False, "parse_mode": None}
+    requested_parse_mode = (getattr(args, "parse_mode", None) or "auto").strip().lower()
+    requested_strategy = getattr(args, "strategy", None)
     if files:
-        parse_mode = _resolve_parse_mode(client, getattr(args, "parse_mode", None))
+        requested_parse_mode, parse_mode = _resolve_parse_mode(client, requested_parse_mode)
+        fast_strategy = _resolve_fast_strategy(requested_strategy, requested_parse_mode)
         upload = cmd_upload(
             client,
             SimpleNamespace(
@@ -208,18 +189,21 @@ def cmd_fast_intake(client: Client, args) -> dict:
         )
         paper = upload["paper"]
         paper_id = str(paper["id"])
+        # 不在 CLI 侧空等 MinerU 块（消除 CLI + 后端双等待）：
+        # - vision_then_snap / native：立即发纯视觉请求，0 秒等待；
+        # - block_guided（如显式 --parse-mode mineru）：仅由后端 _fast_wait_blocks 统一等一次。
         upload_info = {
             "uploaded": True,
             "duplicate": bool(upload.get("duplicate")),
+            "requested_parse_mode": requested_parse_mode,
             "parse_mode": parse_mode,
+            "strategy": fast_strategy,
             "scan_only": True,
         }
-        if parse_mode == "mineru":
-            blocks_ready = _wait_for_blocks(client, paper_id, FAST_BLOCK_WAIT_SECONDS, quiet=quiet)
-            upload_info["blocks_ready"] = blocks_ready
-            if not blocks_ready and not quiet:
-                print("  … MinerU 版面块未在短时间内就绪，先按纯视觉直出。", file=sys.stderr, flush=True)
     else:
+        if requested_parse_mode not in FAST_PARSE_MODES:
+            raise CliError("整页直出的处理方式只能是 auto、native 或 mineru。")
+        fast_strategy = _resolve_fast_strategy(requested_strategy, requested_parse_mode)
         paper_id = str(find_paper(client, paper_ref)["id"])
 
     data = client.get(_agent_url(paper_id))
@@ -268,6 +252,8 @@ def cmd_fast_intake(client: Client, args) -> dict:
             "token": token,
             "budget": budget,
         }
+        if action == "start":
+            body["fast_strategy"] = fast_strategy
         try:
             data = client.post(_agent_url(paper_id), body)
         except CliError as error:
@@ -321,9 +307,12 @@ def show_fast_intake(result: dict) -> str:
         return "\n".join(lines)
     fast = result.get("fast") or {}
     summary = result.get("summary") or {}
-    strategy = {"block_guided": "块引导", "mixed": "块引导+纯视觉", "vision_fallback": "纯视觉兜底"}.get(
-        str(fast.get("strategy") or ""), str(fast.get("strategy") or "未知")
-    )
+    strategy = {
+        "block_guided": "块引导",
+        "vision_then_snap": "纯视觉+本地块校准",
+        "mixed": "块引导+纯视觉",
+        "vision_fallback": "纯视觉兜底",
+    }.get(str(fast.get("strategy") or ""), str(fast.get("strategy") or "未知"))
     flagged = fast.get("flagged") or []
     reread = fast.get("reread") or []
     lines = [

@@ -297,7 +297,9 @@ def _prepare_text_fields(item: dict) -> dict | None:
     }
 
 
-def apply_cuts(paper_id: Any, payload: Any) -> tuple[Any, bool, list[int], list[int], list[dict]]:
+def apply_cuts(
+    paper_id: Any, payload: Any, *, allow_unready_scan: bool = False
+) -> tuple[Any, bool, list[int], list[int], list[dict]]:
     """执行助手批量切题（支持双轨与受保护重切），返回 `(operation, repeated, created_ids, replaced_ids, skipped_protected)`。"""
     if not isinstance(payload, dict):
         raise question_layout.LayoutError("请求内容不正确。")
@@ -326,12 +328,22 @@ def apply_cuts(paper_id: Any, payload: Any) -> tuple[Any, bool, list[int], list[
     try:
         with transaction.atomic():
             if requested_revision is not None:
-                paper = question_layout._claim(paper_id, requested_revision)
+                paper = question_layout._claim(paper_id, requested_revision, allow_unready_scan=allow_unready_scan)
             else:
                 paper = Paper.objects.select_for_update().filter(pk=paper_id).first()
                 if paper is None:
                     raise question_layout.LayoutError("资料不存在。", 404)
-                if paper.archived or paper.status != Paper.Status.READY:
+                allowed_statuses = {Paper.Status.READY}
+                if allow_unready_scan:
+                    allowed_statuses |= {
+                        Paper.Status.QUEUED,
+                        Paper.Status.PARSING,
+                        Paper.Status.SEGMENTING,
+                        Paper.Status.READING,
+                    }
+                    if (paper.processing_plan or {}).get("scan_only"):
+                        allowed_statuses.add(Paper.Status.FAILED)
+                if paper.archived or paper.status not in allowed_statuses:
                     raise question_layout.LayoutError("请先恢复资料并完成原卷处理，再切分题目。", 409)
 
             existing = question_layout._existing(paper_id, identity, request_hash)

@@ -7,8 +7,7 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 
-from . import intake_agent as agent
-from . import intake_fast as fast
+from . import intake_agent as agent, intake_fast as fast
 from .models import Block, Paper, PublishedQuestion, Question
 from .test_agent_cutting import _make_pdf_bytes
 
@@ -243,9 +242,7 @@ class FastIntakeTests(TestCase):
         self.assertEqual(len(cards[2].regions), 2)
 
     def test_fast_rereads_flagged_question_and_preserves_geometry(self):
-        Block.objects.create(
-            paper=self.paper, seq=12, type="image", page_idx=0, bbox=[200, 185, 320, 250], text=""
-        )
+        Block.objects.create(paper=self.paper, seq=12, type="image", page_idx=0, bbox=[200, 185, 320, 250], text="")
         # Recompute the job source after adding the figure block.
         first = json.dumps(
             {
@@ -301,13 +298,7 @@ class FastIntakeTests(TestCase):
 
     def test_fast_reread_overlaps_next_page_batch(self):
         """A settled page's focused re-read starts before the next page is read."""
-        doc = _make_pdf_bytes(
-            [
-                ["1. Solve x - 2 = 0."],
-                ["2. Calculate 6 + 9."],
-                ["3. Find the even number."],
-            ]
-        )
+        doc = _make_pdf_bytes([["1. Solve x - 2 = 0."], ["2. Calculate 6 + 9."], ["3. Find the even number."]])
         created = self.client.post(
             "/api/papers",
             {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("three.pdf", doc)},
@@ -577,9 +568,10 @@ class FastIntakeTests(TestCase):
             return "still not valid json"
 
         self.request.side_effect = responder
-        with patch.object(agent, "FAST_CONCURRENCY", 2), patch.object(
-            agent, "photo_page", return_value=(fallback_cards, ["分区识读完成"])
-        ) as fallback:
+        with (
+            patch.object(agent, "FAST_CONCURRENCY", 2),
+            patch.object(agent, "photo_page", return_value=(fallback_cards, ["分区识读完成"])) as fallback,
+        ):
             status = self.run_job()
         self.assertEqual(status["state"], "done", status)
         self.assertEqual(fallback.call_count, 1)
@@ -689,3 +681,577 @@ class FastIntakeTests(TestCase):
         self.config["vision"] = False
         self.assertEqual(self.post(**self.start).status_code, 409)
         self.request.assert_not_called()
+
+    def test_invalid_fast_strategy_rejected(self):
+        bad = self.start | {"fast_strategy": "unknown_strategy"}
+        self.assertEqual(self.post(**bad).status_code, 409)
+        self.request.assert_not_called()
+
+    def test_vision_then_snap_starts_immediately_and_snaps_late_blocks_without_recalling_model(self):
+        saved_blocks = list(Block.objects.filter(paper=self.paper).values("seq", "type", "page_idx", "bbox", "text"))
+        Block.objects.filter(paper=self.paper).delete()
+        Paper.objects.filter(pk=self.paper.pk).update(
+            status=Paper.Status.PARSING, processing_plan={**(self.paper.processing_plan or {}), "mode": "mineru"}
+        )
+        # Shifted/overlapping pure-vision boxes: Q1 dips into Q2, Q3 misses bottom options.
+        page0 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[70, 95, 910, 200]],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[75, 195, 910, 275]],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[75, 115, 910, 195]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+
+        def responder(prompt, *args, **kwargs):
+            # Both calls must be pure vision (no block overlay / block list).
+            self.assertIn("只看这一页原卷图像", prompt)
+            if "第 2/2 页" in prompt:
+                # MinerU blocks land late, only while the second page is running.
+                for row in saved_blocks:
+                    Block.objects.create(paper=self.paper, **row)
+                return page1
+            return page0
+
+        self.request.side_effect = responder
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        with patch.object(agent, "_fast_wait_blocks", side_effect=AssertionError("must not wait for blocks")):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        # Never re-calls the model after blocks arrive.
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(status["calls"], 2)
+        fast_info = status["report"]["fast"]
+        self.assertEqual(fast_info["strategy"], "vision_then_snap")
+        self.assertEqual(fast_info["requested_strategy"], "vision_then_snap")
+        self.assertEqual(fast_info["snapped_pages"], [0, 1])
+        self.assertEqual(fast_info["pages"]["0"]["source"], "vision_snapped")
+        self.assertEqual(fast_info["pages"]["1"]["source"], "vision_snapped")
+        cards = {q.number: q for q in self.paper.questions.all()}
+        self.assertEqual(cards[1].regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(cards[2].regions[0]["bbox"], [80.0, 170.0, 900.0, 260.0])
+        # Q3 rescues its option block (seq 22) and excludes heading block (seq 20).
+        self.assertEqual(cards[3].regions[0]["bbox"], [80.0, 120.0, 900.0, 250.0])
+        self.assertEqual(cards[3].question_type, "multiple_choice")
+        self.assertEqual(cards[1].stem, "Calculate $6+9$.")
+
+    def test_vision_then_snap_keeps_pure_vision_when_no_blocks_arrive(self):
+        Block.objects.filter(paper=self.paper).delete()
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[85, 125, 895, 245]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [self.vision_page_zero(), page1]
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(self.request.call_count, 2)
+        fast_info = status["report"]["fast"]
+        self.assertEqual(fast_info["strategy"], "vision_fallback")
+        self.assertEqual(fast_info["requested_strategy"], "vision_then_snap")
+        self.assertEqual(fast_info["snapped_pages"], [])
+        self.assertEqual(fast_info["pages"]["0"]["source"], "vision")
+        self.assertEqual(fast_info["pages"]["1"]["source"], "vision")
+        self.assertEqual(self.paper.questions.get(number=3).regions[0]["bbox"], [85.0, 125.0, 895.0, 245.0])
+
+    def test_vision_then_snap_partial_pages_with_blocks(self):
+        # Only page 0 has blocks; page 1 has none.
+        Block.objects.filter(paper=self.paper, page_idx=1).delete()
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[85, 125, 895, 245]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.request.side_effect = [self.vision_page_zero(), page1]
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        fast_info = status["report"]["fast"]
+        self.assertEqual(fast_info["strategy"], "vision_then_snap")
+        self.assertEqual(fast_info["snapped_pages"], [0])
+        self.assertEqual(fast_info["pages"]["0"]["source"], "vision_snapped")
+        self.assertEqual(fast_info["pages"]["1"]["source"], "vision")
+        self.assertEqual(self.paper.questions.get(number=1).regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(self.paper.questions.get(number=3).regions[0]["bbox"], [85.0, 125.0, 895.0, 245.0])
+
+    def test_vision_then_snap_resumes_with_blocks_that_arrived_while_paused(self):
+        saved_blocks = list(Block.objects.filter(paper=self.paper).values("seq", "type", "page_idx", "bbox", "text"))
+        Block.objects.filter(paper=self.paper).delete()
+        page0_shifted = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[70, 90, 910, 175]],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[70, 180, 910, 270]],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[75, 115, 910, 200]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        self.start = self.start | {"budget": 1, "fast_strategy": "vision_then_snap"}
+        self.request.side_effect = [page0_shifted, page1]
+        status = self.run_job()
+        self.assertEqual((status["state"], status["progress"], status["calls"]), ("failed", 1, 1))
+        # MinerU finishes while the job is paused/failed.
+        for row in saved_blocks:
+            Block.objects.create(paper=self.paper, **row)
+        resume = self.start | {"action": "resume", "run": status["run"], "budget": 2}
+        self.assertEqual(self.post(**resume).status_code, 200)
+        self.assertTrue(agent.process_next())
+        final = self.status()
+        self.assertEqual(final["state"], "done", final)
+        # Page 0 was NOT re-read; only page 1 called the model, yet both pages snapped.
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(final["report"]["fast"]["strategy"], "vision_then_snap")
+        self.assertEqual(final["report"]["fast"]["snapped_pages"], [0, 1])
+        self.assertEqual(self.paper.questions.get(number=1).regions[0]["bbox"], [80.0, 80.0, 900.0, 160.0])
+        self.assertEqual(self.paper.questions.get(number=3).regions[0]["bbox"], [80.0, 120.0, 900.0, 250.0])
+
+    def test_vision_then_snap_preserves_retry_and_reread_overlap(self):
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[80, 120, 900, 210]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        page0_flagged = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[70, 90, 910, 175]],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[75, 185, 910, 270]],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": ["题干可能不完整"],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        reread = json.dumps(
+            {
+                "number": 2,
+                "question_type": "fill_blank",
+                "stem": "Solve $x-2=0$ and check.",
+                "options": {},
+                "printed_answer": "",
+                "printed_analysis": "",
+                "confidence": 0.98,
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+
+        def responder(prompt, *args, **kwargs):
+            if prompt == fast.REREAD_PROMPT:
+                return reread
+            if "第 2/2 页" in prompt:
+                return page1
+            if "上次输出未通过校验" in prompt:
+                return page0_flagged
+            return "not json"
+
+        self.request.side_effect = responder
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(self.request.call_count, 4)
+        self.assertTrue(status["report"]["fast"]["pages"]["0"].get("retried"))
+        self.assertEqual(status["report"]["fast"]["strategy"], "vision_then_snap")
+        self.assertEqual(status["report"]["fast"]["reread"], [{"number": 2, "ok": True, "result": "accepted"}])
+        q2 = self.paper.questions.get(number=2)
+        self.assertIn("and check", q2.stem)
+        self.assertEqual(q2.regions[0]["bbox"], [80.0, 170.0, 900.0, 260.0])
+
+    def test_snap_page_to_blocks_excludes_handwriting_and_handles_mixed_and_two_columns(self):
+        # 1) Mixed block + handwriting in blank space + vision figure snapping.
+        cards = [
+            {
+                "number": 1,
+                "section": "一、选择题",
+                "question_type": "single_choice",
+                "stem": "如图，已知集合 $A=\\{1,2\\}$，求交集。",
+                "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+                "regions": [{"page_idx": 0, "bbox": [70, 95, 910, 230]}],
+                "figures": [{"page_idx": 0, "slot": "stem", "bbox": [640, 110, 880, 210]}],
+                "_fast_source": "vision",
+                "_confidence": 0.95,
+                "_warnings": [],
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "已知函数 $f(x)=x^2-2x+3$，求最小值。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [70, 250, 910, 340]}],
+                "figures": [],
+                "_fast_source": "vision",
+                "_confidence": 0.95,
+                "_warnings": [],
+            },
+        ]
+        blocks = [
+            {"seq": 1, "type": "title", "page_idx": 0, "bbox": [180, 15, 820, 48], "text": "2026高一数学期中试卷"},
+            {"seq": 2, "type": "text", "page_idx": 0, "bbox": [80, 55, 500, 82], "text": "一、选择题：本题共8小题"},
+            {
+                "seq": 3,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 90, 620, 160],
+                "text": "1. 如图，已知集合 A={1,2}，求交集。",
+            },
+            {"seq": 4, "type": "image", "page_idx": 0, "bbox": [650, 95, 890, 195], "text": ""},
+            {
+                "seq": 5,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 170, 620, 280],
+                "text": "A. 1 B. 2 C. 3 D. 4\n2. 已知函数 f(x)=x^2-2x+3，求最小值。",
+            },
+            # Student scratchwork far below Q2 must not be swallowed.
+            {"seq": 6, "type": "text", "page_idx": 0, "bbox": [140, 450, 760, 560], "text": "解：原式等于零所以选B"},
+            {"seq": 7, "type": "footer", "page_idx": 0, "bbox": [420, 960, 580, 985], "text": "第1页 共4页"},
+        ]
+        result = fast.snap_page_to_blocks(cards, 0, blocks)
+        self.assertEqual(result["snapped"], 2)
+        # Figure snapped tightly to image block 4.
+        self.assertEqual(cards[0]["figures"][0]["bbox"], [650.0, 95.0, 890.0, 195.0])
+        # Mixed block 5 shared by Q1 and Q2 -> yellow flag without triggering reread!
+        self.assertIn(5, cards[0]["_block_ids"])
+        self.assertIn(5, cards[1]["_block_ids"])
+        self.assertNotIn(6, cards[1]["_block_ids"])
+        self.assertLessEqual(cards[1]["regions"][0]["bbox"][3], 280.0)
+        self.assertTrue(any("同时匹配第1、2题" in n for n in result["notes"]), result["notes"])
+        self.assertIn("混合版面块重叠，需核对", cards[0]["_audit_flags"])
+        self.assertFalse(fast.needs_reread(cards[0]))
+        self.assertFalse(fast.needs_reread(cards[1]))
+
+        # 2) Two-column cross-column question does not collapse into a full-page box.
+        two_col_cards = [
+            {
+                "number": 1,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "左栏第一题计算 $a+b$ 的值。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [50, 80, 460, 320]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "single_choice",
+                "stem": "跨栏第二题已知数列求前n项和。",
+                "options": {"A": "10", "B": "20", "C": "30", "D": "40"},
+                "regions": [{"page_idx": 0, "bbox": [50, 740, 460, 910]}, {"page_idx": 0, "bbox": [540, 80, 950, 190]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 3,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "右栏第三题证明三角形全等。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [540, 240, 950, 500]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+        ]
+        two_col_blocks = [
+            {
+                "seq": 10,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [60, 90, 450, 300],
+                "text": "1. 左栏第一题计算 a+b 的值。",
+            },
+            {
+                "seq": 11,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [60, 750, 450, 900],
+                "text": "2. 跨栏第二题已知数列求前n项和。",
+            },
+            {"seq": 12, "type": "text", "page_idx": 0, "bbox": [550, 90, 940, 180], "text": "A. 10 B. 20 C. 30 D. 40"},
+            {
+                "seq": 13,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [550, 250, 940, 490],
+                "text": "3. 右栏第三题证明三角形全等。",
+            },
+        ]
+        res2 = fast.snap_page_to_blocks(two_col_cards, 0, two_col_blocks)
+        self.assertEqual(res2["snapped"], 3)
+        self.assertEqual(len(two_col_cards[1]["regions"]), 2)
+        self.assertEqual(two_col_cards[1]["regions"][0]["bbox"], [60.0, 750.0, 450.0, 900.0])
+        self.assertEqual(two_col_cards[1]["regions"][1]["bbox"], [550.0, 90.0, 940.0, 180.0])
+
+    def test_snap_page_to_blocks_truncation_guard_and_cross_page_preservation(self):
+        cards = [
+            {
+                "number": 4,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "前页题干内容足够长。\n（2）求当 $a=1$ 时函数 $f(x)$ 的最小值与单调区间。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [80, 760, 900, 940]}, {"page_idx": 1, "bbox": [75, 55, 905, 190]}],
+                "figures": [],
+                "_block_ids": [99],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 5,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "已知椭圆的标准方程为 $\\frac{x^2}{4}+\\frac{y^2}{3}=1$，过右焦点作直线交椭圆于两点，求弦长最大值以及三角形面积范围。",
+                "options": {},
+                "regions": [{"page_idx": 1, "bbox": [80, 230, 900, 560]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+        ]
+        page1_blocks = [
+            {
+                "seq": 101,
+                "type": "text",
+                "page_idx": 1,
+                "bbox": [80, 60, 890, 175],
+                "text": "（2）求当 a=1 时函数 f(x) 的最小值与单调区间。",
+            },
+            # Tiny stub block for Q5: MinerU missed almost all of Q5.
+            {"seq": 102, "type": "text", "page_idx": 1, "bbox": [80, 235, 220, 265], "text": "5. 已知椭圆"},
+        ]
+        res = fast.snap_page_to_blocks(cards, 1, page1_blocks)
+        # Card 4 snapped on page 1 while preserving page 0 region and block_id 99.
+        self.assertEqual(res["snapped"], 1)
+        self.assertEqual(cards[0]["regions"][0], {"page_idx": 0, "bbox": [80, 760, 900, 940]})
+        self.assertEqual(cards[0]["regions"][1], {"page_idx": 1, "bbox": [80.0, 60.0, 890.0, 175.0]})
+        self.assertEqual(cards[0]["_block_ids"], [99, 101])
+        # Card 5 hit truncation guardrail: kept pure-vision region & flagged yellow without reread.
+        self.assertEqual(cards[1]["regions"][0]["bbox"], [80, 230, 900, 560])
+        self.assertIn("版面块覆盖不全，保留视觉题框", cards[1]["_audit_flags"])
+        self.assertFalse(fast.needs_reread(cards[1]))
+
+    def test_snap_page_to_blocks_rescues_option_images_and_stem_figure(self):
+        cards = [
+            {
+                "number": 1,
+                "section": "一、选择题",
+                "question_type": "single_choice",
+                "stem": "下列函数图象正确的是（ ）。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [70, 70, 920, 320]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+            {
+                "number": 2,
+                "section": "",
+                "question_type": "free_response",
+                "stem": "如图，在三角形 $ABC$ 中，求边长。",
+                "options": {},
+                "regions": [{"page_idx": 0, "bbox": [70, 360, 920, 560]}],
+                "figures": [],
+                "_fast_source": "vision",
+            },
+        ]
+        blocks = [
+            {
+                "seq": 1,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 80, 900, 125],
+                "text": "1. 下列函数图象正确的是（ ）。",
+            },
+            {"seq": 2, "type": "text", "page_idx": 0, "bbox": [85, 160, 110, 180], "text": "A."},
+            {"seq": 3, "type": "image", "page_idx": 0, "bbox": [115, 135, 300, 220], "text": ""},
+            {"seq": 4, "type": "text", "page_idx": 0, "bbox": [520, 160, 545, 180], "text": "B."},
+            {"seq": 5, "type": "image", "page_idx": 0, "bbox": [550, 135, 740, 220], "text": ""},
+            {
+                "seq": 6,
+                "type": "text",
+                "page_idx": 0,
+                "bbox": [80, 370, 560, 440],
+                "text": "2. 如图，在三角形 ABC 中，求边长。",
+            },
+            {"seq": 7, "type": "image", "page_idx": 0, "bbox": [610, 365, 880, 520], "text": ""},
+        ]
+        res = fast.snap_page_to_blocks(cards, 0, blocks)
+        self.assertEqual(res["snapped"], 2)
+        self.assertEqual(
+            [(f["slot"], f["bbox"]) for f in cards[0]["figures"]],
+            [("A", [115.0, 135.0, 300.0, 220.0]), ("B", [550.0, 135.0, 740.0, 220.0])],
+        )
+        self.assertEqual(cards[1]["figures"], [{"page_idx": 0, "slot": "stem", "bbox": [610.0, 365.0, 880.0, 520.0]}])
+        self.assertEqual(cards[1]["regions"][0]["bbox"], [80.0, 365.0, 880.0, 520.0])
+
+    def test_vision_then_snap_commits_cards_even_when_scan_only_mineru_failed(self):
+        Block.objects.filter(paper=self.paper).delete()
+        Paper.objects.filter(pk=self.paper.pk).update(
+            status=Paper.Status.PARSING,
+            processing_plan={**(self.paper.processing_plan or {}), "mode": "mineru", "scan_only": True},
+        )
+        page1 = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[85, 125, 895, 245]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+
+        def responder(prompt, *args, **kwargs):
+            if "第 2/2 页" in prompt:
+                Paper.objects.filter(pk=self.paper.pk).update(status=Paper.Status.FAILED, error="MinerU 401")
+                return page1
+            return self.vision_page_zero()
+
+        self.request.side_effect = responder
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.paper.refresh_from_db()
+        self.assertEqual(self.paper.status, Paper.Status.READY)
+        self.assertEqual(self.paper.questions.count(), 3)
+        self.assertTrue(any("MinerU 版面扫描未成功" in n for n in status["report"]["notes"]))

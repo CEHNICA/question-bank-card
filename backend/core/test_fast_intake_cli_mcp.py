@@ -6,7 +6,6 @@ import json
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +14,6 @@ if str(ROOT) not in sys.path:
 
 import tiyouju  # noqa: E402
 import tiyouju_cli  # noqa: E402
-from tiyouju import fast_intake  # noqa: E402
 from tiyouju.core import EXIT_NEEDS_USER, CliError  # noqa: E402
 
 PAPER_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -75,11 +73,11 @@ class _FastClient:
         }
         self.mineru = mineru
         self.pages = pages
-        self.questions = questions if questions is not None else [
-            _question(1, 1, "yellow", ["选项 B 可能读错"]),
-            _question(2, 2, "green"),
-            _question(3, 3, "green"),
-        ]
+        self.questions = (
+            questions
+            if questions is not None
+            else [_question(1, 1, "yellow", ["选项 B 可能读错"]), _question(2, 2, "green"), _question(3, 3, "green")]
+        )
         self.running_polls = running_polls
         self.fail_message = fail_message
         self.job = dict(job) if job else None
@@ -184,7 +182,10 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         self.assertIn("paths", tool[2]["properties"])
         self.assertIn("paper", tool[2]["properties"])
         self.assertIn("allow_cloud", tool[2]["properties"])
-        self.assertEqual(len([name for name in names if name in tiyouju.MCP_CORE_TOOL_NAMES]), len(tiyouju.MCP_CORE_TOOL_NAMES))
+        self.assertIn("strategy", tool[2]["properties"])
+        self.assertEqual(
+            len([name for name in names if name in tiyouju.MCP_CORE_TOOL_NAMES]), len(tiyouju.MCP_CORE_TOOL_NAMES)
+        )
 
     def test_cli_uploads_scan_only_starts_fast_and_returns_review_cards(self):
         client = _FastClient()
@@ -219,14 +220,46 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         self.assertIn("未自动通过或入库", text)
         self.assertIn("用时约", text)
 
-    def test_auto_parse_mode_prefers_mineru_when_available(self):
+    def test_auto_parse_mode_prefers_mineru_when_available_without_cli_double_wait(self):
         client = _FastClient(mineru=True)
-        with mock.patch.object(fast_intake, "_wait_for_blocks", return_value=True) as wait:
-            result = tiyouju_cli.cmd_fast_intake(client, self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "auto"))
+        detail_gets = 0
+        orig_get = client.get
+
+        def tracking_get(path: str, timeout: int = 30):
+            nonlocal detail_gets
+            if path == f"/api/papers/{PAPER_ID}":
+                detail_gets += 1
+            return orig_get(path, timeout)
+
+        client.get = tracking_get  # type: ignore[method-assign]
+        result = tiyouju_cli.cmd_fast_intake(client, self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "auto"))
         self.assertTrue(result["done"])
         self.assertEqual(client.uploads[0][1]["parse_mode"], "mineru")
-        wait.assert_called_once()
-        self.assertTrue(result["upload"]["blocks_ready"])
+        # Only one GET /api/papers/{id} happens inside cmd_cards AFTER completion — no pre-start wait loop.
+        self.assertEqual(detail_gets, 1)
+        self.assertEqual(client.posts[0][1]["fast_strategy"], "block_guided")
+        self.assertEqual(result["upload"]["strategy"], "block_guided")
+
+    def test_strategy_vision_then_snap_and_mineru_native_resolution(self):
+        # auto + vision_then_snap -> uploads mineru (when available), starts vision_then_snap immediately.
+        client = _FastClient(mineru=True)
+        result = tiyouju_cli.cmd_fast_intake(
+            client, self._args(str(self.pdf), "--allow-cloud", "--strategy", "vision_then_snap")
+        )
+        self.assertTrue(result["done"])
+        self.assertEqual(client.uploads[0][1]["parse_mode"], "mineru")
+        self.assertEqual(client.posts[0][1]["fast_strategy"], "vision_then_snap")
+        self.assertEqual(result["upload"]["strategy"], "vision_then_snap")
+
+        # Explicit --parse-mode mineru defaults to block_guided baseline.
+        mineru_client = _FastClient(mineru=True)
+        tiyouju_cli.cmd_fast_intake(mineru_client, self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "mineru"))
+        self.assertEqual(mineru_client.uploads[0][1]["parse_mode"], "mineru")
+        self.assertEqual(mineru_client.posts[0][1]["fast_strategy"], "block_guided")
+
+        # show_fast_intake formats vision_then_snap clearly.
+        snap_result = dict(result, fast={**result["fast"], "strategy": "vision_then_snap"})
+        self.assertIn("纯视觉+本地块校准", tiyouju_cli.show_fast_intake(snap_result))
 
     def test_missing_allow_cloud_stops_before_any_network_or_upload(self):
         client = _FastClient()
@@ -248,7 +281,15 @@ class FastIntakeCliMcpTests(unittest.TestCase):
     def test_paused_fast_job_resumes_and_other_mode_is_not_overwritten(self):
         client = _FastClient(
             pages=4,
-            job={"run": "run-old", "state": "paused", "mode": "fast", "calls": 5, "budget": 8, "progress": 1, "report": {}},
+            job={
+                "run": "run-old",
+                "state": "paused",
+                "mode": "fast",
+                "calls": 5,
+                "budget": 8,
+                "progress": 1,
+                "report": {},
+            },
         )
         result = tiyouju_cli.cmd_fast_intake(client, self._args("--paper", PAPER_ID, "--allow-cloud"))
         self.assertTrue(result["done"])
@@ -259,7 +300,15 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         self.assertEqual(body["budget"], 13)
 
         other = _FastClient(
-            job={"run": "run-cut", "state": "paused", "mode": "cut_only", "calls": 1, "budget": 8, "progress": 1, "report": {}},
+            job={
+                "run": "run-cut",
+                "state": "paused",
+                "mode": "cut_only",
+                "calls": 1,
+                "budget": 8,
+                "progress": 1,
+                "report": {},
+            }
         )
         with self.assertRaises(CliError) as caught:
             tiyouju_cli.cmd_fast_intake(other, self._args("--paper", PAPER_ID, "--allow-cloud"))
@@ -278,7 +327,16 @@ class FastIntakeCliMcpTests(unittest.TestCase):
 
     def test_paused_result_is_not_done_and_can_be_polled_again(self):
         client = _FastClient(
-            job={"run": "run-p", "state": "paused", "mode": "fast", "calls": 1, "budget": 12, "progress": 1, "report": {}, "message": "等待续跑"},
+            job={
+                "run": "run-p",
+                "state": "paused",
+                "mode": "fast",
+                "calls": 1,
+                "budget": 12,
+                "progress": 1,
+                "report": {},
+                "message": "等待续跑",
+            }
         )
         # paused fast 会先自动 resume；这里模拟 POST 后再次进入 paused（轮询拿到 paused）。
         client.post = lambda path, body, timeout=30: client._state()  # type: ignore[method-assign]
@@ -290,7 +348,16 @@ class FastIntakeCliMcpTests(unittest.TestCase):
 
     def test_existing_done_paper_returns_cards_without_restarting(self):
         client = _FastClient(
-            job={"run": "run-done", "state": "done", "mode": "fast", "calls": 4, "budget": 12, "progress": 2, "report": _fast_report(), "_count": 3},
+            job={
+                "run": "run-done",
+                "state": "done",
+                "mode": "fast",
+                "calls": 4,
+                "budget": 12,
+                "progress": 2,
+                "report": _fast_report(),
+                "_count": 3,
+            }
         )
         result = tiyouju_cli.cmd_fast_intake(client, self._args("--paper", PAPER_ID, "--allow-cloud"))
         self.assertTrue(result["done"])
@@ -298,13 +365,14 @@ class FastIntakeCliMcpTests(unittest.TestCase):
         self.assertEqual(result["summary"]["total"], 3)
 
     def test_mcp_fast_intake_paper_dispatches_and_requires_explicit_cloud_consent(self):
-        client = _FastClient()
+        client = _FastClient(mineru=True)
         result, images = tiyouju.mcp_call(
-            client, "fast_intake_paper", {"paths": [str(self.pdf)], "allow_cloud": True}
+            client, "fast_intake_paper", {"paths": [str(self.pdf)], "allow_cloud": True, "strategy": "vision_then_snap"}
         )
         self.assertEqual(images, [])
         self.assertTrue(result["done"])
         self.assertEqual(client.posts[0][1]["mode"], "fast")
+        self.assertEqual(client.posts[0][1]["fast_strategy"], "vision_then_snap")
         with self.assertRaises(CliError) as caught:
             tiyouju.mcp_call(client, "fast_intake_paper", {"paths": [str(self.pdf)]})
         self.assertEqual(caught.exception.code, EXIT_NEEDS_USER)

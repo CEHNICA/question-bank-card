@@ -5,7 +5,13 @@
 
 **容错**：单页整页直出解析失败时，只用同页带错误说明的提示重试 1 次；仍失败就只对该页回退现有的分区识读兜底，同批其它已读成功的页不受影响，成功页会立即写入 `progress`。纯视觉跨页不知道上页末题号时，模型可把续题写成 `continued=true`、`number=0`，系统会把它并入上页末题并加核对提示；续题号对不上也只降级合并并提示，不再让整卷失败。
 
-**版面块**：上传后如果试卷正在用 MinerU 扫描，会最多等约 25 秒拿版面块；每批页面开始前会重新读取已落库的块。扫描失败或等待超时就按纯视觉直出，不会卡住任务（`fast.pages[*].source` 会标明 `block` / `vision` / `ai_fallback`）。
+**版面块与等待规则**：CLI/MCP 侧不再先空等 MinerU（已消除 CLI + 后端双等待），是否等待版面块由模式和策略唯一决定：
+- `--parse-mode native`：不调用也不等待 MinerU；有本地 PDF 文字层用块，纯照片/扫描件 0 秒等待直接纯视觉直出。
+- `--parse-mode mineru`：明确跑 MinerU，默认走 `block_guided` 策略，**仅后端单次等待**最多约 50 秒拿块后走块引导（最准基线）；扫描失败或超时立即退出等待改纯视觉。
+- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；默认策略在混合流程通过真机验收前仍保持 `block_guided`。
+- `--strategy vision_then_snap`（混合提速策略）：**0 秒等待**，上传后立即纯视觉整页识读（MinerU 后台并行扫描）；哪批页完成时 MinerU 块已落库，就只做**本地几何/文本对齐吸附**，把题框、配图框和块归属校准到 MinerU 块上，**不重新调用模型改写文字**；整批块晚到、部分页有块、全部无块和已有块续跑均自动适配。边界不确定或命中混合块时会写 notes 并标黄卡（不额外触发模型重读）。
+
+每页最终来源记在 `fast.pages[*].source`（`block` / `vision` / `vision_snapped` / `ai_fallback`）。
 
 CLI 直接看本篇：`tiyouju skill --topic fast`；MCP 用 `skill_guide(topic="fast")`。
 CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
@@ -17,7 +23,7 @@ CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
 - **只生成待核对题卡**：`fast-intake` / `fast_intake_paper` 不会自动 `approve`，也不会自动 `publish` 入库。核对完、并按与用户的约定确认后，才做收尾。
 - 一份资料有题卡后不会重复跑；已暂停/失败的 fast 任务会自动续跑；同一份试卷的其它录题任务不会覆盖。
 - 单次页数上限以接口 `max_pages` 为准（默认 40 页），超了请让用户拆分后分卷处理。
-- `--parse-mode auto`：服务端配置了 MinerU 就优先 `mineru` 用版面块引导；没有配置/不可用时走 `native`（本地文字层，扫描件即纯视觉整页兜底）。也可以显式 `--parse-mode native` 或 `mineru`。
+- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；可配合 `--strategy vision_then_snap`（零等待纯视觉 + 块到后本地校准题框）或 `--strategy block_guided`（后端单次等块 + 块引导）。显式 `--parse-mode native` 不等块走纯视觉/本地文字层，`--parse-mode mineru` 走等块 + 块引导基线。
 
 ## CLI 一条命令
 
@@ -25,6 +31,9 @@ CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
 # 照片/PDF 直接整页直出（必须带 --allow-cloud）
 tiyouju fast-intake 01.jpg 02.jpg 03.jpg 04.jpg --allow-cloud --json
 tiyouju fast-intake 卷子.pdf --allow-cloud --json
+
+# 混合提速模式：0 秒等待立即纯视觉，MinerU 块落库后本地校准题框与配图
+tiyouju fast-intake 01.jpg 02.jpg 03.jpg 04.jpg --strategy vision_then_snap --allow-cloud --json
 
 # 教材/讲义加 --book；本地已有文字层或 MinerU 不可用时可显式 native
 tiyouju fast-intake 讲义.pdf --book --parse-mode native --allow-cloud --json
@@ -34,7 +43,7 @@ tiyouju fast-intake --paper <试卷编号> --allow-cloud --json
 tiyouju fast-intake --paper <试卷编号> --allow-cloud --budget 40 --json
 ```
 
-常用参数：`--paper`（已有试卷编号/latest/名字片段，与文件二选一）、`--book`、`--parse-mode auto|native|mineru`、`--allow-cloud`（必需）、`--budget 1..200`（调用上限，默认按页数估算）、`--timeout 秒`（默认 900，超时返回 `done:false`，再运行同一条 `--paper` 命令可继续等）。
+常用参数：`--paper`（已有试卷编号/latest/名字片段，与文件二选一）、`--book`、`--parse-mode auto|native|mineru`、`--strategy auto|block_guided|vision_then_snap`、`--allow-cloud`（必需）、`--budget 1..200`（调用上限，默认按页数估算）、`--timeout 秒`（默认 900，超时返回 `done:false`，再运行同一条 `--paper` 命令可继续等）。
 
 ## MCP 调用
 
@@ -56,7 +65,8 @@ tiyouju fast-intake --paper <试卷编号> --allow-cloud --budget 40 --json
 | `done` / `stage` | 是否完成；未完成时 `stage` 为 `queued`、`running`、`paused` 等 |
 | `elapsed_seconds` | 本次调用从开始到返回的墙钟秒数 |
 | `job` | 任务状态、`calls`/`budget`、`progress`、`message` |
-| `fast.strategy` | `block_guided`（块引导）/ `mixed`（块+视觉）/ `vision_fallback`（纯视觉兜底） |
+| `fast.strategy` | `block_guided`（块引导）/ `vision_then_snap`（纯视觉+本地块校准）/ `mixed`（块+视觉）/ `vision_fallback`（纯视觉兜底） |
+| `fast.snapped_pages` | `vision_then_snap` 下完成本地块校准的页码列表（从 0 起） |
 | `fast.flagged` | **优先核对**的题号与疑点 flags |
 | `fast.reread` | 黄卡局部放大重读记录（最多 6 题；`result` 为 `accepted` / `same` / `kept` / `diff` / `rejected`） |
 | `summary` / `cards` | 题卡汇总与待核对题卡列表；`todo_numbers` 是黄卡题号 |
@@ -76,7 +86,7 @@ MCP 对应：`list_cards(filter="todo")`、`show_card(cards=[...])`、`batch_fix
 ## 结果怎么核（质量关）
 
 1. **先读 `fast.flagged`**：`flags` 里可能是选项/公式/配图/题型/空格等疑点；这些题优先对照原卷。
-2. **看策略**：`block_guided` 通常边界最干净；`vision_fallback` 说明没用版面块，题界和公式要更仔细看原图；`mixed` 表示部分页回退。`fast.pages` 里单页的 `retried: true` 表示该页重试过一次，`fallback: true` / `source: ai_fallback` 表示该页最终用了分区识读兜底；出现这些标记时请重点核对该页题界。若提示里出现“块X同时被第…题引用，题框会重叠”，说明该版面块混合了相邻两题，题卡已保留但题框需按原卷核对。
+2. **看策略**：`block_guided` 边界最稳；`vision_then_snap` 纯视觉先跑、MinerU 块到后本地校准题框与配图（`fast.pages[*].source` 为 `vision_snapped`），若出现“未匹配版面块/版面块覆盖不全/混合版面块重叠”黄卡提示需按原卷核对题框；`vision_fallback` 说明没用版面块，题界和公式要更仔细看原图；`mixed` 表示部分页回退。`fast.pages` 里单页的 `retried: true` 表示该页重试过一次，`fallback: true` / `source: ai_fallback` 表示该页最终用了分区识读兜底；出现这些标记时请重点核对该页题界。若提示里出现“块X同时被第…题引用”或“同时匹配第…题，题框会重叠”，说明该版面块混合了相邻两题，题卡已保留但题框需按原卷核对。
 3. **看 `fast.reread`**：黄卡重读只做保守合并——有旁证或能减少实质疑点才会改，`diff/rejected` 的记录要人工对原图确认，`same` 表示重读一致。
 4. `todo_numbers` 非空时先用 `cards --filter todo` 逐题看；不要因为摘要写着「无黄卡」就跳过原卷核对。
 5. **改字一次成型**：一次写全 `fix_all.json` 用 `batch-fix` 提交；配图判定/清稿按需做，不要整页清稿（AI 容易改错公式）。
