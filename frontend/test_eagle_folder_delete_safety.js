@@ -169,10 +169,11 @@ test("删除资料文件夹安全行为", async (t) => {
     assert.equal(ctx.els.deleteConfirmOption.checked, false);
   });
 
-  await t.test("4. movePaperToTrash 默认只归档资料，不调用 withdraw-batch；显式删题才下架", async () => {
+  await t.test("4. movePaperToTrash 默认只归档资料并标记 folder_hidden，不调用 withdraw-batch；显式删题才下架", async () => {
     const ctx = createDeleteHarness();
     await ctx.movePaperToTrash("p1", { deleteQuestions: false });
     assert.deepEqual(ctx.calls.map((c) => c.url), ["/api/papers/p1/archive"]);
+    assert.equal(ctx.calls[0].body.folder_hidden, true);
     assert.deepEqual(ctx.qMapStore, {});
     ctx.calls.length = 0;
     await ctx.movePaperToTrash("p1", { deleteQuestions: true });
@@ -180,18 +181,37 @@ test("删除资料文件夹安全行为", async (t) => {
       "/api/papers/p1/archive",
       "/api/library/withdraw-batch",
     ]);
+    assert.equal(ctx.calls[0].body.folder_hidden, true);
     assert.deepEqual(ctx.qMapStore.p1, ["q1", "q2"]);
   });
 
-  await t.test("5. executeBatchFolderTrash 也只有 deleteQuestions=true 才批量下架", async () => {
+  await t.test("5. executeBatchFolderTrash 也只有 deleteQuestions=true 才批量下架，且归档带 folder_hidden", async () => {
     const ctx = createDeleteHarness();
     await ctx.executeBatchFolderTrash({ paperIds: ["p1"], deleteQuestions: false });
     assert.deepEqual(ctx.calls.map((c) => c.url), ["/api/papers/p1/archive"]);
+    assert.equal(ctx.calls[0].body.folder_hidden, true);
     ctx.calls.length = 0;
     await ctx.executeBatchFolderTrash({ paperIds: ["p1"], deleteQuestions: true });
     assert.deepEqual(ctx.calls.map((c) => c.url), [
       "/api/papers/p1/archive",
       "/api/library/withdraw-batch",
     ]);
+    assert.equal(ctx.calls[0].body.folder_hidden, true);
+  });
+
+  await t.test("6. mapPaperApiItemToModel 把 folder_hidden 映射为 folderHidden", () => {
+    const ctx = {};
+    vm.runInNewContext(fnBody("mapPaperApiItemToModel"), ctx);
+    const hidden = ctx.mapPaperApiItemToModel({
+      id: "p1", name: "隐藏教材", material_type: "book", archived: true, folder_hidden: true,
+      counts: { total: 3, published: 2 }, created_at: "2026-12-23T00:00:00Z",
+    });
+    assert.equal(hidden.folderHidden, true);
+    assert.equal(hidden.entryArchived, true);
+    const visible = ctx.mapPaperApiItemToModel({
+      id: "p2", filename: "x.pdf", material_type: "exam", archived: false, folder_hidden: false,
+      counts: { total: 1, published: 1 }, created_at: "2026-12-23T00:00:00Z",
+    });
+    assert.equal(visible.folderHidden, false);
   });
 });

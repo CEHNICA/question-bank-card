@@ -190,6 +190,29 @@ test("PR #55：回收站改版 + 随资料归档文件夹归位与防散落根�
     assert.deepEqual(Array.from(childMap.get("book:b_restored") || [], (x) => x.id), ["uf_ch1"]);
   });
 
+  await t.test("2b. 删除资料文件夹（folderHidden=true）后即使题目仍在库，也视为已移出书架且章节夹收进原资料已归档", () => {
+    const folders = [
+      { id: "uf_ch1", name: "第1章", parentId: "book:b_hidden", questionIds: [] },
+      { id: "uf_root", name: "普通自建夹", parentId: null, questionIds: ["q_live"] },
+    ];
+    const h = createRecycleHarness({
+      papersData: [
+        {
+          id: "b_hidden", name: "已删除文件夹的教材", materialType: "book",
+          entryArchived: true, archived: true, folderHidden: true, published: 2,
+        },
+      ],
+      userFolders: folders,
+    });
+    assert.equal(h.ctx.isActiveSystemFolderParentId("book:b_hidden"), false);
+    const { childMap } = h.ctx.buildUserFolderChildMap(folders);
+    assert.deepEqual(Array.from(childMap.get("__detached__") || [], (x) => x.id), ["uf_ch1"]);
+    const roots = h.ctx.getFolderTreeRoots();
+    const foldersSection = roots.find((r) => r.id === "section:folders");
+    assert.equal(foldersSection.folderCount, 2, "隐藏的资料文件夹不应计入文件夹总数（只算 2 个自建夹）");
+    assert.ok(!foldersSection.children.some((c) => c.id === "book:b_hidden"));
+  });
+
   await t.test("3. 回收站「文件夹」分类按资料聚合随资料归档的文件夹簇（支持明细加载前先占位）", () => {
     const folders = [
       { id: "uf_ch1", name: "第1章", parentId: "book:b1", questionIds: [] },

@@ -1,5 +1,6 @@
 """Archive/restore affects visibility, never reviewed content or source history."""
 
+import json
 import tempfile
 import uuid
 from pathlib import Path
@@ -35,10 +36,10 @@ class PaperArchiveRestoreTests(TestCase):
         self.paper.source_path = str(self.source)
         self.paper.save(update_fields=["source_path"])
 
-    def post(self, action, paper=None):
+    def post(self, action, paper=None, payload=None):
         return self.client.post(
             f"/api/papers/{(paper or self.paper).pk}/{action}",
-            data="{}",
+            data=json.dumps(payload if payload is not None else {}),
             content_type="application/json",
             HTTP_X_QB_REQUEST="1",
         )
@@ -100,6 +101,7 @@ class PaperArchiveRestoreTests(TestCase):
         archived = self.post("archive")
         self.assertEqual(archived.status_code, 200, archived.content)
         self.assertTrue(archived.json()["archived"])
+        self.assertFalse(archived.json()["folder_hidden"], "普通录入归档不应隐藏题库文件夹")
         self.assertEqual(self.client.get("/api/papers").json()["papers"], [])
         viewed = self.client.get(f"/api/papers/{self.paper.pk}")
         self.assertEqual(viewed.status_code, 200, viewed.content)
@@ -116,6 +118,39 @@ class PaperArchiveRestoreTests(TestCase):
             self.assertEqual(list(model.objects.filter(paper=self.paper).values()), rows, model.__name__)
         self.assertEqual(self.source.read_bytes(), b"immutable synthetic original")
         self.assertEqual(self.client.get("/api/papers").json()["papers"][0]["id"], str(self.paper.pk))
+
+    def test_folder_hidden_archive_hides_folder_and_restore_brings_it_back(self):
+        archived = self.post("archive", payload={"folder_hidden": True})
+        self.assertEqual(archived.status_code, 200, archived.content)
+        self.assertTrue(archived.json()["archived"])
+        self.assertTrue(archived.json()["folder_hidden"])
+        self.assertTrue(archived.json()["paper"]["folder_hidden"])
+        self.paper.refresh_from_db()
+        self.assertTrue(self.paper.archived)
+        self.assertTrue(self.paper.folder_hidden)
+
+        slim = {p["id"]: p for p in self.client.get("/api/papers?archived=1&slim=1").json()["papers"]}
+        self.assertTrue(slim[str(self.paper.pk)]["folder_hidden"])
+        detail = self.client.get(f"/api/papers/{self.paper.pk}").json()["paper"]
+        self.assertTrue(detail["folder_hidden"])
+
+        restored = self.post("restore")
+        self.assertEqual(restored.status_code, 200, restored.content)
+        self.assertTrue(restored.json()["restored"])
+        self.assertFalse(restored.json()["folder_hidden"])
+        self.assertFalse(restored.json()["paper"]["folder_hidden"])
+        self.paper.refresh_from_db()
+        self.assertFalse(self.paper.archived)
+        self.assertFalse(self.paper.folder_hidden)
+
+    def test_restore_clears_folder_hidden_even_if_archived_flag_was_cleared(self):
+        self.paper.folder_hidden = True
+        self.paper.save(update_fields=["folder_hidden"])
+        restored = self.post("restore")
+        self.assertEqual(restored.status_code, 200, restored.content)
+        self.assertTrue(restored.json()["restored"])
+        self.paper.refresh_from_db()
+        self.assertFalse(self.paper.folder_hidden)
 
     def test_restore_is_idempotent_and_does_not_resume_failed_or_pending_reads(self):
         self.paper.archived = True

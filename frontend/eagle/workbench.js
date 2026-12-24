@@ -3960,6 +3960,8 @@
         materialType: p.material_type || 'exam',
         // 录入归档只影响录入列表；题库文件夹仍要能点开已入库题
         entryArchived: Boolean(p.archived),
+        // 删除资料文件夹只隐藏左侧节点，题目与来源资料仍保留
+        folderHidden: Boolean(p.folder_hidden),
         createdAt: new Date(p.created_at || Date.now()),
         latestPublishedAt: p.latest_published_at || null,
         createdStr: (p.created_at || '').slice(0, 10),
@@ -6960,7 +6962,7 @@
       let targetNodeId = '';
       let targetLabel = q.source || '';
       const overrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
-      const matchedDoc = papersData.find(p => (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
+      const matchedDoc = papersData.find(p => !p.folderHidden && (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
       if (matchedDoc) {
         const isBook = (matchedDoc.materialType || 'exam') === 'book';
         if (isBook && typeof resolveQuestionTextbookLeafInfo === 'function' && typeof navigateToInspectorBookTarget === 'function') {
@@ -7064,7 +7066,7 @@
       }
       const publishedDocIds = new Set();
       for (const p of papersData) {
-        if (p && (p.published || 0) > 0) publishedDocIds.add(String(p.id));
+        if (p && !p.folderHidden && (p.published || 0) > 0) publishedDocIds.add(String(p.id));
       }
       for (const docId of Object.keys(overrides)) {
         if (!publishedDocIds.has(docId)) continue;
@@ -7099,12 +7101,14 @@
           ? readDocFolderOverridesCached()
           : (typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {});
         for (const p of papersData) {
-          if ((p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides)) {
+          if (!p.folderHidden && (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides)) {
             return false;
           }
         }
         // 兜底：若题目带 documentId 但对应试卷信息尚未载入且未被手动移出，则不视为未分类
         if (q.documentId) {
+          const sourceDoc = papersData.find(p => String(p.id) === String(q.documentId));
+          if (sourceDoc && sourceDoc.folderHidden) return true;
           const ov = overrides[String(q.documentId)];
           const isRemoved = ov && (ov._removedSet ? ov._removedSet.has(idStr) : (Array.isArray(ov.removed) && ov.removed.includes(idStr)));
           if (!isRemoved) return false;
@@ -9805,7 +9809,7 @@
     function questionFolderNodeId(q) {
       if (!q) return '';
       const overrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
-      const matchedDoc = papersData.find(p => (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
+      const matchedDoc = papersData.find(p => !p.folderHidden && (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
       if (matchedDoc) {
         const isBook = (matchedDoc.materialType || 'exam') === 'book';
         return (isBook ? 'book:' : 'paper:') + matchedDoc.id;
@@ -10262,7 +10266,7 @@
       });
 
       // 1. 所属试卷 / 教材文件夹胶囊（仅展示最末级名，鼠标悬停提示完整层级路径）
-      const matchedDocs = papersData.filter(p => (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
+      const matchedDocs = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && isQuestionInDocFolder(q, p.id, overrides));
       const docPills = [];
       matchedDocs.forEach(p => {
         const isBook = (p.materialType || 'exam') === 'book';
@@ -10294,9 +10298,10 @@
 
       // 兜底：当题目携带 documentId 但未匹配到已加载的 papersData 条目，且未被手动移出时，展示来源试卷最末级名
       if (!matchedDocs.length && q.documentId) {
+        const sourceDoc = papersData.find(p => String(p.id) === String(q.documentId));
         const ov = overrides[String(q.documentId)];
         const isRemoved = ov && Array.isArray(ov.removed) && ov.removed.includes(qidStr);
-        if (!isRemoved && q.source) {
+        if (!isRemoved && q.source && !(sourceDoc && sourceDoc.folderHidden)) {
           const sec = String(q.section || '').trim();
           const leafLabel = sec || q.source;
           const fullPath = sec ? `${q.source} / ${sec}` : q.source;
@@ -12077,6 +12082,7 @@
         // 若资料被整体删除进回收站（entryArchived=true 且无已发布题）则收进「原资料已归档」。
         return papersData.some(p => {
           if (String(p.id) !== docId) return false;
+          if (p.folderHidden) return false;
           const isArchivedDoc = p.entryArchived === true || p.archived === true || p.archived === 1;
           return !isArchivedDoc || (p.published || 0) > 0;
         });
@@ -12641,7 +12647,7 @@
       const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:papers';
       const list = (preloaded && preloaded.docsByEffectiveParent && !includeAll)
         ? (preloaded.docsByEffectiveParent.get(targetParent) || []).filter(p => (p.materialType || 'exam') !== 'book')
-        : papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
+        : papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
       if (!list.length) return [];
       const overrides = (preloaded && preloaded.overrides)
         || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
@@ -12821,7 +12827,7 @@
         const targetDocId = rawPid.slice(rawPid.indexOf(':') + 1);
         if (targetDocId && targetDocId !== String(docId)) {
           const docs = typeof papersData !== 'undefined' ? papersData : [];
-          const targetDoc = docs.find(p => String(p.id) === targetDocId && (p.published || 0) > 0);
+          const targetDoc = docs.find(p => String(p.id) === targetDocId && !p.folderHidden && (p.published || 0) > 0);
           if (targetDoc) return ((targetDoc.materialType || 'exam') === 'book' ? 'book:' : 'paper:') + targetDoc.id;
         }
       }
@@ -12941,7 +12947,7 @@
       if (!isCustom && typeof getEffectiveDocParentId === 'function' && typeof papersData !== 'undefined') {
         const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
         papersData.forEach(p => {
-          if (!p || (p.published || 0) <= 0) return;
+          if (!p || p.folderHidden || (p.published || 0) <= 0) return;
           const mtype = p.materialType || 'exam';
           const eff = getEffectiveDocParentId(p.id, mtype, list, placements);
           const docNodeId = (mtype === 'book' ? 'book:' : 'paper:') + p.id;
@@ -13317,7 +13323,7 @@
         const placements = (preloadedContext && preloadedContext.placements)
           || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
         papersData.forEach(p => {
-          if (!p || (p.published || 0) <= 0 || String(p.id) === key) return;
+          if (!p || p.folderHidden || (p.published || 0) <= 0 || String(p.id) === key) return;
           const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', foldersList, placements);
           if (eff === ('paper:' + key) || eff === ('book:' + key)) {
             collectDocFolderQuestionIds(p.id, overrides, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
@@ -13718,7 +13724,7 @@
       const docs = typeof papersData !== 'undefined' ? papersData : [];
       if (typeof getEffectiveDocParentId === 'function') {
         docs.forEach(p => {
-          if (!p || (p.published || 0) <= 0) return;
+          if (!p || p.folderHidden || (p.published || 0) <= 0) return;
           const mtype = p.materialType || 'exam';
           const docNodeId = (mtype === 'book' ? 'book:' : 'paper:') + p.id;
           if (docNodeId === excludeTreeId) return;
@@ -13829,7 +13835,7 @@
       });
       if (typeof getEffectiveDocParentId === 'function') {
         docs.forEach(p => {
-          if (!p || (p.published || 0) <= 0) return;
+          if (!p || p.folderHidden || (p.published || 0) <= 0) return;
           const mtype = p.materialType || 'exam';
           const docNodeId = (mtype === 'book' ? 'book:' : 'paper:') + p.id;
           const eff = getEffectiveDocParentId(p.id, mtype, list, placements);
@@ -13985,7 +13991,7 @@
         const placements = (preloadedContext && preloadedContext.placements)
           || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
         papersData.forEach(p => {
-          if (!p || (p.published || 0) <= 0) return;
+          if (!p || p.folderHidden || (p.published || 0) <= 0) return;
           const docKey = 'doc:' + p.id;
           if (visited.has(docKey)) return;
           const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', list, placements);
@@ -14425,7 +14431,7 @@
     function assignTextbookChapters(preloaded = null) {
       textbookChapterOf.clear();
       textbookSectionOf.clear();
-      const books = papersData.filter(p => (p.materialType || 'exam') === 'book' && (p.published || 0) > 0);
+      const books = papersData.filter(p => !p.folderHidden && (p.materialType || 'exam') === 'book' && (p.published || 0) > 0);
       if (!books.length) return;
       let byDocId = preloaded && preloaded.questionsByDocId;
       if (!byDocId) {
@@ -14536,7 +14542,7 @@
       const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:books';
       const books = (preloaded && preloaded.docsByEffectiveParent && !includeAll)
         ? (preloaded.docsByEffectiveParent.get(targetParent) || []).filter(p => (p.materialType || 'exam') === 'book')
-        : papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
+        : papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
       if (!books.length) return [];
       const overrides = (preloaded && preloaded.overrides)
         || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
@@ -14892,7 +14898,7 @@
       const hasEff = typeof getEffectiveDocParentId === 'function';
       for (let i = 0; i < docsList.length; i++) {
         const p = docsList[i];
-        if (!p || (p.published || 0) <= 0) continue;
+        if (!p || p.folderHidden || (p.published || 0) <= 0) continue;
         const mtype = p.materialType || 'exam';
         const eff = hasEff ? getEffectiveDocParentId(p.id, mtype, foldersList, placements) : (mtype === 'book' ? 'group:books' : 'group:papers');
         let bucket = docsByEffectiveParent.get(eff);
@@ -15097,7 +15103,7 @@
         });
       }
 
-      const allPublishedDocsCount = papersData.filter(p => (p.published || 0) > 0).length;
+      const allPublishedDocsCount = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0).length;
       const totalFolderCount = ((treePreload && treePreload.foldersList) ? treePreload.foldersList.length : readUserFolders().length) + allPublishedDocsCount;
       roots.push({
         id: 'section:folders',
@@ -15907,8 +15913,8 @@
       const rootUserHtml = buildPickerFolderRowsHtml(list, '__root__', 0, excluded, false, movedId, kw, pickerPreload);
       html += rootUserHtml;
 
-      const exams = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
-      const books = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
+      const exams = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
+      const books = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
       const overrides = (pickerPreload && pickerPreload.overrides) || readDocFolderOverrides();
       const bookTreeNodes = (!isMove && typeof buildTextbookTreeNodes === 'function')
         ? buildTextbookTreeNodes(null, pickerPreload ? { includeAllBooks: true, _preloaded: pickerPreload } : { includeAllBooks: true })

@@ -723,6 +723,7 @@ def paper_json(
         "status": paper.status,
         "material_type": paper.material_type,
         "archived": paper.archived,
+        "folder_hidden": paper.folder_hidden,
         "layout_revision": paper.layout_revision,
         "layout_page_epoch": paper.layout_page_epoch,
         "status_label": "额度不足，已暂停"
@@ -1657,6 +1658,7 @@ def _paper_list_signatures(rows: list[Paper]) -> dict[uuid.UUID, str]:
             paper.progress,
             paper.total,
             paper.archived,
+            paper.folder_hidden,
             paper.task_name,
             paper.filename,
             paper.kind,
@@ -1706,6 +1708,7 @@ def _build_slim_papers(rows: list[Paper]) -> list[dict]:
             "status": paper.status,
             "material_type": paper.material_type,
             "archived": paper.archived,
+            "folder_hidden": paper.folder_hidden,
             "created_at": paper.created_at.isoformat(),
             "latest_published_at": latest_pub[paper.id].isoformat() if latest_pub.get(paper.id) else None,
             "counts": {"total": q_counts.get(paper.id, 0), "published": pub_counts.get(paper.id, 0)},
@@ -2487,9 +2490,15 @@ def paper_archive(request, paper_id):
     if paper.status in {Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING}:
         return _error("任务正在处理中，完成或失败后再归档")
     # 回收站题卡跟着卷一起归档，不挡收起；恢复归档后仍可从题卡回收站找回。
+    payload = _body(request) or {}
+    hide_folder = bool(payload.get("folder_hidden"))
     paper.archived = True
-    paper.save(update_fields=["archived", "updated_at"])
-    return JsonResponse({"paper": paper_json(paper), "archived": True})
+    if hide_folder:
+        paper.folder_hidden = True
+        paper.save(update_fields=["archived", "folder_hidden", "updated_at"])
+    else:
+        paper.save(update_fields=["archived", "updated_at"])
+    return JsonResponse({"paper": paper_json(paper), "archived": True, "folder_hidden": paper.folder_hidden})
 
 
 @csrf_exempt
@@ -2501,11 +2510,12 @@ def paper_restore(request, paper_id):
     if rejected:
         return rejected
     paper = get_object_or_404(Paper, pk=paper_id)
-    restored = paper.archived
+    restored = paper.archived or paper.folder_hidden
     if restored:
         paper.archived = False
-        paper.save(update_fields=["archived", "updated_at"])
-    return JsonResponse({"paper": paper_json(paper), "archived": False, "restored": restored})
+        paper.folder_hidden = False
+        paper.save(update_fields=["archived", "folder_hidden", "updated_at"])
+    return JsonResponse({"paper": paper_json(paper), "archived": False, "folder_hidden": False, "restored": restored})
 
 
 _PAPER_DETAIL_CACHE: dict[str, tuple[str, bytes]] = {}

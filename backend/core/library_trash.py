@@ -105,6 +105,7 @@ def _paper_json(paper: Paper, counts: dict) -> dict:
         "material_type": paper.material_type,
         "materialType": paper.material_type,
         "archived": True,
+        "folder_hidden": bool(paper.folder_hidden),
         "archived_at": archived_at,
         "archivedAt": archived_at,
         "published": counts.get("published", 0),
@@ -147,7 +148,7 @@ def _archived_paper_rows() -> list[dict]:
     # 几百 KB 的 JSON，回收站一个字节都用不上。
     papers = list(
         Paper.objects.filter(archived=True)
-        .only("id", "task_name", "filename", "material_type", "archived", "updated_at")
+        .only("id", "task_name", "filename", "material_type", "archived", "folder_hidden", "updated_at")
         .order_by("-updated_at")
     )
     counts = _paper_counts([paper.pk for paper in papers])

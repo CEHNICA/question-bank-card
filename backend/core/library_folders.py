@@ -699,7 +699,9 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
         doc_types = {str(pid): str(mtype) for pid, mtype in Paper.objects.order_by().values_list("id", "material_type")}
     else:
         all_papers = list(
-            Paper.objects.only("id", "material_type", "task_name", "filename", "status").order_by("-created_at")
+            Paper.objects.only("id", "material_type", "task_name", "filename", "status", "folder_hidden").order_by(
+                "-created_at"
+            )
         )
         doc_types = {str(p.pk): str(p.material_type) for p in all_papers}
         paper_by_id = {str(p.pk): p for p in all_papers}
@@ -805,7 +807,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
 
     def build_placed_doc_brief(doc_id: str, visited: set[str] | None = None) -> dict | None:
         paper = paper_by_id.get(doc_id)
-        if paper is None:
+        if paper is None or paper.folder_hidden:
             return None
         seen = set() if visited is None else visited
         node_id = _doc_node_id(doc_id, doc_types)
@@ -866,6 +868,8 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
     papers_out = []
     books_out = []
     for paper in all_papers:
+        if paper.folder_hidden:
+            continue
         pid = str(paper.pk)
         pub_list = pubs_by_paper.get(pid, [])
         ov = doc_overrides.get(pid) or {"added": [], "removed": []}
@@ -1822,7 +1826,8 @@ def mutate(payload: dict) -> dict:
             withdrawn: list[str] = []
             with transaction.atomic():
                 paper.archived = True
-                paper.save(update_fields=["archived", "updated_at"])
+                paper.folder_hidden = True
+                paper.save(update_fields=["archived", "folder_hidden", "updated_at"])
                 if delete_questions:
                     rows = list(
                         PublishedQuestion.objects.filter(
@@ -1835,6 +1840,7 @@ def mutate(payload: dict) -> dict:
             extra_response = {
                 "doc_id": str(paper.pk),
                 "archived": True,
+                "folder_hidden": True,
                 "already_archived": was_archived,
                 "delete_questions": delete_questions,
                 "withdrawn": withdrawn,

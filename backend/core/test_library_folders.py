@@ -721,13 +721,18 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertEqual(code, 0, deleted)
         self.book.refresh_from_db()
         self.assertTrue(self.book.archived)
+        self.assertTrue(self.book.folder_hidden)
         self.assertEqual(deleted["withdrawn_count"], 0)
+        self.assertTrue(deleted["folder_hidden"])
+        tree = library_folders.overview()["tree"]
+        self.assertFalse(any(b["id"] == str(self.book.pk) for b in tree["books"]))
         self.assertEqual(
             PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 2
         )
         # 显式 --delete-questions 才把题目移入回收站
         self.book.archived = False
-        self.book.save(update_fields=["archived"])
+        self.book.folder_hidden = False
+        self.book.save(update_fields=["archived", "folder_hidden"])
         code, deleted2, _ = _run_json("folders", "delete-doc", str(self.book.pk)[:8], "--delete-questions")
         self.assertEqual(code, 0, deleted2)
         self.assertEqual(deleted2["withdrawn_count"], 2)
@@ -769,12 +774,15 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertEqual(archived["withdrawn_count"], 0)
         self.book.refresh_from_db()
         self.assertTrue(self.book.archived)
+        self.assertTrue(self.book.folder_hidden)
+        self.assertTrue(archived["folder_hidden"])
         self.assertEqual(
             PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 2
         )
         # 显式 delete_questions=true 才下架题目
         self.book.archived = False
-        self.book.save(update_fields=["archived"])
+        self.book.folder_hidden = False
+        self.book.save(update_fields=["archived", "folder_hidden"])
         archived2 = call_mcp(
             24, "manage_folder", {"action": "archive_doc", "doc_id": str(self.book.pk), "delete_questions": True}
         )
