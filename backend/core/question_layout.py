@@ -428,7 +428,7 @@ def _existing(paper_id, identity, request_hash):
     return operation
 
 
-def _claim(paper_id, revision):
+def _claim(paper_id, revision, *, allow_unready_scan=False):
     # A same-value update is intentional: acquire SQLite's writer before any
     # source-row read, without advancing the token for an unchanged receipt.
     changed = Paper.objects.filter(pk=paper_id, layout_revision=revision).update(layout_revision=F("layout_revision"))
@@ -437,7 +437,12 @@ def _claim(paper_id, revision):
             raise LayoutError("资料不存在。", 404)
         raise LayoutError("原卷布局已在其他窗口变化，请刷新后重试；本次未覆盖。", 409)
     paper = Paper.objects.select_for_update().get(pk=paper_id)
-    if paper.archived or paper.status != Paper.Status.READY:
+    allowed_statuses = {Paper.Status.READY}
+    if allow_unready_scan:
+        allowed_statuses |= {Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING}
+        if (paper.processing_plan or {}).get("scan_only"):
+            allowed_statuses.add(Paper.Status.FAILED)
+    if paper.archived or paper.status not in allowed_statuses:
         raise LayoutError("请先恢复资料并完成原卷处理，再修改题目范围。", 409)
     return paper
 

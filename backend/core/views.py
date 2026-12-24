@@ -1333,6 +1333,7 @@ def assistant_capabilities(request):
                 "whiteboard_journal",
                 "optional_codex_bridge",
                 "agent_server_export",
+                "fast_intake",
             ],
         }
     )
@@ -2885,7 +2886,9 @@ def agent_status(request, paper_id=None):
     if request.method not in ("GET", "POST") or not paper_id and request.method != "GET":
         return HttpResponseNotAllowed(["GET", "POST"] if paper_id else ["GET"])
     if not paper_id:
-        return JsonResponse({"config": agent.settings_info(), "max_pages": agent.MAX_PAGES})
+        return JsonResponse(
+            {"config": agent.settings_info(), "max_pages": agent.MAX_PAGES, "mineru": readers.configured("mineru")}
+        )
     paper = get_object_or_404(Paper, pk=paper_id)
     if request.method == "POST":
         rejected = _guard(request)

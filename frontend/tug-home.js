@@ -62,12 +62,12 @@
 
   function getGreeting() {
     const hour = new Date().getHours();
-    if (hour < 6) return "夜深了，欢迎回到题有据。";
-    if (hour < 9) return "早上好，欢迎回到题有据。";
-    if (hour < 12) return "上午好，欢迎回到题有据。";
-    if (hour < 14) return "中午好，欢迎回到题有据。";
-    if (hour < 18) return "下午好，欢迎回到题有据。";
-    return "晚上好，欢迎回到题有据。";
+    if (hour < 6) return "夜深了";
+    if (hour < 9) return "早上好";
+    if (hour < 12) return "上午好";
+    if (hour < 14) return "中午好";
+    if (hour < 18) return "下午好";
+    return "晚上好";
   }
 
   function syncToolbarHints() {
@@ -160,7 +160,7 @@
     syncToolbarHints();
 
     const greetEl = byId("tugHomeGreeting");
-    if (greetEl) greetEl.textContent = getGreeting();
+    if (greetEl) greetEl.textContent = `${getGreeting()}，今天想从哪套卷开始？`;
 
     const verBadge = byId("eagleVersionBadge");
     const menuVer = byId("eagleMenuVersionPill");
@@ -190,17 +190,26 @@
 
     const libMeta = byId("tugHomeCardLibMeta");
     if (libMeta) {
-      libMeta.textContent = total === null ? "查看全部题目 →" : `共 ${formatNumber(total)} 题 →`;
+      libMeta.textContent = "打开题库 →";
+    }
+
+    const cardBasket = byId("tugHomeCardBasket");
+    if (cardBasket) {
+      if (basket > 0) {
+        cardBasket.setAttribute("data-accent", "gold");
+      } else {
+        cardBasket.removeAttribute("data-accent");
+      }
     }
 
     const basketMeta = byId("tugHomeCardBasketMeta");
     if (basketMeta) {
-      basketMeta.textContent = basket > 0 ? `已选 ${formatNumber(basket)} 题 →` : "当前空闲 · 去选题";
+      basketMeta.textContent = basket > 0 ? `已选 ${formatNumber(basket)} 题 · 去组卷 →` : "去选题 →";
     }
 
     const tagMeta = byId("tugHomeCardTagMeta");
     if (tagMeta) {
-      tagMeta.textContent = tags !== null ? `${formatNumber(tags)} 个标签 →` : "列表与地图 →";
+      tagMeta.textContent = tags !== null ? `${formatNumber(tags)} 个标签 · 去管理 →` : "去管理 →";
     }
 
     const setChipCount = (id, val) => {
@@ -477,6 +486,17 @@
       });
     }
 
+    const more = byId("tugHomeMore");
+    const moreList = more ? more.querySelector(".tug-home-more-list") : null;
+    if (more && moreList) {
+      moreList.addEventListener("click", () => {
+        more.open = false;
+      });
+      document.addEventListener("click", (ev) => {
+        if (more.open && !more.contains(ev.target)) more.open = false;
+      });
+    }
+
     const homeInput = byId("tugHomeSearchInput");
     if (homeInput) {
       homeInput.addEventListener("keydown", (ev) => {
@@ -547,6 +567,13 @@
           return;
         }
         if (hasBlockingOverlay()) return;
+        const more = byId("tugHomeMore");
+        if (more && more.open) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          more.open = false;
+          return;
+        }
         const active = document.activeElement;
         if (active && active.id === "tugHomeSearchInput" && active.value) {
           active.value = "";

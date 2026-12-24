@@ -27,6 +27,7 @@ from .assistant import (
 )
 from .capabilities import cmd_capabilities, cmd_lan_status
 from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
+from .fast_intake import cmd_fast_intake, show_fast_intake
 from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
@@ -188,6 +189,7 @@ SHOWERS = {
     "stage-figure": show_stage_figure,
     "handoff": show_handoff,
     "skill": show_skill,
+    "fast-intake": show_fast_intake,
     "setup-agents": show_setup_agents,
     "mcp-config": show_mcp_config,
     "skill-pack": show_skill_pack,
@@ -199,7 +201,8 @@ SHOWERS = {
 WORKFLOW = """\
 处理一份试卷的标准步骤（详见 skills/tiyouju/SKILL.md）：
   1. tiyouju status                         看软件开没开、密钥填没填（缺什么、去哪免费申请）
-  2. tiyouju upload 卷子.pdf --wait         上传并等它读完
+  2. 常规 ≤8 页且当前助手能看图：tiyouju upload 卷子.pdf --parse-mode manual（或 --parse-mode mineru --scan-only --wait）→ pages --grid → cut --snap-blocks（省软件 API 额度）
+     大卷（>8 页）/ 纯文本客户端 / 软件后台跑：tiyouju fast-intake 卷子.pdf --allow-cloud --json（需明确云授权）
   3. tiyouju cards latest --filter todo     列出需要逐题核对的题
   4. tiyouju show latest 9                  看第 9 题：文字 + 原卷截图（打开图片逐字对照）
   5. tiyouju fix latest 9 --stem-file 9.txt 不对就改；配图用 figures
@@ -307,6 +310,42 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument("--wait", action="store_true", help="上传后等它读完")
     upload.add_argument("--timeout", type=int, default=3600)
 
+    fast_intake = sub.add_parser(
+        "fast-intake",
+        parents=[common],
+        help="调用软件内置看图模型整页直出试卷（适合 >8 页大卷、纯文本客户端或指定软件后台跑；≤8 页且助手能看图时优先 cut --snap-blocks 省软件额度）",
+    )
+    fast_intake.add_argument("files", nargs="*", help="试卷照片/PDF/Word；与 --paper 二选一")
+    fast_intake.add_argument("--paper", help="已有试卷编号、latest 或名字片段；与文件二选一")
+    fast_intake.add_argument("--book", action="store_true", help="是一本教材/讲义而不是一份试卷")
+    fast_intake.add_argument(
+        "--parse-mode",
+        choices=["auto", "native", "mineru"],
+        default="auto",
+        help=(
+            "native 不调用/不等待 MinerU（有本地文字层用块，扫描件直接纯视觉）；"
+            "mineru 明确云解析，后端统一等一次块走块引导基线；"
+            "auto 配置了 MinerU 时后台扫描（是否等块取决于 --strategy）"
+        ),
+    )
+    fast_intake.add_argument(
+        "--strategy",
+        choices=["auto", "block_guided", "vision_then_snap"],
+        default="auto",
+        help=(
+            "整页直出策略：block_guided 后端单次等块后块引导；"
+            "vision_then_snap 不等块立即纯视觉，MinerU 块落库后只做本地几何校准不重调模型；"
+            "auto 沿用默认策略"
+        ),
+    )
+    fast_intake.add_argument(
+        "--allow-cloud",
+        action="store_true",
+        help="必需：明确同意把原卷发送给当前配置的看图模型（只生成待核对题卡，不自动通过/入库）",
+    )
+    fast_intake.add_argument("--budget", type=int, default=None, help="总调用上限（最多 200；默认按页数自动估算）")
+    fast_intake.add_argument("--timeout", type=int, default=900, help="等待完成的最多秒数，默认 900；超时后再运行可继续等")
+
     pages_p = sub.add_parser("pages", parents=[common], help="导出原页高清图（可选叠加 0–1000 网格）")
     pages_p.add_argument("paper")
     pages_p.add_argument("--pages", help="页码或范围（从0起，如 0,1 或 0-3）")
@@ -335,6 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
     cut_p.add_argument("--answer", help="原卷参考答案")
     cut_p.add_argument("--analysis", help="原卷参考解析")
     cut_p.add_argument("--origin", help="题源")
+    cut_p.add_argument(
+        "--snap-blocks",
+        action="store_true",
+        help="若原卷已有 MinerU/本地版面块，自动把助手提供的粗框与配图吸附到版面块（纯本机对齐，不重调模型）",
+    )
     cut_p.add_argument(
         "--replace-scope",
         choices=["none", "page", "group", "paper", "question_ids"],
@@ -970,6 +1014,7 @@ COMMANDS = {
     "start": cmd_start,
     "papers": cmd_papers,
     "upload": cmd_upload,
+    "fast-intake": cmd_fast_intake,
     "wait": cmd_wait,
     "pages": cmd_pages,
     "blocks": cmd_blocks,

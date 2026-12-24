@@ -118,3 +118,55 @@ class TruncationResilienceTests(SimpleTestCase):
         with self.assertRaises(service.ServiceError):
             service.test_connection({"confirm": True})
         self.assertFalse(service.public_status()["api_ready"])
+
+    def test_truncation_error_reports_finish_reason_and_usage_without_secrets(self):
+        self.configure_verified()
+        truncated = mock.Mock(status_code=200)
+        truncated.json.return_value = {
+            "model": "DeepSeek-Flash",
+            "choices": [
+                {"finish_reason": "length", "message": {"content": '{"questions":', "reasoning_content": "step " * 100}}
+            ],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 24000,
+                "completion_tokens_details": {"reasoning_tokens": 21500},
+            },
+        }
+        self.network.side_effect = [truncated]
+        config = service._load()
+        with self.assertRaises(service.TruncationError) as caught:
+            service._request(config, "整页录题", [], 24000, explicit_api=True, standalone=True)
+        err = caught.exception
+        self.assertEqual(err.finish_reason, "length")
+        self.assertEqual(err.max_tokens, 24000)
+        self.assertEqual(err.completion_tokens, 24000)
+        self.assertEqual(err.reasoning_tokens, 21500)
+        self.assertIn("finish_reason=length", str(err))
+        self.assertIn("max_tokens=24000", str(err))
+        self.assertIn("completion_tokens=24000", str(err))
+        self.assertIn("reasoning_tokens=21500", str(err))
+        self.assertNotIn("offline-minimax-key", str(err))
+
+    def test_http_400_output_token_cap_adapts_and_caches(self):
+        self.configure_verified()
+        self.addCleanup(service._OUTPUT_LIMITS.clear)
+        service._OUTPUT_LIMITS.clear()
+        limited = mock.Mock(status_code=400)
+        limited.text = '{"error":{"code":"1210","message":"max_completion_tokens参数非法：限制数值范围[1,16384]"}}'
+        limited.json.return_value = {
+            "error": {"code": "1210", "message": "max_completion_tokens参数非法：限制数值范围[1,16384]"}
+        }
+        self.network.side_effect = [limited, response(text="ok1"), response(text="ok2")]
+        config = service._load()
+
+        text1, _ = service._request(config, "p1", [], 24000, explicit_api=True, standalone=True)
+        text2, _ = service._request(config, "p2", [], 32000, explicit_api=True, standalone=True)
+
+        self.assertEqual(text1, "ok1")
+        self.assertEqual(text2, "ok2")
+        sent_limits = [
+            call.kwargs["json"].get("max_completion_tokens") or call.kwargs["json"].get("max_tokens")
+            for call in self.network.call_args_list
+        ]
+        self.assertEqual(sent_limits, [24000, 16384, 16384])

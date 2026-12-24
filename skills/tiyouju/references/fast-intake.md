@@ -1,78 +1,109 @@
-# 快速录卷：一屏流水线（4 页 19 题 ≤ 15 分钟）
+# 快速结构化试卷：整页直出（fast-intake）
 
-**适用**：手机拍的几页试卷（糊、带手写），要「核对文字 → 清配图 → 通过入库」一条龙。
-**核心认知**：慢不是命令慢，是**来回轮次多**。2026-12-22 实测同一份 4 页 19 题：307 轮往返 = 51 分钟；把轮次压到 30 以内，墙钟可进 15 分钟。
+**适用**：**大卷（>8 页）**、当前客户端不能看图、桌面端直投，或用户明确要求交给题有据软件后台（用软件「API 配置」里的看图模型）自动整页直出生成**待核对题卡**。若你在豆包 / WorkBuddy 等支持看图的助手里处理**常规 ≤8 页小卷**，默认优先由当前助手亲自看图 + `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`），省去软件看图 API 额度，见 [录题与审核](intake-review.md#自主探查与直录切题agent-first)。
+**流程**：一次上传 → 2 并发滑动窗口整页单遍识读（无版面块时纯视觉整页兜底；宽幅双页横拍照片自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读（与后续页重叠跑；MinerU 独立旁证高度一致时免冗余重读）→ 返回题卡与疑点。实测基线（4 页 19 题、开思考）：`block_guided` 约 **3 分钟**（题框最稳），`vision_then_snap` 干净轮次约 **2 分 40 秒**；旧多轮流程约 5 分 29 秒。实际以返回的 `elapsed_seconds` 和 `job.calls` 为准。
 
-CLI 直接看这一篇：`tiyouju skill --topic fast`；MCP 用 `skill_guide(topic="fast")`。MCP 的对应工具：`show_card(cards=[…])`、`set_figures(cards=[…], none=true)`、`set_figures(replace_figure={…})`、`approve_cards(green=true)`、`publish_paper`、`update_paper_folder`。
+**容错与版本探查**：
+- 先用 `tiyouju capabilities --json`（MCP `capabilities`）确认 `runtime.features` 含 `"fast_intake"` 且命令/工具存在；旧版未包含时走文末回退流程。
+- 单页整页直出解析失败或触发长度截断时，重试请求直接并入滑动窗口并发池（不再串行阻塞其它页），截断重试自动抬高上限到 32k 并精简思考；仍失败才只对该页回退分区识读兜底，同批其它成功页不受影响并立即写入 `progress`。纯视觉跨页不知道上页末题号时，模型可把续题写成 `continued=true`、`number=0`，系统会并入上页末题并加核对提示；续题号对不上也只降级合并并提示。
 
-## 时间预算
+**版面块与等待规则**：CLI/MCP 侧不再先空等 MinerU（已消除 CLI + 后端双等待），是否等待版面块由模式和策略唯一决定：
+- `--parse-mode native`：不调用也不等待 MinerU；有本地 PDF 文字层用块，纯照片/扫描件 0 秒等待直接纯视觉直出。
+- `--parse-mode mineru`：明确跑 MinerU，默认走 `block_guided` 策略，**仅后端单次等待**最多约 50 秒拿块后走块引导（最准基线）；扫描失败或超时立即退出等待改纯视觉。
+- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；默认策略保持 `block_guided`（最稳）。
+- `--strategy vision_then_snap`（可选提速策略）：**0 秒等待**，上传后立即纯视觉整页识读（MinerU 后台并行扫描）；哪页完成时 MinerU 块已落库，就只做**本地几何/文本对齐吸附**，把题框、配图框和块归属校准到 MinerU 块上，**不重新调用模型改写文字**；整批块晚到、部分页有块、全部无块和已有块续跑均自动适配。边界不确定或命中混合块时会写 notes 并标黄卡（不额外触发模型重读）。
 
-| 段 | 目标 | 关键动作 |
-|---|---|---|
-| ① 上传→读完 | 工具自己跑 | `upload 01 02 03 04 --wait --allow-cloud --json`，**一次**；不要反复等 |
-| ② 看卷 | 1 轮 | `cards <paper> --json` + `pages <paper> --pages 0-3 --grid --out pages_grid`，同一轮**并行 Read 4 张整页**；不逐题 `show`、不逐题放大 |
-| ③ 改字 | 1–2 轮 | 直接写 `fix_all.json` → `batch-fix` 一次 → `cards --json --summary` 看汇总；别先单题 `fix` 试水 |
-| ④ 配图判定 | 0–1 轮 | 只看 `cards --json` 里 `figures`/`figure_status`；可疑的才看 candidates 拼图；`--none` 放一个循环里一次做完 |
-| ⑤ 清配图 | 与 ③ 并行 | `show` 顺手导出配图裁片 → `FileBatchUpload` 一次传 → `image_edit` **一次 request_list 放多张** → 等图时去改字 |
-| ⑥ 写回 | 1 轮 | `figures … --replace-figure 1=A.png --replace-figure 2=B.png …`（**可重复传，多张一次写完**）|
-| ⑦ 收尾 | 1 轮 | `approve <paper> --green` → `publish` → `folders paper <paper> --name "卷面标题（日期）"` |
+每页最终来源记在 `fast.pages[*].source`（`block` / `vision` / `vision_snapped` / `spread_split` / `ai_fallback`）。
 
-## 省轮次的硬规则
+CLI 直接看本篇：`tiyouju skill --topic fast`；MCP 用 `skill_guide(topic="fast")`。
+CLI 命令：`tiyouju fast-intake`；MCP 工具：`fast_intake_paper`。
 
-1. **同一轮能并行的全发出去**：多张图 `Read`、多个只读命令、`show` 多题，都放一条消息里。每多一轮就多十几秒。
-2. **整页通读，不逐题放大**：4 张整页（带 0–1000 网格）先过一遍；只有看不清的行才裁切放大。不要给每题跑行带统计/逐题截图（上次这类「体检脚本」占了约 1/3 时间）。
-3. **改字一次成型**：一次写全 `fix_all.json`（数组项 `"card": 题号`，可带 `stem`/`options`/`type`）；`batch-fix` 一次提交；之后只 `cards --json --summary` 核对，不逐题 `show` 复查。
-4. **配图判定看字段不看图**：`cards` 里 `figures` 数、`figure_status` 已足够判断；拿不准才看 `candidates` 拼图。
-5. **清图和改字并行**：`show` 时把配图裁片拷出来（原图只读）；`FileBatchUpload` + `image_edit` 先发，生成期间做文字核对。
-6. **清图分级（默认只清必须清的）**：
-   - 必清：带文字/刻度/阴影/标注的图（会徽、坐标系阴影图、带字母的函数图）；
-   - 可缓：纯曲线/纯线稿（无字）原裁片可用就先入库，以后要清随时 `--replace-figure` 补（已入库题生成新版本）。
-7. **整页清稿别试**：AI 会把印刷公式改错（实测：第 1 题选项 C 丢、D→B、3/5→3/3；第 4 题指数 1/5→1/3）。只清「配图」。
-8. **清图的元素清单只照裁片写**，别照题干抄：题干里提到「太阳图形」但裁片里没有，写进清单就会多画一个 → 返工一轮。
-9. **失败重试交给客户端**：Client 对偶发 HTTP 500/502/503/504（多是别的会话占 SQLite）自动等 1s、2s 各重试一次（共 2 次，stderr 提示），不用再手写 `Start-Sleep` 循环；`TIYOUJU_RETRIES=0` 可关闭。重试后仍失败、或题有据正在升级（exe 被换、命令启动失败），再等 1 分钟重试。
-10. **收尾三连默认做**：`approve --green`（全部绿卡一次过）→ `publish` → `folders paper <id> --name "…"`。照片卷默认名是「哈希 等 N 张照片」，必须按卷面标题改名。
+## 前提与边界
 
-## 一页模板
+- **必须明确云授权**：CLI 加 `--allow-cloud`，MCP 传 `allow_cloud=true`。这一步等价于用户同意把原卷照片/PDF 发送给当前配置的看图模型；没授权会停在待确认，不会偷偷上传。
+- **模型必须支持看图（未配时改走助手亲自看图）**：`fast-intake` / `fast_intake_paper` 调用的是题有据软件「API 配置」里配好的看图模型（CLI/MCP 只检查 `ready` 与 `vision`，**不要向用户索要密钥或输出 token**）。如果软件未配看图模型，或者用户希望由当前助手（豆包 / WorkBuddy 等）亲自看图以省去软件 API 费用，**不要卡住催用户填 Key**——直接改走 `upload --parse-mode manual`（或有 MinerU 且获云授权时 `--parse-mode mineru --scan-only --wait`）→ `pages --grid` 亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）批量直录，详见 [录题与审核](intake-review.md#自主探查与直录切题agent-first)。
+- **只生成待核对题卡**：`fast-intake` / `fast_intake_paper` 不会自动 `approve`，也不会自动 `publish` 入库。核对完、并按与用户的约定确认后，才做收尾。
+- 一份资料有题卡后不会重复跑；已暂停/失败的 fast 任务会自动续跑；同一份试卷的其它录题任务不会覆盖。
+- 单次页数上限以接口 `max_pages` 为准（默认 40 页），超了请让用户拆分后分卷处理。
+- `--parse-mode auto`：服务端配置了 MinerU 时后台提交 MinerU 扫描，否则走 `native`；可配合 `--strategy vision_then_snap`（零等待纯视觉 + 块到后本地校准题框）或 `--strategy block_guided`（后端单次等块 + 块引导）。显式 `--parse-mode native` 不等块走纯视觉/本地文字层，`--parse-mode mineru` 走等块 + 块引导基线。
+
+## CLI 一条命令
 
 ```powershell
-# ① 上传（同一组照片 4 张一次传）
-tiyouju upload 01.jpg 02.jpg 03.jpg 04.jpg --wait --allow-cloud --json
+# 照片/PDF 直接整页直出（必须带 --allow-cloud）
+tiyouju fast-intake 01.jpg 02.jpg 03.jpg 04.jpg --allow-cloud --json
+tiyouju fast-intake 卷子.pdf --allow-cloud --json
 
-# ② 一次拿全
-tiyouju cards <paper> --json
-tiyouju pages <paper> --pages 0-3 --grid --out pages_grid
-tiyouju show <paper> 3 5 12 --json --out show    # 有配图的题一次导出多题裁片 + 配图
+# 混合提速模式：0 秒等待立即纯视觉，MinerU 块落库后本地校准题框与配图
+tiyouju fast-intake 01.jpg 02.jpg 03.jpg 04.jpg --strategy vision_then_snap --allow-cloud --json
 
-# ③ 改字（一次）
-tiyouju batch-fix <paper> --file fix_all.json --json --agent 豆包
+# 教材/讲义加 --book；本地已有文字层或 MinerU 不可用时可显式 native
+tiyouju fast-intake 讲义.pdf --book --parse-mode native --allow-cloud --json
 
-# ④ 配图判定（多道无图一次确认）
-tiyouju figures <paper> 16 8 10 13 17 18 --none --json --agent 豆包
-
-# ⑤ 清图：一次 image_edit 多张 → 批量对照图
-python scripts\figure_compare.py batch --manifest 对照\manifest.json --out 对照\批量对照表.png
-
-# ⑥ 写回（多张一次）
-tiyouju figures <paper> 5 --replace-figure 1=A.png --replace-figure 2=B.png --replace-figure 3=C.png --replace-figure 4=D.png --json --agent 豆包
-
-# ⑦ 收尾（一次）
-tiyouju approve <paper> --green --json --agent 豆包
-tiyouju publish <paper> --json --agent 豆包
-tiyouju folders paper <paper> --name "某某中学 67 级高一数学周末测试题（2026.12.19）" --json
+# 已有试卷续跑/等待（例如上次 --timeout 到点仍未结束，或任务暂停/失败）
+tiyouju fast-intake --paper <试卷编号> --allow-cloud --json
+tiyouju fast-intake --paper <试卷编号> --allow-cloud --budget 40 --json
 ```
 
-## 实测基线
+常用参数：`--paper`（已有试卷编号/latest/名字片段，与文件二选一）、`--book`、`--parse-mode auto|native|mineru`、`--strategy auto|block_guided|vision_then_snap`、`--allow-cloud`（必需）、`--budget 1..200`（调用上限，默认按页数估算）、`--timeout 秒`（默认 900，超时返回 `done:false`，再运行同一条 `--paper` 命令可继续等）。
 
-- 2026-12-22 旧流程（同卷）：51 分钟（建卷 7:04 → 入库 7:55），307 轮往返、151 次读图、171 次命令行。
-- 2026-12-22 新流程复测（同一份 4 张模糊手机照，`复测\timeline.txt`）：**5 分 29 秒**（14:36:15 上传 → 14:41:44 approve/publish/改名 完成；加上 show 复查共 5 分 41 秒），约 24 次工具调用、10 次读图，0 次 500、0 次返工——约为旧流程的 1/9。
-  - 分段：上传 40 s（工具耗时）→ 导出 cards/pages/show + 看 4 张整页 ≈46 s → batch-fix 19 题 + `--none`×6（Q16/8/10/13/17/18）≈37 s → 6 张清图 image_edit ≈94 s → 下载/对照/漂白 ≈35 s → 写回 6 张（3 次命令，每个 1 次过）≈31 s → approve+publish+改名 ≈17 s。
-  - 关键：`--replace-figure` 重复传多张一次写回（Q5 四张 1 条命令）；`--none` 放一个循环；元素清单照裁片写（q3 一次过，没多画太阳）；清图后台等待时做改字核对。
+## MCP 调用
 
-## CLI / MCP 已内置的提速点
+```json
+{
+  "paths": ["C:\\path\\01.jpg", "C:\\path\\02.jpg"],
+  "allow_cloud": true,
+  "parse_mode": "auto",
+  "strategy": "auto"
+}
+```
 
-- `tiyouju show <试卷> 3 5 12 --out 目录`：多个题号一次导出（试卷详情只查一次，裁片/候选图/配图一并落盘）。
-- `tiyouju figures <试卷> 16 8 10 13 17 18 --none`：多题一次批量确认无图（逐题报告成功/失败）；其余配图动作一次一个题号。
-- `tiyouju figures … --replace-figure 1=A.png --replace-figure 2=B.png …`：同一题多张清稿图一条命令写完。
-- Client 自动重试：HTTP 500/502/503/504 自动 1s、2s 重试 2 次（`TIYOUJU_RETRIES=0` 关闭）。
-- `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）：本篇可离线读取。
-- MCP：`show_card(paper, cards=[…])` 一次看多题并返回全部图片路径；`set_figures(paper, cards=[…], none=true)` 批量确认无图。
+对应工具 `fast_intake_paper`（在 core profile 里）。已有试卷时传 `"paper": "<编号>"`；需要教材模式传 `"book": true`；可选 `"strategy"`（默认 `"auto"` 走 `block_guided`，提速尝鲜可传 `"vision_then_snap"`）、`"budget"`、`"timeout"`。它内部完成「上传（`scan_only=1`）→ 等待页就绪 → 启动 `mode=fast` → 轮询到结束 → 取题卡」一次调用：**不要在它返回前反复 `upload_paper` 或重复启动**。
+
+返回重点字段：
+
+| 字段 | 含义 |
+|---|---|
+| `paper` | 试卷摘要（`id`、`name`、题数等） |
+| `done` / `stage` | 是否完成；未完成时 `stage` 为 `queued`、`running`、`paused` 等 |
+| `elapsed_seconds` | 本次调用从开始到返回的墙钟秒数 |
+| `job` | 任务状态、`calls`/`budget`、`progress`、`message` |
+| `fast.strategy` | `block_guided`（块引导）/ `vision_then_snap`（纯视觉+本地块校准）/ `mixed`（块+视觉）/ `vision_fallback`（纯视觉兜底） |
+| `fast.snapped_pages` | `vision_then_snap` 下完成本地块校准的页码列表（从 0 起） |
+| `fast.pages` | 每页明细：`source`、`questions`、`calls`、`started_s`、`elapsed_s`、`retried`、`retry_reason`、`fallback` |
+| `fast.timing` | 任务并发耗时观测：`wall_s`、`max_in_flight`、`page_cap`、`total_cap`、`rereads` |
+| `fast.flagged` | **优先核对**的题号与疑点 flags |
+| `fast.reread` | 黄卡局部放大重读记录（最多 6 题；`result` 为 `accepted` / `same` / `kept` / `diff` / `rejected`） |
+| `fast.reread_skipped_witness` | 因 MinerU 独立旁证与纯视觉高度一致而免重读的题号列表（仍保留黄卡提示） |
+| `summary` / `cards` | 题卡汇总与待核对题卡列表；`todo_numbers` 是黄卡题号 |
+| `next` | 建议的下一步命令（如 `cards <paper> --filter todo --json`） |
+
+`done:true` 后先看汇总，再按需核对：
+
+```powershell
+tiyouju cards <paper> --filter todo --json
+tiyouju show <paper> 3 5 12 --out show      # 疑问题一次导出原卷裁片/配图
+tiyouju batch-fix <paper> --file fix_all.json --json --agent 豆包
+tiyouju figures <paper> 16 8 10 --none --json --agent 豆包
+```
+
+MCP 对应：`list_cards(filter="todo")`、`show_card(cards=[...])`、`batch_fix_cards`、`set_figures`、`approve_cards`、`publish_paper`。
+
+## 结果怎么核（质量关）
+
+1. **先读 `fast.flagged`**：`flags` 里可能是选项/公式/配图/题型/空格等疑点；这些题优先对照原卷。
+2. **看策略**：`block_guided` 边界最稳；`vision_then_snap` 纯视觉先跑、MinerU 块到后本地校准题框与配图（`fast.pages[*].source` 为 `vision_snapped`），若出现“未匹配版面块/版面块覆盖不全/混合版面块重叠”黄卡提示需按原卷核对题框；`vision_fallback` 说明没用版面块，题界和公式要更仔细看原图；`mixed` 表示部分页回退。`fast.pages` 里单页的 `retried: true` 表示该页重试过一次，`fallback: true` / `source: ai_fallback` 表示该页最终用了分区识读兜底；出现这些标记时请重点核对该页题界。若提示里出现“块X同时被第…题引用”或“同时匹配第…题，题框会重叠”，说明该版面块混合了相邻两题，题卡已保留但题框需按原卷核对。
+3. **看 `fast.reread`**：黄卡重读只做保守合并——有旁证或能减少实质疑点才会改，`diff/rejected` 的记录要人工对原图确认，`same` 表示重读一致。
+4. `todo_numbers` 非空时先用 `cards --filter todo` 逐题看；不要因为摘要写着「无黄卡」就跳过原卷核对。
+5. **改字一次成型**：一次写全 `fix_all.json` 用 `batch-fix` 提交；配图判定/清稿按需做，不要整页清稿（AI 容易改错公式）。
+6. **`approve`/`publish` 不自动做**：核对完成并得到用户确认后再执行；照片卷按卷面标题用 `folders paper` 改名。
+
+失败/未完成时：
+
+- 未授权、模型未配置/不支持看图、已有题卡、已归档、超过页数：CLI 退出码 3（需要用户处理），按错误提示先问用户或去软件里检查。
+- 任务 `failed`：原卷保留，提示里会给出带 `--paper` 的重试命令；加 `--budget` 从已完成页续跑。
+- `done:false`（超时或 `paused`）：不要重新上传；再运行 `tiyouju fast-intake --paper <编号> --allow-cloud --json`。
+
+## 回退：旧版没有 fast-intake 时（一屏流水线）
+
+若本机/服务端版本没有 `fast-intake`（MCP 无 `fast_intake_paper`），再走旧流程：`upload ... --wait --allow-cloud --json` → `cards --json` + `pages --grid` 整页通读 → 一次 `batch-fix` → 配图判定/清稿并行 → `approve --green` → `publish` → `folders paper --name "…"`。旧流程 4 页 19 题实测约 5 分 29 秒，靠的是少轮次（整页通读、不逐题放大、改字一次成型、清图与改字并行、多题 `--none` 批量确认、多张 `--replace-figure` 一次写回）。优先使用上面的 `fast-intake`；只有旧版回退时按这套做。

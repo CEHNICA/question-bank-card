@@ -67,6 +67,7 @@ from .core import (
     user_root,
 )
 from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
+from .fast_intake import cmd_fast_intake, show_fast_intake
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     approval_label,
@@ -247,6 +248,7 @@ __all__ = [
     "cmd_detail",
     "cmd_drafts",
     "cmd_export",
+    "cmd_fast_intake",
     "cmd_enrich",
     "cmd_enrich_auto",
     "cmd_enrich_prepare",
@@ -329,6 +331,7 @@ __all__ = [
     "show_detail",
     "show_drafts",
     "show_export",
+    "show_fast_intake",
     "show_figure_layout",
     "show_figures",
     "show_figures_apply",

@@ -29,6 +29,7 @@ from .assistant import (
 )
 from .capabilities import cmd_lan_status, discover
 from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper, paper_detail
+from .fast_intake import cmd_fast_intake
 from .figures_batch import cmd_figures_apply, cmd_figures_export
 from .folders import SORT_MODES
 from .ingest import (
@@ -82,6 +83,7 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "lan_status",
         "skill_guide",
         "status",
+        "fast_intake_paper",
         "upload_paper",
         "wait_paper",
         "list_papers",
@@ -129,8 +131,12 @@ def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, di
 
 
 CORE_INSTRUCTIONS = (
-    "题有据。按需用 capabilities 查询当前工具和版本，skill_guide 按主题读取本机操作指南（整卷快录先读 topic=fast）。"
-    "读题用 locate_question，批改用 read_onenote_note，录题前先读 intake。"
+    "题有据。优先帮用户省软件里的付费 API 额度："
+    "① 常规小卷（≤8 页）且你自身支持看图时，默认优先由你亲自看图直录（用当前助手自带/免费额度，不消耗软件看图 API）："
+    "upload_paper(parse_mode='manual'；若软件配了免费 MinerU 且获云授权可传 parse_mode='mineru', scan_only=true, allow_cloud=true 只扫高精度框) "
+    "→ get_paper_pages(grid=true) 看原页图 → cut_questions(带 stem/options/regions/figures, snap_blocks=true) 一次落库；"
+    "② 大卷（>8 页，防撑爆对话上下文）、当前客户端不能看图、或用户明确要求交给软件后台跑时，改用 fast_intake_paper(paths=[...], allow_cloud=true) 整页直出。"
+    "按需用 capabilities 查询当前工具和版本。读题用 locate_question，批改用 read_onenote_note，录题前先读 intake/fast。"
     "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
     "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
 )
@@ -138,7 +144,20 @@ CORE_INSTRUCTIONS = (
 
 MCP_INSTRUCTIONS = (
     "遇到版本差异先用 capabilities 按当前档位查找可用工具。lan_status 只读检查局域网，不能代开共享。\n"
-    "整卷快录（同一份照片 19 题从上传到入库压到 15 分钟内）：先 skill_guide(topic='fast') 读一屏流水线，然后 "
+    "录卷先静默调用 status，默认优先帮用户省软件里配的看图 API 额度（绝不擅自先烧用户软件 API Key）：\n"
+    "【第 1 顺位（默认首选 · 常规 ≤8 页试卷 & 复杂教辅 & 0 软件密钥）：由你（当前助手）亲自看图直录】"
+    "充分利用当前助手（如豆包 / WorkBuddy）自带或每日赠送的看图额度，软件看图 API 费用为 0："
+    "先 upload_paper(paths=[...], parse_mode='manual')（纯本机零云上传；若 status 显示已配 MinerU 且获云授权，可传 parse_mode='mineru', scan_only=true, allow_cloud=true 只借 MinerU 免费额度扫高精度块）"
+    " → wait_paper → get_paper_pages(paper, pages='0-3', grid=true) 查看带 0–1000 网格的高清原页图（可选 get_paper_blocks 看版面块）"
+    " → 你自己看完图直接调用 cut_questions(questions=[...], snap_blocks=true) 批量直录 stem/options/question_type/regions/figures；"
+    "传入 stem 直接落库为 text_source=assistant 待核对黄卡（跳过内置 OCR 队列），原卷有 MinerU/本地版面块时 snap_blocks=true 会纯本机把粗框与配图吸附到高精度块上。"
+    "局部微调用 edit_question_layout；后续核对/清图/入库均走 show_card / batch_fix_cards / set_figures / approve_cards。\n"
+    "【第 2 顺位（大卷 >8 页 / 当前客户端不能看图 / 用户明确要求软件后台跑）：软件内置看图模型整页直出】"
+    "大卷塞进对话会撑爆上下文，或纯文本客户端无法看图时，先 skill_guide(topic='fast')，再调用 fast_intake_paper(paths=[...], allow_cloud=true)"
+    "（须先得到使用者明确云授权；已有 scan-only 试卷可传 paper 续跑/等待）。它调用软件「API 配置」里的看图模型，2 并发滑动窗口一次完成上传、块引导整页单遍直出、"
+    "规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计；只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) "
+    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，最后由使用者确认后再 approve_cards / publish_paper。\n"
+    "旧版没有 fast_intake_paper 时再走下面的上传与一屏流水线：整卷快录先 skill_guide(topic='fast')，然后 "
     "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
     "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
     "set_figures(cards=[...], none=true) 一次确认多题无图、set_figures(replace_figure={'1': A, ...}) 一次换多张清稿图 → "
@@ -212,8 +231,45 @@ MCP_TOOLS = [
     ),
     ("list_papers", "列出所有试卷和进度。", _schema({})),
     (
+        "fast_intake_paper",
+        "调用软件「API 配置」中的看图模型整页直出结构化试卷（适合 >8 页大卷、纯文本客户端或用户明确要求软件后台跑；常规 ≤8 页且当前助手能看图时优先用 upload_paper + get_paper_pages + cut_questions(snap_blocks=true) 省软件 API 额度）："
+        "上传照片/PDF（或传已有试卷 paper）→ 块引导整页单遍直出 → 规则后处理与黄卡局部重读 → 返回待核对题卡、疑点与统计。"
+        "必须显式 allow_cloud=true（已得到使用者同意把原卷发送给软件配置的看图模型）；只生成待核对题卡，不自动通过或入库。",
+        _schema(
+            {
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "本机文件完整路径（与 paper 二选一）"},
+                "paper": PAPER,
+                "book": {"type": "boolean", "description": "是一本教材/讲义而不是一份试卷"},
+                "parse_mode": {
+                    "type": "string",
+                    "enum": ["auto", "native", "mineru"],
+                    "description": (
+                        "默认 auto：配置了 MinerU 后台扫描，否则 native；"
+                        "native 不调用也不等待 MinerU（扫描件直接纯视觉）；"
+                        "mineru 明确云解析，后端单次等块走块引导基线（CLI/MCP 侧不再重复空等）"
+                    ),
+                },
+                "strategy": {
+                    "type": "string",
+                    "enum": ["auto", "block_guided", "vision_then_snap"],
+                    "description": (
+                        "可选整页直出策略：默认 auto（沿用最稳的 block_guided 块引导）；"
+                        "block_guided 后端单次等块后块引导；"
+                        "vision_then_snap 可选提速模式，零等待立即纯视觉、块到后只做本地题框/配图校准不重调模型"
+                    ),
+                },
+                "allow_cloud": {
+                    "type": "boolean",
+                    "description": "必须为 true：已得到使用者明确同意把原卷发送给当前配置的看图模型",
+                },
+                "budget": {"type": "integer", "minimum": 1, "maximum": 200, "description": "总调用上限，省略按页数估算"},
+                "timeout": {"type": "integer", "minimum": 5, "maximum": 900, "description": "最多等待秒数，省略 900"},
+            }
+        ),
+    ),
+    (
         "upload_paper",
-        "上传一份试卷（PDF、Word，或几张照片合成一份）。",
+        "上传一份试卷（PDF、Word，或几张照片合成一份）。常规 ≤8 页由助手亲自看图直录时先用此工具（manual 或 mineru+scan_only）再 get_paper_pages + cut_questions(snap_blocks=true)；大卷/后台自动识读用 fast_intake_paper。",
         _schema(
             {
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "本机文件的完整路径"},
@@ -1264,7 +1320,8 @@ MCP_TOOLS = [
     ),
     (
         "cut_questions",
-        "助手批量切分题卡，支持双轨：传入 stem 直接跳过OCR录为文字题；不传 stem 存为原图题卡（可后续调 read_cut_questions）。支持安全重切 replace_scope。",
+        "助手批量切分题卡（适合当前助手亲自看图直录，无需软件看图 Key），支持双轨：传入 stem 直接跳过OCR录为文字题；不传 stem 存为原图题卡（可后续调 read_cut_questions）。"
+        "原卷已有 MinerU/本地版面块时可传 snap_blocks=true 纯本机把粗框与配图吸附到版面块。支持安全重切 replace_scope。",
         _schema(
             {
                 "paper": PAPER,
@@ -1272,6 +1329,10 @@ MCP_TOOLS = [
                     "type": "array",
                     "description": "1–500 道待建题卡：每项需包含 regions:[{page_idx, bbox}]；可选 figures/confirm_no_figure/number/group_id/group_title/section/source_kind/question_type/stem/options/answer/analysis/origin",
                     "items": {"type": "object"},
+                },
+                "snap_blocks": {
+                    "type": "boolean",
+                    "description": "默认 false；为 true 且原卷已有 MinerU/本地版面块时，纯本机把助手给的粗框与配图自动吸附到高精度版面块（不重调模型改写文字）",
                 },
                 "replace_scope": {
                     "type": "string",
@@ -1388,6 +1449,23 @@ def mcp_call(
         ), []
     if name == "list_papers":
         return cmd_papers(client, _ns()), []
+    if name == "fast_intake_paper":
+        timeout = a.get("timeout")
+        timeout = 900 if timeout is None else int(timeout)
+        return cmd_fast_intake(
+            client,
+            _ns(
+                files=a.get("paths") or [],
+                paper=a.get("paper") or "",
+                book=bool(a.get("book")),
+                parse_mode=a.get("parse_mode") or "auto",
+                strategy=a.get("strategy") or "auto",
+                allow_cloud=a.get("allow_cloud") is True,
+                budget=a.get("budget"),
+                timeout=min(900, max(5, timeout)),
+                json=True,
+            ),
+        ), []
     if name == "upload_paper":
         return cmd_upload(
             client,
@@ -1959,6 +2037,7 @@ def mcp_call(
             "layout_revision": resp.get("layout_revision"),
             "operation_id": (resp.get("operation") or {}).get("id"),
             "already_applied": bool(resp.get("already_applied")),
+            "snapped_questions": int(((resp.get("operation") or {}).get("after_snapshot") or {}).get("snapped_questions") or 0),
             "created_ids": resp.get("created_ids") or [],
             "replaced_ids": resp.get("replaced_ids") or [],
             "skipped_protected": resp.get("skipped_protected") or [],
