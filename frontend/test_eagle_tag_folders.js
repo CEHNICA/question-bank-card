@@ -67,5 +67,13 @@ assert.match(
 );
 assert.match(html, /group:knowledge/, "标签分区含知识点根");
 assert.match(html, /group:method/, "标签分区含解题方法根");
+assert.match(html, /group:custom/, "标签分区含自定义根");
+assert.match(html, /buildTagTreeNodes\('custom'/, "左侧标签树构建自定义标签");
+assert.match(html, /tagKindLabel\(kind\)/, "左侧标签树的新建菜单文案支持三种类型");
+assert.doesNotMatch(
+  html,
+  /window\.prompt\('新建标签类型：输入「知识点」或「方法」'/,
+  "新建标签不再弹浏览器原生 prompt"
+);
 
 console.log("Eagle tag-as-folder static checks: OK");
