@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 MAX_PAGES = 40
 FAST_CONCURRENCY = 2
 FAST_REREAD_LIMIT = 6
+FAST_PAGE_MAX_TOKENS = 24000
+FAST_PAGE_RETRY_MAX_TOKENS = 32000
+FAST_REREAD_MAX_TOKENS = 8000
 FAST_BLOCK_WAIT_SECONDS = 50
 FAST_BLOCK_POLL_SECONDS = 0.5
 FAST_STRATEGIES = ("block_guided", "vision_then_snap")
@@ -1164,7 +1167,9 @@ def _execute_fast(job, paper):
     active_pages: dict = {}
     active_rereads: dict = {}
     prepared_pages: dict[int, tuple] = {}
-    done_pages: dict[int, tuple[str | None, Exception | None, float, float]] = {}
+    page_stats: dict[int, dict] = {}
+    pending_page_retries: list[tuple[int, str, int]] = []
+    done_pages: dict[int, tuple[str | None, Exception | None, int]] = {}
     next_submit = job.progress
     next_merge = job.progress
     peak_in_flight = 0
@@ -1237,7 +1242,7 @@ def _execute_fast(job, paper):
             if len(reread_chosen) >= FAST_REREAD_LIMIT:
                 reread_skipped_limit.append(card.get("number"))
                 continue
-            pages_left = max(0, total - next_submit)
+            pages_left = max(0, total - next_submit) + len(pending_page_retries)
             if job.budget - job.calls <= pages_left:
                 if pages_left == 0:
                     reread_skipped_budget.append(card.get("number"))
@@ -1262,7 +1267,7 @@ def _execute_fast(job, paper):
                 fast.REREAD_PROMPT,
                 [url],
                 job.provider_token,
-                max_tokens=6000,
+                max_tokens=FAST_REREAD_MAX_TOKENS,
                 config=config,
                 fast=False,
             )
@@ -1270,6 +1275,67 @@ def _execute_fast(job, paper):
             peak_in_flight = max(peak_in_flight, len(active_pages) + len(active_rereads))
             return True
         return False
+
+    def _queue_page_retry(idx, page_error):
+        prompt, _, _, _ = prepared_pages[idx]
+        notes.append(
+            f"第 {idx + 1} 页整页直出未通过校验（{type(page_error).__name__}：{str(page_error)[:120]}），正在重试一次。"
+        )
+        page_stats[idx]["retry_reason"] = f"{type(page_error).__name__}: {str(page_error)[:160]}"
+        if isinstance(page_error, ai.TruncationError):
+            retry_max_tokens = FAST_PAGE_RETRY_MAX_TOKENS
+            retry_prompt = prompt + (
+                f"\n【上次输出被长度上限截断】{str(page_error)[:240]}\n"
+                "本次请大幅精简思考过程：不要解题、不要在思考中复述题干或预演完整 JSON，"
+                "只快速核对每题题号、公式、选项与范围，直接输出一个完整、紧凑的 JSON 对象。"
+            )
+        else:
+            retry_max_tokens = FAST_PAGE_MAX_TOKENS
+            retry_prompt = prompt + (
+                f"\n【上次输出未通过校验】{str(page_error)[:300]}\n"
+                "请重新逐题核对整页并严格按要求返回一个完整 JSON 对象："
+                "题框只包含本题内容，不同题目不要共用题框；配图必须落在本题题框内；续题只用于本页第一题。"
+            )
+        pending_page_retries.append((idx, retry_prompt, retry_max_tokens))
+        pending_page_retries.sort(key=lambda item: item[0])
+
+    def _submit_one_page_retry():
+        nonlocal peak_in_flight
+        if not pending_page_retries:
+            return False
+        if job.calls >= job.budget:
+            return False
+        idx, retry_prompt, retry_max_tokens = pending_page_retries.pop(0)
+        _, images, _, _ = prepared_pages[idx]
+        reserve(job, f"第 {idx + 1} 页 · 整页直出重试")
+        page_stats[idx]["attempts"] = 2
+        submitted_at = time.monotonic()
+        if page_cap == 1:
+            peak_in_flight = max(peak_in_flight, 1 + len(active_rereads))
+            try:
+                raw_retry = ai.intake_request(
+                    retry_prompt, images, job.provider_token, max_tokens=retry_max_tokens, config=config, fast=False
+                )
+                page_stats[idx]["elapsed_s"] += time.monotonic() - submitted_at
+                done_pages[idx] = (raw_retry, None, 2)
+            except Stopped:
+                raise
+            except Exception as error:
+                page_stats[idx]["elapsed_s"] += time.monotonic() - submitted_at
+                done_pages[idx] = (None, error, 2)
+            return True
+        future = pool.submit(
+            ai.intake_request,
+            retry_prompt,
+            images,
+            job.provider_token,
+            max_tokens=retry_max_tokens,
+            config=config,
+            fast=False,
+        )
+        active_pages[future] = (idx, submitted_at, 2)
+        peak_in_flight = max(peak_in_flight, len(active_pages) + len(active_rereads))
+        return True
 
     def _submit_one_page():
         nonlocal next_submit, peak_in_flight
@@ -1296,20 +1362,31 @@ def _execute_fast(job, paper):
         prepared_pages[idx] = (prompt, images, source_kind, visible)
         next_submit += 1
         submitted_at = time.monotonic()
+        page_stats[idx] = {"attempts": 1, "started_s": submitted_at - run_started, "elapsed_s": 0.0, "retry_reason": ""}
         if page_cap == 1:
             peak_in_flight = max(peak_in_flight, 1 + len(active_rereads))
             try:
                 raw_single = ai.intake_request(
-                    prompt, images, job.provider_token, max_tokens=16000, config=config, fast=False
+                    prompt, images, job.provider_token, max_tokens=FAST_PAGE_MAX_TOKENS, config=config, fast=False
                 )
-                done_pages[idx] = (raw_single, None, submitted_at - run_started, time.monotonic() - submitted_at)
+                page_stats[idx]["elapsed_s"] += time.monotonic() - submitted_at
+                done_pages[idx] = (raw_single, None, 1)
+            except Stopped:
+                raise
             except Exception as error:
-                done_pages[idx] = (None, error, submitted_at - run_started, time.monotonic() - submitted_at)
+                page_stats[idx]["elapsed_s"] += time.monotonic() - submitted_at
+                _queue_page_retry(idx, error)
             return True
         future = pool.submit(
-            ai.intake_request, prompt, images, job.provider_token, max_tokens=16000, config=config, fast=False
+            ai.intake_request,
+            prompt,
+            images,
+            job.provider_token,
+            max_tokens=FAST_PAGE_MAX_TOKENS,
+            config=config,
+            fast=False,
         )
-        active_pages[future] = (idx, submitted_at)
+        active_pages[future] = (idx, submitted_at, 1)
         peak_in_flight = max(peak_in_flight, len(active_pages) + len(active_rereads))
         return True
 
@@ -1317,13 +1394,12 @@ def _execute_fast(job, paper):
         nonlocal next_merge
         while next_merge in done_pages:
             idx = next_merge
-            raw, error, started_s, elapsed_s = done_pages.pop(idx)
-            prompt, images, source_kind, visible = prepared_pages.pop(idx)
+            raw, error, attempt = done_pages.pop(idx)
+            _, _, source_kind, visible = prepared_pages[idx]
             previous = cards[-1] if cards and cards[-1]["regions"][-1]["page_idx"] == idx - 1 else None
             page_cards = None
             page_notes = []
             source_used = source_kind
-            attempts = 1
             page_error = None
             try:
                 if error is not None:
@@ -1336,48 +1412,29 @@ def _execute_fast(job, paper):
             except Exception as exc:
                 page_error = exc
             if page_cards is None:
+                if attempt == 1:
+                    _queue_page_retry(idx, page_error)
+                    break
                 notes.append(
-                    f"第 {idx + 1} 页整页直出未通过校验（{type(page_error).__name__}：{str(page_error)[:120]}），正在重试一次。"
+                    f"第 {idx + 1} 页整页直出两次未完成（{type(page_error).__name__}：{str(page_error)[:120]}），"
+                    "已改用分区识读兜底。"
                 )
-                previous = cards[-1] if cards and cards[-1]["regions"][-1]["page_idx"] == idx - 1 else None
-                retry_prompt = prompt + (
-                    f"\n【上次输出未通过校验】{str(page_error)[:300]}\n"
-                    "请重新逐题核对整页并严格按要求返回一个完整 JSON 对象："
-                    "题框只包含本题内容，不同题目不要共用题框；配图必须落在本题题框内；续题只用于本页第一题。"
-                )
-                if job.calls >= job.budget:
-                    raise Invalid("已达调用上限，调高总上限后可从上次完成的页面继续。")
-                reserve(job, f"第 {idx + 1} 页 · 整页直出重试")
-                attempts = 2
-                retry_started = time.monotonic()
                 try:
-                    raw_retry = ai.intake_request(
-                        retry_prompt, images, job.provider_token, max_tokens=16000, config=config, fast=False
-                    )
-                    elapsed_s = round(elapsed_s + (time.monotonic() - retry_started), 2)
-                    page_cards, page_notes = fast.normalize_response(
-                        raw_retry, paper, idx, previous, parse_page, blocks=visible if source_kind == "block" else None
-                    )
+                    page_cards, page_notes = _fast_fallback_page(job, idx, store, plan)
                 except Stopped:
                     raise
-                except Exception as second_error:
-                    notes.append(
-                        f"第 {idx + 1} 页整页直出两次未完成（{type(second_error).__name__}：{str(second_error)[:120]}），"
-                        "已改用分区识读兜底。"
-                    )
-                    try:
-                        page_cards, page_notes = _fast_fallback_page(job, idx, store, plan)
-                    except Stopped:
+                except Exception as fallback_error:
+                    if isinstance(fallback_error, Invalid) and "调用上限" in str(fallback_error):
                         raise
-                    except Exception as fallback_error:
-                        if isinstance(fallback_error, Invalid) and "调用上限" in str(fallback_error):
-                            raise
-                        raise Invalid(
-                            f"第 {idx + 1} 页整页直出与分区识读兜底均未完成：{second_error}；{fallback_error}"
-                        ) from fallback_error
-                    source_used = "ai_fallback"
-                    page_note_fallback = f"第 {idx + 1} 页已改用分区识读兜底，请核对。"
-                    page_notes = [*page_notes, page_note_fallback]
+                    raise Invalid(
+                        f"第 {idx + 1} 页整页直出与分区识读兜底均未完成：{page_error}；{fallback_error}"
+                    ) from fallback_error
+                source_used = "ai_fallback"
+                page_note_fallback = f"第 {idx + 1} 页已改用分区识读兜底，请核对。"
+                page_notes = [*page_notes, page_note_fallback]
+            prepared_pages.pop(idx, None)
+            stats = page_stats.pop(idx, None) or {}
+            attempts = int(stats.get("attempts") or attempt)
             if not page_cards:
                 notes.append(f"第 {idx + 1} 页整页直出未识别到题目，请核查是否漏页。")
             merge(cards, page_cards)
@@ -1387,11 +1444,13 @@ def _execute_fast(job, paper):
                 "questions": len(page_cards),
                 "blocks": len(visible) if source_used == source_kind else 0,
                 "calls": attempts,
-                "started_s": round(started_s, 2),
-                "elapsed_s": round(elapsed_s, 2),
+                "started_s": round(float(stats.get("started_s") or 0.0), 2),
+                "elapsed_s": round(float(stats.get("elapsed_s") or 0.0), 2),
             }
             if attempts > 1:
                 meta["retried"] = True
+                if stats.get("retry_reason"):
+                    meta["retry_reason"] = stats["retry_reason"]
             if source_used == "ai_fallback":
                 meta["fallback"] = True
             page_meta[str(idx)] = meta
@@ -1429,29 +1488,44 @@ def _execute_fast(job, paper):
         if job.progress > 0:
             _enqueue_rereads(job.progress)
 
-        while next_merge < total or active_pages or active_rereads or pending_rereads:
+        while next_merge < total or active_pages or active_rereads or pending_rereads or pending_page_retries:
             # Fill dedicated background reread slot first when page_cap < total_cap
-            # (e.g. FAST_CONCURRENCY=1 overlap mode); otherwise prioritize pages so
-            # every page starts with zero batch-barrier idle time and MinerU finishes
-            # before rereads launch.
+            # (e.g. FAST_CONCURRENCY=1 overlap mode); otherwise prioritize pages
+            # and page retries so lower-index pages unblock merging without stalling
+            # the sliding-window pool.
             if page_cap < total_cap:
                 while pending_rereads and len(active_rereads) < (total_cap - page_cap):
                     if not _submit_one_reread():
                         break
             while (
-                next_submit < total
+                (pending_page_retries or next_submit < total)
                 and len(active_pages) < page_cap
                 and (len(active_pages) + len(active_rereads)) < total_cap
             ):
-                if not _submit_one_page():
+                if pending_page_retries:
+                    if not _submit_one_page_retry():
+                        break
+                elif not _submit_one_page():
                     break
                 if done_pages:
                     _merge_ready_pages()
                     break
-            if next_submit < total and not active_pages and not done_pages and job.calls >= job.budget:
-                raise Invalid("已达调用上限，调高总上限后可从上次完成的页面继续。")
             if done_pages:
                 _merge_ready_pages()
+            if (
+                pending_page_retries
+                and len(active_pages) < page_cap
+                and (len(active_pages) + len(active_rereads)) < total_cap
+                and job.calls < job.budget
+            ):
+                continue
+            if (
+                (next_submit < total or pending_page_retries)
+                and not active_pages
+                and next_merge not in done_pages
+                and job.calls >= job.budget
+            ):
+                raise Invalid("已达调用上限，调高总上限后可从上次完成的页面继续。")
             if next_merge == total:
                 if vision_then_snap:
                     _refresh_blocks()
@@ -1463,25 +1537,39 @@ def _execute_fast(job, paper):
 
             in_flight = list(active_pages) + list(active_rereads)
             if not in_flight:
-                if next_merge < total:
+                if next_merge < total or pending_page_retries:
                     continue
                 if pending_rereads:
                     continue
                 break
-            if page_cap == 1 and next_submit < total and not active_pages:
-                # Let the coordinator immediately start the next page while the
+            if page_cap == 1 and (next_submit < total or pending_page_retries) and not active_pages:
+                # Let the coordinator immediately start the next page / retry while the
                 # background reread continues in parallel.
                 continue
             finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for future in finished:
                 if future in active_pages:
-                    idx, submitted_at = active_pages.pop(future)
-                    elapsed_s = time.monotonic() - submitted_at
-                    started_s = submitted_at - run_started
+                    idx, submitted_at, attempt = active_pages.pop(future)
+                    page_stats[idx]["elapsed_s"] += time.monotonic() - submitted_at
                     try:
-                        done_pages[idx] = (future.result(), None, started_s, elapsed_s)
+                        raw_out = future.result()
+                        error_out = None
+                    except Stopped:
+                        raise
                     except Exception as error:
-                        done_pages[idx] = (None, error, started_s, elapsed_s)
+                        raw_out = None
+                        error_out = error
+                    if attempt == 1 and error_out is not None:
+                        _queue_page_retry(idx, error_out)
+                    elif attempt == 1 and idx > next_merge:
+                        try:
+                            fast.decode_json(raw_out)
+                        except Exception as decode_error:
+                            _queue_page_retry(idx, decode_error)
+                        else:
+                            done_pages[idx] = (raw_out, None, attempt)
+                    else:
+                        done_pages[idx] = (raw_out, error_out, attempt)
                 elif future in active_rereads:
                     _finish_reread_future(future)
             _merge_ready_pages()

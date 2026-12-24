@@ -103,6 +103,90 @@ class TruncationError(ServiceError):
     until the user manually runs the connection probe again.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        finish_reason: str = "length",
+        max_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        reasoning_tokens: int | None = None,
+        content_chars: int | None = None,
+        reasoning_chars: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.finish_reason = finish_reason
+        self.max_tokens = max_tokens
+        self.completion_tokens = completion_tokens
+        self.reasoning_tokens = reasoning_tokens
+        self.content_chars = content_chars
+        self.reasoning_chars = reasoning_chars
+
+
+_OUTPUT_LIMITS: dict[tuple[str, str], int] = {}
+_OUTPUT_LIMIT_PATTERNS = (
+    re.compile(r"max_(?:completion_)?tokens[^\[\]]{0,40}\[\s*\d+\s*,\s*(\d+)\s*\]", re.I),
+    re.compile(
+        r"max_(?:completion_)?tokens[^.\n]{0,60}"
+        r"(?:<=|less than or equal to|at most|maximum(?: allowed)?(?: is| of)?|"
+        r"exceeds?(?: the)?(?: maximum)?(?: of)?|上限为?|不超过)\s*(\d+)",
+        re.I,
+    ),
+)
+
+
+def _output_limit(response, detail: str = "") -> int | None:
+    """Return the provider's reported max output token cap when an HTTP 400 names one."""
+    sources: list[str] = []
+    if detail:
+        sources.append(detail)
+    try:
+        raw_text = response.text
+        if isinstance(raw_text, str) and raw_text:
+            sources.append(raw_text[:2000])
+    except (AttributeError, TypeError, ValueError):
+        pass
+    for text in sources:
+        for pattern in _OUTPUT_LIMIT_PATTERNS:
+            match = pattern.search(text)
+            if match:
+                value = int(match.group(1))
+                if value >= 256:
+                    return value
+    return None
+
+
+def _truncation_error(body: dict, choice: dict, max_tokens: int) -> TruncationError:
+    """Build a non-secret TruncationError carrying finish_reason and token counts."""
+    usage = body.get("usage") if isinstance(body, dict) and isinstance(body.get("usage"), dict) else {}
+    completion_tokens = usage.get("completion_tokens") if type(usage.get("completion_tokens")) is int else None
+    reasoning_tokens = usage.get("reasoning_tokens") if type(usage.get("reasoning_tokens")) is int else None
+    if reasoning_tokens is None:
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict) and type(details.get("reasoning_tokens")) is int:
+            reasoning_tokens = details["reasoning_tokens"]
+    message = choice.get("message") if isinstance(choice, dict) and isinstance(choice.get("message"), dict) else {}
+    content_text = message.get("content") if isinstance(message.get("content"), str) else ""
+    reasoning_text = _extract_reasoning_text(message) if message else ""
+    parts = ["finish_reason=length", f"max_tokens={max_tokens}"]
+    if completion_tokens is not None:
+        parts.append(f"completion_tokens={completion_tokens}")
+    if reasoning_tokens is not None:
+        parts.append(f"reasoning_tokens={reasoning_tokens}")
+    elif reasoning_text:
+        parts.append(f"reasoning_chars={len(reasoning_text)}")
+    if content_text:
+        parts.append(f"content_chars={len(content_text)}")
+    return TruncationError(
+        f"答案超过本次长度限制，未保存不完整结果（{'，'.join(parts)}）。",
+        finish_reason="length",
+        max_tokens=max_tokens,
+        completion_tokens=completion_tokens,
+        reasoning_tokens=reasoning_tokens,
+        content_chars=len(content_text),
+        reasoning_chars=len(reasoning_text),
+    )
+
 
 class RateLimitError(ServiceError):
     """临时并发或速率受限（HTTP 429），不清空已测通状态。"""
@@ -1564,17 +1648,39 @@ def _request(
     if kind:
         ensure_ready(kind)
     key = _acquire_pool_key(config)
-    payload = _build_chat_payload(config, prompt, image_urls, max_tokens, stream=False)
+    limit_key = (str(config.get("provider") or ""), str(config.get("model") or ""))
+    effective_max_tokens = int(max_tokens)
+    with _lock:
+        known_cap = _OUTPUT_LIMITS.get(limit_key)
+    if known_cap is not None and known_cap < effective_max_tokens:
+        effective_max_tokens = known_cap
+    payload = _build_chat_payload(config, prompt, image_urls, effective_max_tokens, stream=False)
     if kind:
         ensure_ready(kind)
+    headers = {"Authorization": f"Bearer {key}", **provider_catalog.request_headers(config["base_url"])}
     try:
         response = requests.post(
             config["base_url"] + "/chat/completions",
             json=payload,
-            headers={"Authorization": f"Bearer {key}", **provider_catalog.request_headers(config["base_url"])},
+            headers=headers,
             timeout=(15, 180),
             allow_redirects=False,
         )
+        if response.status_code == 400:
+            detail_400 = _upstream_error_detail(response)
+            cap = _output_limit(response, detail_400)
+            if cap is not None and cap < effective_max_tokens:
+                with _lock:
+                    _OUTPUT_LIMITS[limit_key] = cap
+                effective_max_tokens = cap
+                payload = _build_chat_payload(config, prompt, image_urls, effective_max_tokens, stream=False)
+                response = requests.post(
+                    config["base_url"] + "/chat/completions",
+                    json=payload,
+                    headers=headers,
+                    timeout=(15, 180),
+                    allow_redirects=False,
+                )
         if response.status_code == 429:
             retry_after = _parse_retry_after(response)
             _mark_key_cooldown(config["provider"], key, retry_after if retry_after is not None else 15.0)
@@ -1610,7 +1716,7 @@ def _request(
             )
         choice = body["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise TruncationError("答案超过本次长度限制，未保存不完整结果。")
+            raise _truncation_error(body, choice, effective_max_tokens)
         message = choice["message"]
         text, thinking = _response_content(message)
         reasoning_text = _extract_reasoning_text(message)

@@ -1627,3 +1627,132 @@ class FastIntakeTests(TestCase):
         self.assertEqual(res["snapped"], 2)
         self.assertEqual(cards[0]["_block_ids"], [2, 3])
         self.assertEqual(cards[1]["_block_ids"], [4, 5])
+
+    def test_fast_page_max_tokens_and_concurrent_truncation_retries(self):
+        doc = _make_pdf_bytes([["1. Q1 stem"], ["2. Q2 stem"], ["3. Q3 stem"]])
+        created = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("trunc.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        Block.objects.filter(paper=self.paper).delete()
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+
+        def page_json(number, stem):
+            return json.dumps(
+                {
+                    "questions": [
+                        {
+                            "number": number,
+                            "section": "",
+                            "question_type": "fill_blank",
+                            "boxes": [[80, 80, 900, 160]],
+                            "stem": stem,
+                            "options": {},
+                            "confidence": 0.96,
+                            "warnings": [],
+                        }
+                    ],
+                    "warnings": [],
+                },
+                ensure_ascii=False,
+            )
+
+        retry_barrier = threading.Barrier(2, timeout=3)
+        seen_calls: list[tuple[int, bool, int]] = []
+        in_flight = 0
+        max_seen = 0
+        lock = threading.Lock()
+
+        def fake_request(prompt, *args, **kwargs):
+            nonlocal in_flight, max_seen
+            page_num = 1 if "第 1/3 页" in prompt else (2 if "第 2/3 页" in prompt else 3)
+            is_retry = "上次输出被长度上限截断" in prompt
+            max_tok = int(kwargs.get("max_tokens") or 0)
+            with lock:
+                in_flight += 1
+                max_seen = max(max_seen, in_flight)
+                seen_calls.append((page_num, is_retry, max_tok))
+            try:
+                if page_num in (1, 2) and not is_retry:
+                    raise agent.ai.TruncationError(
+                        "答案超过本次长度限制，未保存不完整结果（finish_reason=length，max_tokens=24000，completion_tokens=24000）。",
+                        max_tokens=24000,
+                        completion_tokens=24000,
+                    )
+                if page_num in (1, 2) and is_retry:
+                    # Would deadlock if page retries ran synchronously on the coordinator thread.
+                    retry_barrier.wait()
+                    return page_json(page_num, f"Q{page_num} stem after retry")
+                return page_json(3, "Q3 stem ok")
+            finally:
+                with lock:
+                    in_flight -= 1
+
+        self.request.side_effect = fake_request
+        self.start = self.start | {"fast_strategy": "vision_then_snap"}
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(max_seen, 2)
+        self.assertEqual(self.request.call_count, 5)
+        first_pass_tokens = [tok for _, is_retry, tok in seen_calls if not is_retry]
+        retry_tokens = [tok for _, is_retry, tok in seen_calls if is_retry]
+        self.assertEqual(first_pass_tokens, [agent.FAST_PAGE_MAX_TOKENS] * 3)
+        self.assertEqual(retry_tokens, [agent.FAST_PAGE_RETRY_MAX_TOKENS] * 2)
+        pages_meta = status["report"]["fast"]["pages"]
+        self.assertTrue(pages_meta["0"].get("retried"))
+        self.assertTrue(pages_meta["1"].get("retried"))
+        self.assertFalse(pages_meta["2"].get("retried", False))
+        self.assertIn("finish_reason=length", pages_meta["0"].get("retry_reason", ""))
+        self.assertIn("finish_reason=length", pages_meta["1"].get("retry_reason", ""))
+        self.assertEqual(self.paper.questions.count(), 3)
+
+    def test_fast_retry_exhausted_budget_fails_cleanly_preserving_merged_progress(self):
+        doc = _make_pdf_bytes([["1. Q1 stem"], ["2. Q2 stem"]])
+        created = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("budget.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        Block.objects.filter(paper=self.paper).delete()
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+        page0_ok = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[80, 80, 900, 160]],
+                        "stem": "Q1 ok",
+                        "options": {},
+                        "confidence": 0.96,
+                        "warnings": [],
+                    }
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        p1_failed = threading.Event()
+
+        def fake_request(prompt, *args, **kwargs):
+            if "第 2/2 页" in prompt:
+                p1_failed.set()
+                raise agent.ai.TruncationError("答案超过本次长度限制（finish_reason=length）。")
+            # Wait until page 1 fails first so budget=2 is already exhausted before page 0 returns.
+            p1_failed.wait(2)
+            return page0_ok
+
+        self.request.side_effect = fake_request
+        self.start = self.start | {"budget": 2, "fast_strategy": "vision_then_snap"}
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "failed", status)
+        self.assertIn("调用上限", status["message"])
+        # Page 0 was already merged and checkpointed before failing on Page 1's retry budget.
+        self.assertEqual(status["progress"], 1)
+        self.assertEqual(status["calls"], 2)
