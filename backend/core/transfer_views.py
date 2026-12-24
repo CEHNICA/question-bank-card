@@ -25,7 +25,7 @@ from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import credential_settings, library_transfer, restore_points
+from . import auto_backups, credential_settings, library_transfer, restore_points
 from .library_transfer import TransferError, UploadCancelledError
 from .version import APP_VERSION
 
@@ -1460,6 +1460,57 @@ def restore_points_delete_view(request):
         return _error(str(error))
     except (OSError, ValueError):
         return _error("删除还原点失败，请稍后重试。", status=500)
+    response = JsonResponse(result)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+# ---------------------------------------------------------------- 更新与迁移自动备份
+
+
+def _upgrade_backups_payload() -> dict[str, Any]:
+    database = Path(library_transfer.database_path())
+    folder = auto_backups.backup_folder(database)
+    items = auto_backups.list_auto_backups(folder)
+    return {
+        "items": items,
+        "count": len(items),
+        "total_size": sum(int(item.get("size") or 0) for item in items),
+        "max_keep": auto_backups.AUTO_BACKUP_KEEP,
+        "current_db_size": auto_backups.database_disk_size(database),
+    }
+
+
+@csrf_exempt
+def upgrade_backups_view(request):
+    """GET /api/backup/upgrade-backups: 查看更新与迁移自动留下的数据库备份。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("更新与迁移备份只能在本机查看", 403)
+    response = JsonResponse(_upgrade_backups_payload())
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def upgrade_backups_clean_view(request):
+    """POST /api/backup/upgrade-backups/clean: 清理旧的更新/迁移自动备份，只保留最新 1 份。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    folder = auto_backups.backup_folder(library_transfer.database_path())
+    with library_transfer._backup_lock():
+        before_total = sum(int(item.get("size") or 0) for item in auto_backups.list_auto_backups(folder))
+        cleaned = auto_backups.prune_auto_backups(folder, keep=1)
+        result = _upgrade_backups_payload()
+    result["cleaned"] = cleaned
+    result["freed_bytes"] = max(0, before_total - int(result["total_size"]))
     response = JsonResponse(result)
     response["Cache-Control"] = "no-store"
     return response

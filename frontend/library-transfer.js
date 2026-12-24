@@ -12,6 +12,7 @@
   let selectedPapers = new Set(), selectedFolders = new Set();
   let restoreData = null, restoreLoading = false, restoreError = "";
   let restoreLabelDraft = "", pendingRestore = null, pendingDeleteId = "";
+  let upgradeBackupData = null, upgradeBackupLoading = false, upgradeBackupError = "";
 
   function el(tag, className = "", text) {
     const node = document.createElement(tag);
@@ -417,6 +418,118 @@
     box.append(card);
   }
 
+  // ---- 更新与迁移自动备份 -------------------------------------------
+
+  function applyUpgradeBackupPayload(body) {
+    if (!body || typeof body !== "object") return;
+    upgradeBackupData = {
+      items: Array.isArray(body.items) ? body.items : [],
+      max_keep: Number(body.max_keep) || 2,
+      total_size: Number(body.total_size) || 0,
+      current_db_size: Number(body.current_db_size) || 0,
+    };
+  }
+
+  async function loadUpgradeBackups() {
+    if (upgradeBackupLoading) return;
+    upgradeBackupLoading = true;
+    upgradeBackupError = "";
+    renderUpgradeBackups();
+    try {
+      const body = await json("/api/backup/upgrade-backups");
+      applyUpgradeBackupPayload(body);
+    } catch (error) {
+      upgradeBackupError = error.message || "更新与迁移备份暂时读不出来。";
+    } finally {
+      upgradeBackupLoading = false;
+      renderUpgradeBackups();
+    }
+  }
+
+  function renderUpgradeBackups() {
+    const box = $("transferUpgradeBackups");
+    if (!box) return;
+    box.replaceChildren();
+    if (upgradeBackupLoading && !upgradeBackupData) {
+      box.append(el("p", "settings-footnote", "正在读取更新与迁移备份…"));
+      return;
+    }
+    if (upgradeBackupError && !upgradeBackupData) {
+      const retry = el("button", "button button-small button-quiet", "重新读取");
+      retry.type = "button";
+      retry.disabled = busy;
+      retry.addEventListener("click", () => { void loadUpgradeBackups(); });
+      const errRow = el("div", "transfer-picker-bar");
+      errRow.append(el("span", "transfer-status is-error", upgradeBackupError), retry);
+      box.append(errRow);
+      return;
+    }
+    const items = upgradeBackupData?.items || [];
+    const maxKeep = upgradeBackupData?.max_keep || 2;
+    const totalSize = upgradeBackupData?.total_size || 0;
+    const dbSize = upgradeBackupData?.current_db_size || 0;
+    const dbHint = dbSize > 0 ? `（当前数据库约 ${megabytes(dbSize)}）` : "";
+    if (!items.length) {
+      box.append(
+        el(
+          "p",
+          "settings-footnote",
+          `还没有更新或迁移备份。更新、或升级数据库结构前会自动留一份数据库快照${dbHint}。`,
+        ),
+      );
+      return;
+    }
+    box.append(
+      el(
+        "p",
+        "settings-footnote",
+        `已保留 ${items.length} / ${maxKeep} 份更新与迁移备份，共占 ${megabytes(totalSize)}${dbHint}。超出上限时自动清理最旧的。`,
+      ),
+    );
+    const list = el("div", "transfer-rp-list");
+    items.forEach((item) => {
+      const row = el("div", "transfer-rp-item");
+      const info = el("div", "transfer-rp-info");
+      const titleLine = el("div", "transfer-rp-title");
+      titleLine.append(el("strong", "", item.kind === "update" ? "更新前自动备份" : "迁移前自动备份"));
+      const metaBits = [when(item.created_at) || moment(item.created_at), megabytes(item.size)].filter(Boolean);
+      info.append(titleLine, el("div", "transfer-rp-meta", metaBits.join(" · ")));
+      row.append(info);
+      list.append(row);
+    });
+    box.append(list);
+    if (items.length > 1) {
+      const cleanRow = el("div", "transfer-picker-bar");
+      const cleanBtn = el("button", "button button-small", "清理旧备份（保留最新 1 份）");
+      cleanBtn.type = "button";
+      cleanBtn.disabled = busy;
+      cleanBtn.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        renderUpgradeBackups();
+        try {
+          const body = await post("/api/backup/upgrade-backups/clean", {});
+          applyUpgradeBackupPayload(body);
+          const cleaned = Number(body.cleaned) || 0;
+          status(
+            "auto",
+            cleaned > 0
+              ? `已清理 ${cleaned} 份旧备份，释放 ${megabytes(body.freed_bytes || 0)}。`
+              : "没有需要清理的旧备份。",
+            false,
+          );
+        } catch (error) {
+          status("auto", error.message, true);
+        } finally {
+          busy = false;
+          renderUpgradeBackups();
+        }
+      });
+      cleanRow.append(cleanBtn);
+      box.append(cleanRow);
+    }
+  }
+
   // ---- 导出 --------------------------------------------------------
 
   async function loadCatalog(force = false) {
@@ -794,6 +907,9 @@
     restoreError = "";
     pendingRestore = null;
     pendingDeleteId = "";
+    upgradeBackupData = null;
+    upgradeBackupLoading = false;
+    upgradeBackupError = "";
     host.replaceChildren();
     // 1.26.16：这一区的引导改由页头统一给（每个区一句），这里不再重复一遍。
     const restoreBox = el("section", "settings-section");
@@ -813,6 +929,21 @@
     const restoreStatus = el("p", "transfer-status");
     restoreStatus.id = "transferStatusrestore";
     restoreBox.append(restoreInner, restorePreview, restoreStatus);
+
+    const upgradeBox = el("section", "settings-section");
+    upgradeBox.append(
+      el("h3", "", "更新与迁移备份"),
+      el(
+        "p",
+        "settings-footnote",
+        "题有据在更新安装前、或升级数据库结构前，会自动留一份题库数据库快照（只含题库数据库，不含原卷图片）。两类备份共用上限，默认最多保留 2 份，超出自动清理最旧的。",
+      ),
+    );
+    const upgradeInner = el("div");
+    upgradeInner.id = "transferUpgradeBackups";
+    const upgradeStatus = el("p", "transfer-status");
+    upgradeStatus.id = "transferStatusauto";
+    upgradeBox.append(upgradeInner, upgradeStatus);
 
     const exportBox = el("section", "settings-section");
     exportBox.append(el("h3", "", "导出备份"), el("p", "settings-footnote", "把整库（含原卷照片）打成一个包，放到你自己选的文件夹里。"));
@@ -842,10 +973,12 @@
     recordsStatus.id = "transferStatusrecords";
     recordsBox.append(records, recordsStatus);
 
-    host.append(restoreBox, exportBox, mergeBox, recordsBox);
+    host.append(restoreBox, upgradeBox, exportBox, mergeBox, recordsBox);
     renderRestorePoints();
+    renderUpgradeBackups();
     renderExport(); renderMerge();
     void loadRestorePoints();
+    void loadUpgradeBackups();
     void loadRecords();
   }
 
@@ -853,6 +986,7 @@
     mount,
     refresh() {
       void loadRestorePoints();
+      void loadUpgradeBackups();
       void loadRecords();
     },
   };
