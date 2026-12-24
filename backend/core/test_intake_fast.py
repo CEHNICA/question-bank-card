@@ -1,6 +1,7 @@
 """Offline acceptance tests for the fast whole-page structured intake mode."""
 
 import json
+import threading
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -298,6 +299,93 @@ class FastIntakeTests(TestCase):
         q1 = self.paper.questions.get(number=1)
         self.assertEqual(q1.figures[0]["bbox"], [200.0, 185.0, 320.0, 250.0])
 
+    def test_fast_reread_overlaps_next_page_batch(self):
+        """A settled page's focused re-read starts before the next page is read."""
+        doc = _make_pdf_bytes(
+            [
+                ["1. Solve x - 2 = 0."],
+                ["2. Calculate 6 + 9."],
+                ["3. Find the even number."],
+            ]
+        )
+        created = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("three.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=created.json()["paper"]["id"])
+        Block.objects.filter(paper=self.paper).delete()
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+
+        def vision_page(number, stem):
+            return json.dumps(
+                {
+                    "questions": [
+                        {
+                            "number": number,
+                            "section": "",
+                            "question_type": "fill_blank",
+                            "boxes": [[80, 80, 900, 160]],
+                            "stem": stem,
+                            "options": {},
+                            "confidence": 0.95,
+                            "warnings": ["题干可能不完整"] if number == 1 else [],
+                        }
+                    ],
+                    "warnings": [],
+                },
+                ensure_ascii=False,
+            )
+
+        page0 = vision_page(1, "Solve $x-2=0$.")
+        page1 = vision_page(2, "Calculate $6+9$.")
+        page2 = vision_page(3, "Find the even number.")
+        reread = json.dumps(
+            {
+                "number": 1,
+                "question_type": "fill_blank",
+                "stem": "Solve $x-2=0$ and check the root.",
+                "options": {},
+                "printed_answer": "",
+                "printed_analysis": "",
+                "confidence": 0.98,
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        reread_started = threading.Event()
+        release_reread = threading.Event()
+        order = []
+        lock = threading.Lock()
+
+        def fake_request(prompt, images, token, **kwargs):
+            nonlocal order
+            if prompt == fast.REREAD_PROMPT:
+                with lock:
+                    order.append("reread")
+                reread_started.set()
+                self.assertTrue(release_reread.wait(5))
+                return reread
+            if "第 3/3 页" in prompt:
+                with lock:
+                    order.append("page2")
+                # This would time out if the page-0 re-read were deferred
+                # until after every page had been read.
+                self.assertTrue(reread_started.wait(3))
+                release_reread.set()
+                return page2
+            if "第 2/3 页" in prompt:
+                return page1
+            return page0
+
+        self.request.side_effect = fake_request
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(self.request.call_count, 4)
+        self.assertEqual(order, ["reread", "page2"])
+        self.assertEqual(status["report"]["fast"]["reread"], [{"number": 1, "ok": True, "result": "accepted"}])
+        self.assertIn("check the root", self.paper.questions.get(number=1).stem)
+
     def test_fast_budget_stops_and_resumes_from_completed_page(self):
         self.start["budget"] = 1
         self.request.side_effect = [self.block_page_zero(), self.block_page_one()]
@@ -416,6 +504,184 @@ class FastIntakeTests(TestCase):
         self.assertEqual(row["figures"][0]["bbox"], [115.0, 623.0, 268.0, 709.0])
         self.assertEqual(row["options"], {"A": "", "B": ""})
         self.assertEqual(len(row["boxes"]), 5)
+
+    def vision_page_zero(self):
+        return json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 1,
+                        "section": "一、选择题",
+                        "question_type": "single_choice",
+                        "boxes": [[80, 80, 900, 160]],
+                        "stem": "Calculate $6+9$.",
+                        "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 2,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[80, 170, 900, 260]],
+                        "stem": "Solve $x-2=0$.",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+
+    def test_fast_failed_page_retries_and_keeps_batch_sibling_result(self):
+        def responder(prompt, *args, **kwargs):
+            if "第 2/2 页" in prompt:
+                return self.block_page_one()
+            if "上次输出未通过校验" in prompt:
+                return self.block_page_zero()
+            return "not valid json"
+
+        self.request.side_effect = responder
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(status["calls"], 3)
+        self.assertEqual(status["report"]["count"], 3)
+        self.assertEqual(status["report"]["fast"]["strategy"], "block_guided")
+        self.assertTrue(status["report"]["fast"]["pages"]["0"].get("retried"))
+        self.assertEqual(status["report"]["fast"]["pages"]["1"]["source"], "block")
+        self.assertTrue(any("正在重试一次" in note for note in status["report"]["notes"]))
+
+    def test_fast_page_retry_failure_falls_back_and_keeps_sibling(self):
+        fallback_cards = [
+            {
+                "number": 1,
+                "section": "一、选择题",
+                "question_type": "single_choice",
+                "stem": "Calculate $6+9$.",
+                "options": {"A": "15", "B": "16", "C": "14", "D": "17"},
+                "figures": [],
+                "regions": [{"page_idx": 0, "bbox": [80.0, 80.0, 900.0, 160.0]}],
+                "_confidence": 0.95,
+                "_warnings": [],
+                "_fast_source": "ai_fallback",
+            }
+        ]
+
+        def responder(prompt, *args, **kwargs):
+            if "第 2/2 页" in prompt:
+                return self.block_page_one()
+            return "still not valid json"
+
+        self.request.side_effect = responder
+        with patch.object(agent, "FAST_CONCURRENCY", 2), patch.object(
+            agent, "photo_page", return_value=(fallback_cards, ["分区识读完成"])
+        ) as fallback:
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(fallback.call_count, 1)
+        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(status["report"]["fast"]["strategy"], "mixed")
+        self.assertEqual(status["report"]["fast"]["pages"]["0"]["source"], "ai_fallback")
+        self.assertEqual(status["report"]["fast"]["pages"]["1"]["source"], "block")
+        self.assertIn(2, list(self.paper.questions.values_list("number", flat=True)))
+        self.assertTrue(any("已改用分区识读兜底" in note for note in status["report"]["notes"]))
+
+    def test_fast_reloads_blocks_between_batches(self):
+        block_rows = list(Block.objects.filter(paper=self.paper).values("seq", "type", "page_idx", "bbox", "text"))
+        Block.objects.filter(paper=self.paper).delete()
+
+        def responder(prompt, *args, **kwargs):
+            if "第 1/2 页" in prompt:
+                for row in block_rows:
+                    Block.objects.create(paper=self.paper, **row)
+                return self.vision_page_zero()
+            return self.block_page_one()
+
+        self.request.side_effect = responder
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["report"]["fast"]["pages"]["0"]["source"], "vision")
+        self.assertEqual(status["report"]["fast"]["pages"]["1"]["source"], "block")
+        self.assertEqual(status["report"]["fast"]["strategy"], "mixed")
+        self.assertIn("[21|text|", self.request.call_args_list[1].args[0])
+
+    def test_fast_pure_vision_continuation_with_unknown_number_merges_into_previous(self):
+        Block.objects.filter(paper=self.paper).delete()
+        page_one = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 0,
+                        "continued": True,
+                        "section": "",
+                        "question_type": "fill_blank",
+                        "boxes": [[80, 60, 400, 110]],
+                        "stem": "（第二问）求根。",
+                        "options": {},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                    {
+                        "number": 3,
+                        "section": "二、多选题",
+                        "question_type": "single_choice",
+                        "boxes": [[80, 120, 900, 250]],
+                        "stem": "Find the even number.",
+                        "options": {"A": "3", "B": "4", "C": "5", "D": "7"},
+                        "confidence": 0.95,
+                        "warnings": [],
+                    },
+                ],
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+
+        def responder(prompt, *args, **kwargs):
+            return page_one if "第 2/2 页" in prompt else self.vision_page_zero()
+
+        self.request.side_effect = responder
+        with patch.object(agent, "FAST_CONCURRENCY", 2):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["report"]["count"], 3)
+        self.assertEqual(status["report"]["fast"]["strategy"], "vision_fallback")
+        q2 = self.paper.questions.get(number=2)
+        self.assertIn("Solve $x-2=0$.", q2.stem)
+        self.assertIn("第二问", q2.stem)
+        self.assertEqual({r["page_idx"] for r in q2.regions}, {0, 1})
+        self.assertTrue(
+            any("首题未给出续题号，已并入上页末题第 2 题" in note for note in status["report"]["notes"]),
+            status["report"]["notes"],
+        )
+
+    def test_parse_page_downgrades_mismatched_continuation_number(self):
+        previous = {"number": 5, "options": {}, "stem": "前文"}
+        raw = json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": 9,
+                        "continued": True,
+                        "box": [80, 60, 900, 160],
+                        "boxes": [[80, 60, 900, 160]],
+                        "stem": "（续）后文",
+                        "options": {},
+                        "question_type": "fill_blank",
+                        "section": "",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        cards, notes = agent.parse_page(raw, self.paper, 1, previous)
+        self.assertEqual(cards[0]["number"], 5)
+        self.assertTrue(cards[0]["continued"])
+        self.assertTrue(any("第 9 题标为续题，已按上页末题第 5 题并入" in note for note in notes), notes)
 
     def test_fast_mode_requires_vision_and_cloud_opt_in(self):
         invalid = self.start | {"allow_cloud": False}

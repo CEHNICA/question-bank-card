@@ -30,7 +30,7 @@ BLOCK_PROMPT = """你是题有据的试卷结构化录入员。页面上的彩�
 5. stem 只写题干原文（含小问和公式，不含题号、选项正文、印刷答案/解析/解答）。看不清写 "[无法辨认]" 并写 warnings，不要凭常识补全。公式用 LaTeX，行内 $...$；保留上下标、分数、根号、正负号、指数、集合、向量字重（\\boldsymbol{...} / \\overrightarrow{...}）。
 6. printed_answer / printed_analysis：只有原图明确印有【答案】【分析】【解答】【解析】【考点】等才填，并保持原样；本页没有印就都留空字符串，绝不自行解题或编造。
 7. 忽略手写、批改、纸夹、桌面和阴影；手写答案不是印刷答案，绝不要抄进 stem 或 printed_answer。confidence 取 0–1，疑点写 warnings。
-8. 若本页第一题是上一页最后一题的续写，沿用上页末题号并设 "continued": true，只写本页新增内容；否则不要设置 continued。
+8. 若本页第一题是上一页最后一题的续写，设 "continued": true；知道上页末题号就沿用该题号，不知道时题号填 0，系统会并入上页末题；否则不要设置 continued。
 9. 只输出 JSON，不要 Markdown 代码块，不要解释。
 """
 
@@ -49,7 +49,7 @@ VISION_PROMPT = """你是题有据的试卷结构化录入员。只看这一页�
 7. boxes 是本题完整范围，坐标 [左,上,右,下]，相对整页左上角 0–1000；必须包含题干、小问、选项、配图/表格，多栏或多块不连续时可以给多个 boxes；不要包含其他题或页眉页脚。
 8. figures 只填本题内明显配图/图表的小框（slot 为 stem 或 A/B/C/D...，bbox 0–1000）；没有配图就 []。figures 的框要落在 boxes 内。
 9. 忽略手写、批改、纸夹、桌面和阴影；手写答案不是印刷答案，绝不要抄进 printed_answer 或 stem。
-10. 若本页第一题是上一页最后一题的续写，沿用上页末题号并设 "continued": true，只写本页新增内容；否则不要设置 continued。
+10. 若本页第一题是上一页最后一题的续写，设 "continued": true；知道上页末题号就沿用该题号，不知道时题号填 0，系统会并入上页末题；否则不要设置 continued。
 11. confidence 取 0–1；疑点写入 warnings。只输出 JSON，不要 Markdown 代码块或解释。
 """
 
@@ -214,6 +214,8 @@ def build_page_request(paper, idx, image, page_blocks, total_pages, previous_num
     hint = f"\n本页：第 {idx + 1}/{total_pages} 页。"
     if previous_number is not None:
         hint += f" 上页参考末题号：{previous_number}（只有本页第一题确实是续写时才沿用该题号并设 continued=true）。"
+    elif idx > 0:
+        hint += " 如果本页第一题是上一页最后一题的续写但不知道上页末题号，设 continued=true 且 number 填 0，系统会并入上页末题。"
     if blocks:
         prompt = BLOCK_PROMPT + hint + "\n块列表（[id|type|bbox 0-1000] 文字）：\n" + compact_blocks(blocks) + "\n"
         overlay = overlay_image(image, blocks)

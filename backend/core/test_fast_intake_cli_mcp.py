@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -220,9 +221,12 @@ class FastIntakeCliMcpTests(unittest.TestCase):
 
     def test_auto_parse_mode_prefers_mineru_when_available(self):
         client = _FastClient(mineru=True)
-        result = tiyouju_cli.cmd_fast_intake(client, self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "auto"))
+        with mock.patch.object(fast_intake, "_wait_for_blocks", return_value=True) as wait:
+            result = tiyouju_cli.cmd_fast_intake(client, self._args(str(self.pdf), "--allow-cloud", "--parse-mode", "auto"))
         self.assertTrue(result["done"])
         self.assertEqual(client.uploads[0][1]["parse_mode"], "mineru")
+        wait.assert_called_once()
+        self.assertTrue(result["upload"]["blocks_ready"])
 
     def test_missing_allow_cloud_stops_before_any_network_or_upload(self):
         client = _FastClient()

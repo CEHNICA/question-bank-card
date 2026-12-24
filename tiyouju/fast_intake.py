@@ -13,6 +13,7 @@ from .ingest import cmd_cards, cmd_upload
 FAST_DEFAULT_TIMEOUT = 900
 FAST_PARSE_MODES = ("auto", "native", "mineru")
 FAST_MAX_BUDGET = 200
+FAST_BLOCK_WAIT_SECONDS = 25
 
 
 def _agent_url(paper_id: str) -> str:
@@ -58,6 +59,40 @@ def _fast_config(client: Client) -> tuple[dict, dict]:
     if not isinstance(config.get("token"), str) or not config["token"]:
         raise CliError("整页直出模型缺少本次授权令牌，请先在软件里重新测试模型。", EXIT_NEEDS_USER)
     return config, data
+
+
+def _wait_for_blocks(client: Client, paper_id: str, timeout: float, quiet: bool = False, interval: float = 1.0) -> bool:
+    """Wait briefly for MinerU blocks so the first fast pass can use block geometry.
+
+    Returns True when blocks landed, False when the scan failed, finished
+    without blocks, or did not finish before the short deadline.  A timeout is
+    not an error: the backend then falls back to pure vision.
+    """
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    last = None
+    while True:
+        try:
+            detail = client.get(f"/api/papers/{paper_id}")
+        except CliError:
+            return False
+        paper = detail.get("paper") or {}
+        status = paper.get("status") or ""
+        has_blocks = paper.get("has_mineru_blocks")
+        if has_blocks is True:
+            return True
+        if has_blocks is None:
+            # 旧服务端没有这个字段，不在这里空等。
+            return False
+        if status in ("failed", "ready", "needs_grouping"):
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        if not quiet:
+            line = f"MinerU 正在扫描版面，等待版面块 {paper.get('status_label') or status or ''}".rstrip()
+            if line != last:
+                print(f"  … {line}", file=sys.stderr, flush=True)
+                last = line
+        time.sleep(interval)
 
 
 def _wait_fast(client: Client, paper_id: str, timeout: float, quiet: bool = False, interval: float = 2.0) -> dict:
@@ -179,6 +214,11 @@ def cmd_fast_intake(client: Client, args) -> dict:
             "parse_mode": parse_mode,
             "scan_only": True,
         }
+        if parse_mode == "mineru":
+            blocks_ready = _wait_for_blocks(client, paper_id, FAST_BLOCK_WAIT_SECONDS, quiet=quiet)
+            upload_info["blocks_ready"] = blocks_ready
+            if not blocks_ready and not quiet:
+                print("  … MinerU 版面块未在短时间内就绪，先按纯视觉直出。", file=sys.stderr, flush=True)
     else:
         paper_id = str(find_paper(client, paper_ref)["id"])
 
