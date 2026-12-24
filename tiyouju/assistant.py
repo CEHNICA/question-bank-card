@@ -328,6 +328,10 @@ def cmd_workbench(client: Client, args) -> dict:
         query["agent"] = args.from_agent
     if getattr(args, "scope", None):
         query["scope"] = args.scope
+    if getattr(args, "question_id", None) is not None:
+        query["question_id"] = str(args.question_id)
+    if getattr(args, "publication_id", None):
+        query["publication_id"] = str(args.publication_id).strip()
     return client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
 
 

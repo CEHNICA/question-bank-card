@@ -39,6 +39,7 @@ const COVER_PATTERN = /^community-cover\.(png|jpe?g|webp)$/;
 const COVER_MAX_BYTES = 1024 * 1024;
 const ONENOTE_PREVIEW_MAX_CHARS = 180_000;
 const DOWNLOAD_TTL_MS = 5 * 60 * 1000;
+const REPLACE_TTL_MS = 30 * 60 * 1000;
 const DIRECT_MULTIPART_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_R2_MB = 8500;
 const DEFAULT_R2_HOT_TARGET_MB = 5500;
@@ -570,22 +571,30 @@ function uploadRateKey(userId: number): string {
   return `pack-upload:${userId}`;
 }
 
-async function assertUploadAllowed(env: Env, user: SessionUser, incomingBytes: number): Promise<void> {
+async function assertUploadAllowed(
+  env: Env,
+  user: SessionUser,
+  incomingBytes: number,
+  options: { replacingPackBytes?: number; skipPendingCount?: boolean } = {},
+): Promise<void> {
   const isAdmin = user.role === "admin";
+  const netDeltaBytes = Math.max(0, incomingBytes - Math.max(0, options.replacingPackBytes ?? 0));
   if (!isAdmin) {
     if (await rateLimited(env, uploadRateKey(user.id), maxDailyUploads(env), 24 * 3600 * 1000)) {
       fail(429, `普通用户每天最多上传 ${maxDailyUploads(env)} 个题包，明天再试。`);
     }
-    const pendingRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM packs WHERE author_id = ? AND status = 'pending'")
-      .bind(user.id)
-      .first<{ n: number }>();
-    const pendingLimit = maxPendingPerUser(env);
-    if (Number(pendingRow?.n ?? 0) >= pendingLimit) {
-      fail(429, `你有 ${pendingLimit} 个待审题包正在排队审核，等管理员处理后再继续上传。`);
+    if (!options.skipPendingCount) {
+      const pendingRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM packs WHERE author_id = ? AND status = 'pending'")
+        .bind(user.id)
+        .first<{ n: number }>();
+      const pendingLimit = maxPendingPerUser(env);
+      if (Number(pendingRow?.n ?? 0) >= pendingLimit) {
+        fail(429, `你有 ${pendingLimit} 个待审题包正在排队审核，等管理员处理后再继续上传。`);
+      }
     }
     const userUsed = await activeUserBytes(env, user.id);
     const userQuota = maxUserQuotaBytes(env);
-    if (userUsed + incomingBytes > userQuota) {
+    if (userUsed + netDeltaBytes > userQuota) {
       const quotaMb = Math.round(userQuota / 1024 / 1024);
       const quotaText = quotaMb >= 1024 ? `${(quotaMb / 1024).toFixed(1)} GB` : `${quotaMb} MB`;
       fail(413, `你的个人云端累计空间已达上限（${quotaText}），请先在「我的上传」清理未售旧题包释放空间。`);
@@ -594,14 +603,14 @@ async function assertUploadAllowed(env: Env, user: SessionUser, incomingBytes: n
   if (!isWebDavMode(env)) {
     const used = await activeR2Bytes(env);
     const limit = maxTotalR2Bytes(env);
-    if (used + incomingBytes > limit) {
+    if (used + netDeltaBytes > limit) {
       fail(507, "社区 R2 热层空间已接近上限，请稍后再试或联系管理员清理无效文件。");
     }
   } else if (env.MAX_TOTAL_WEBDAV_MB) {
     const webdavMb = Number(env.MAX_TOTAL_WEBDAV_MB);
     if (Number.isFinite(webdavMb) && webdavMb > 0) {
       const used = await activeWebDavBytes(env);
-      if (used + incomingBytes > webdavMb * 1024 * 1024) {
+      if (used + netDeltaBytes > webdavMb * 1024 * 1024) {
         fail(507, "社区网盘总空间已接近上限，请联系管理员清理或扩容。");
       }
     }
@@ -751,6 +760,100 @@ export async function verifyDownload(env: Env, token: string): Promise<{ packId:
   const [packId, rawUser, rawExp] = new TextDecoder().decode(base64UrlToBytes(payload)).split(".");
   if (!packId || Number(rawExp) < Date.now()) fail(403, "下载链接过期了，请回到题包页面重新点下载。");
   return { packId, userId: Number(rawUser) };
+}
+
+type ReplaceTokenPayload = {
+  packId: string;
+  userId: number;
+  size: number;
+  newR2Key: string;
+  stageMetaKey: string;
+  newCoverKey: string | null;
+  exp: number;
+};
+
+async function signReplaceToken(env: Env, data: Omit<ReplaceTokenPayload, "exp">, now = Date.now()): Promise<string> {
+  const payload = bytesToBase64Url(new TextEncoder().encode(JSON.stringify({ ...data, exp: now + REPLACE_TTL_MS })));
+  return `${payload}.${await hmacSign(await downloadSecret(env), `replace:${payload}`)}`;
+}
+
+async function verifyReplaceToken(env: Env, token: string): Promise<ReplaceTokenPayload> {
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) fail(403, "替换上传凭证无效，请重新发起替换。");
+  const expected = await hmacSign(await downloadSecret(env), `replace:${payload}`);
+  if (!timingSafeEqual(signature, expected)) fail(403, "替换上传凭证无效，请重新发起替换。");
+  let parsed: ReplaceTokenPayload;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payload))) as ReplaceTokenPayload;
+  } catch {
+    fail(403, "替换上传凭证已损坏，请重新发起替换。");
+  }
+  if (!parsed?.packId || !parsed.newR2Key || !parsed.stageMetaKey || Number(parsed.exp) < Date.now()) {
+    fail(403, "替换上传凭证已过期，请重新发起替换。");
+  }
+  return parsed;
+}
+
+function assertCanReplacePack(user: SessionUser, pack: PackRow | null): asserts pack is PackRow {
+  if (!pack || !canManage(user, pack)) fail(404, "没有这份题包。");
+  if (pack.status === "uploading") fail(409, "这份题包还在首次上传中，请直接完成上传。");
+  if (pack.status === "taken_down" && user.role !== "admin") {
+    fail(403, "这份题包已被管理员下架，不能直接替换内容。");
+  }
+}
+
+async function commitPackContentReplacement(
+  env: Env,
+  params: {
+    user: SessionUser;
+    pack: PackRow;
+    preview: CleanPreview;
+    newR2Key: string;
+    newCoverKey: string | null;
+    size: number;
+  },
+): Promise<"approved" | "pending"> {
+  const { user, pack, preview, newR2Key, newCoverKey, size } = params;
+  const autoApprove = user.role === "admin" || (Boolean(user.trusted_author) && !preview.include_originals);
+  const nextStatus: "approved" | "pending" = autoApprove ? "approved" : "pending";
+  const now = nowIso();
+  const reviewNote =
+    user.role === "admin" ? "管理员原地更新内容" : autoApprove ? "可信作者免审更新" : "";
+  const reviewedAt = autoApprove ? now : null;
+  const finalCoverKey = newCoverKey ?? pack.cover_key;
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE packs
+          SET r2_key = ?, cold_key = NULL, r2_cached = 1, r2_purged_at = NULL,
+              archived_at = NULL, archive_error = '', cover_key = ?, size = ?,
+              question_count = ?, paper_count = ?, include_originals = ?,
+              status = ?, review_note = ?, reviewed_at = ?, updated_at = ?
+        WHERE id = ?`,
+    ).bind(
+      newR2Key,
+      finalCoverKey,
+      size,
+      preview.counts.questions,
+      preview.counts.papers,
+      preview.include_originals ? 1 : 0,
+      nextStatus,
+      reviewNote,
+      reviewedAt,
+      now,
+      pack.id,
+    ),
+    env.DB.prepare(
+      "INSERT INTO pack_previews (pack_id, preview_json) VALUES (?, ?) ON CONFLICT(pack_id) DO UPDATE SET preview_json = excluded.preview_json",
+    ).bind(pack.id, JSON.stringify(preview)),
+  ]);
+
+  const toDelete: (string | null | undefined)[] = [];
+  if (pack.r2_key && pack.r2_key !== newR2Key) toDelete.push(pack.r2_key);
+  if (pack.cold_key && pack.cold_key !== newR2Key) toDelete.push(pack.cold_key);
+  if (newCoverKey && pack.cover_key && pack.cover_key !== newCoverKey) toDelete.push(pack.cover_key);
+  if (toDelete.length) await deleteStoredObjects(env, toDelete).catch(() => null);
+  return nextStatus;
 }
 
 export const packRoutes = new Hono<AppBindings>();
@@ -1012,9 +1115,218 @@ packRoutes.post("/packs/init", async (c) => {
   return c.json({ id, status: "uploading", upload_url: `/api/packs/${id}/bundle` }, 201);
 });
 
+packRoutes.post("/packs/:id/replace/init", async (c) => {
+  const user = requireUser(c);
+  const pack = await loadPack(c.env, c.req.param("id"));
+  assertCanReplacePack(user, pack);
+  const body = await readJson(c);
+  const maxBytes = maxPackBytesForUser(c.env, user);
+  const maxMbLabel = Math.round(maxBytes / 1024 / 1024);
+  const fileSize = intParam(body.file_size, 0, 0, Number.MAX_SAFE_INTEGER);
+  if (fileSize < 22) fail(400, "请选择有效的社区题包 zip 文件。");
+  if (fileSize > maxBytes) fail(413, `题包太大了，单个不能超过 ${maxMbLabel} MB。`);
+
+  const originalsConfirmed = body.originals_confirmed === "1" || body.originals_confirmed === true;
+  const preview = validateManifestAndPreview(body.manifest, body.preview, originalsConfirmed);
+  if (pack.price_cents > 0 && preview.include_originals) {
+    fail(400, "付费题包不能包含原卷文件；请导出不含原卷的社区题包或先将价格设为免费。");
+  }
+  await assertUploadAllowed(c.env, user, fileSize, {
+    replacingPackBytes: pack.r2_purged_at ? 0 : pack.size,
+    skipPendingCount: pack.status === "pending",
+  });
+  const cover = decodeCoverBase64(body.cover_base64);
+
+  const nonce = crypto.randomUUID().slice(0, 12);
+  const newR2Key = packStorageKey(c.env, `${pack.id}-${nonce}`);
+  const stageMetaKey = `staging/${pack.id}/${nonce}.json`;
+  let newCoverKey: string | null = null;
+  if (cover) {
+    newCoverKey = `covers/${pack.id}-${nonce}.${cover.ext}`;
+    await c.env.PACKS.put(newCoverKey, cover.bytes, { httpMetadata: { contentType: cover.contentType } });
+  }
+  try {
+    await c.env.PACKS.put(stageMetaKey, new TextEncoder().encode(JSON.stringify({ preview })), {
+      httpMetadata: { contentType: "application/json" },
+    });
+  } catch (error) {
+    if (newCoverKey) await c.env.PACKS.delete(newCoverKey).catch(() => null);
+    throw error;
+  }
+
+  const token = await signReplaceToken(c.env, {
+    packId: pack.id,
+    userId: user.id,
+    size: fileSize,
+    newR2Key,
+    stageMetaKey,
+    newCoverKey,
+  });
+  return c.json({
+    id: pack.id,
+    upload_url: `/api/packs/${pack.id}/bundle?replace_token=${encodeURIComponent(token)}`,
+    expires_in: REPLACE_TTL_MS / 1000,
+  });
+});
+
+packRoutes.post("/packs/:id/replace", async (c) => {
+  const user = requireUser(c);
+  const pack = await loadPack(c.env, c.req.param("id"));
+  assertCanReplacePack(user, pack);
+  const maxBytes = maxPackBytesForUser(c.env, user);
+  const directLimit = Math.min(maxBytes, DIRECT_MULTIPART_MAX_BYTES);
+  const declared = Number(c.req.header("Content-Length") || 0);
+  if (declared > maxBytes + 64 * 1024) {
+    fail(413, `题包太大了，单个不能超过 ${Math.round(maxBytes / 1024 / 1024)} MB。`);
+  }
+  if (declared > directLimit + 64 * 1024) {
+    fail(413, "题包超过 20 MB，请使用分段流式替换接口（/replace/init + PUT /bundle）以免超出服务内存。");
+  }
+  const form = await c.req.parseBody();
+  const file = form.file;
+  if (!(file instanceof File)) fail(400, "请选择一个题包 zip 文件。");
+  if (file.size > maxBytes) fail(413, `题包太大了，单个不能超过 ${Math.round(maxBytes / 1024 / 1024)} MB。`);
+  if (file.size > directLimit) {
+    fail(413, "题包超过 20 MB，请使用分段流式替换接口（/replace/init + PUT /bundle）以免超出服务内存。");
+  }
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const parsed = parsePackZip(bytes);
+  const originalsConfirmed = form.originals_confirmed === "1" || form.originals_confirmed === "true";
+  if (parsed.preview.include_originals && !originalsConfirmed) {
+    fail(400, "这份题包带了原卷文件，请再确认原卷版权归你或已获授权。");
+  }
+  if (pack.price_cents > 0 && parsed.preview.include_originals) {
+    fail(400, "付费题包不能包含原卷文件；请导出不含原卷的社区题包或先将价格设为免费。");
+  }
+  await assertUploadAllowed(c.env, user, bytes.byteLength, {
+    replacingPackBytes: pack.r2_purged_at ? 0 : pack.size,
+    skipPendingCount: pack.status === "pending",
+  });
+
+  const nonce = crypto.randomUUID().slice(0, 12);
+  const newR2Key = packStorageKey(c.env, `${pack.id}-${nonce}`);
+  await putPackObject(c.env, newR2Key, bytes, bytes.byteLength, pack.author_id);
+  let newCoverKey: string | null = null;
+  if (parsed.cover) {
+    newCoverKey = `covers/${pack.id}-${nonce}.${parsed.cover.ext}`;
+    await c.env.PACKS.put(newCoverKey, parsed.cover.bytes, { httpMetadata: { contentType: parsed.cover.contentType } });
+  }
+  let nextStatus: "approved" | "pending";
+  try {
+    nextStatus = await commitPackContentReplacement(c.env, {
+      user,
+      pack,
+      preview: parsed.preview,
+      newR2Key,
+      newCoverKey,
+      size: bytes.byteLength,
+    });
+  } catch (error) {
+    await deleteStoredObjects(c.env, [newR2Key, newCoverKey]).catch(() => null);
+    throw error;
+  }
+  if (user.role !== "admin") await hit(c.env, uploadRateKey(user.id));
+  return c.json({ id: pack.id, status: nextStatus, replaced: true });
+});
+
 packRoutes.put("/packs/:id/bundle", async (c) => {
   const user = requireUser(c);
   const pack = await loadPack(c.env, c.req.param("id"));
+  const replaceToken = c.req.query("replace_token");
+
+  if (replaceToken) {
+    assertCanReplacePack(user, pack);
+    const meta = await verifyReplaceToken(c.env, replaceToken);
+    if (meta.packId !== pack.id || meta.userId !== user.id) fail(403, "替换上传凭证与当前题包或账号不匹配。");
+    const maxBytes = maxPackBytesForUser(c.env, user);
+    const maxMbLabel = Math.round(maxBytes / 1024 / 1024);
+    if (meta.size <= 0 || meta.size > maxBytes) fail(413, `题包太大了，单个不能超过 ${maxMbLabel} MB。`);
+    const stageObj = await c.env.PACKS.get(meta.stageMetaKey);
+    if (!stageObj) fail(409, "替换预检记录已失效或已使用，请重新发起替换。");
+    const staged = JSON.parse(await new Response(stageObj.body as unknown as ReadableStream).text()) as {
+      preview: CleanPreview;
+    };
+
+    const declaredHeader = c.req.header("Content-Length");
+    if (declaredHeader !== undefined) {
+      const declared = Number(declaredHeader);
+      if (!Number.isFinite(declared) || declared !== meta.size) {
+        fail(400, "上传的文件大小和初始化记录不一致，请重试。");
+      }
+    }
+    const sourceBody = c.req.raw.body;
+    if (!sourceBody) fail(400, "没有收到题包文件内容。");
+
+    let total = 0;
+    let checkedHeader = false;
+    let firstByte: number | null = null;
+    const verifier = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (!checkedHeader && chunk.byteLength > 0) {
+          if (firstByte === null && chunk.byteLength === 1) {
+            firstByte = chunk[0];
+          } else {
+            const b0 = firstByte !== null ? firstByte : chunk[0];
+            const b1 = firstByte !== null ? chunk[0] : chunk[1];
+            if (b0 !== 0x50 || b1 !== 0x4b) {
+              throw new HttpError(400, "这个文件不是有效的 zip 题包。");
+            }
+            checkedHeader = true;
+          }
+        }
+        total += chunk.byteLength;
+        if (total > meta.size) {
+          throw new HttpError(413, "实际上传的文件超过了登记大小。");
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (!checkedHeader || total !== meta.size) {
+          throw new HttpError(400, "题包上传不完整，请重试。");
+        }
+      },
+    });
+    const verifiedStream = sourceBody.pipeThrough(verifier);
+    const FixedStream = (globalThis as { FixedLengthStream?: new (len: number) => TransformStream<Uint8Array, Uint8Array> })
+      .FixedLengthStream;
+    const uploadStream =
+      typeof FixedStream === "function" ? verifiedStream.pipeThrough(new FixedStream(meta.size)) : verifiedStream;
+
+    try {
+      await putPackObject(
+        c.env,
+        meta.newR2Key,
+        uploadStream as unknown as ReadableStream<Uint8Array>,
+        meta.size,
+        pack.author_id,
+      );
+    } catch (error) {
+      await deleteStoredObjects(c.env, [meta.newR2Key]).catch(() => null);
+      if (error instanceof HttpError) throw error;
+      fail(400, "题包流式写入失败，请重新上传。");
+    }
+
+    let nextStatus: "approved" | "pending";
+    try {
+      nextStatus = await commitPackContentReplacement(c.env, {
+        user,
+        pack,
+        preview: staged.preview,
+        newR2Key: meta.newR2Key,
+        newCoverKey: meta.newCoverKey,
+        size: meta.size,
+      });
+    } catch (error) {
+      await deleteStoredObjects(c.env, [meta.newR2Key, meta.newCoverKey]).catch(() => null);
+      throw error;
+    } finally {
+      await c.env.PACKS.delete(meta.stageMetaKey).catch(() => null);
+    }
+    if (user.role !== "admin") await hit(c.env, uploadRateKey(user.id));
+    return c.json({ id: pack.id, status: nextStatus, replaced: true });
+  }
+
   if (!pack || pack.author_id !== user.id) fail(404, "没有这份题包。");
   if (pack.status !== "uploading") fail(409, "这份题包已经完成上传，不能重复覆盖。");
   const maxBytes = maxPackBytesForUser(c.env, user);

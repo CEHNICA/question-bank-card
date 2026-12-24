@@ -10,6 +10,8 @@ from pathlib import Path
 from .core import OPTION_KEYS, Client, CliError, card_summary, find_card, find_paper, paper_detail
 from .ingest import images_dir, paper_summary, read_text_arg, show_wait, wait_for
 
+CUT_BODY_LIMIT = 2_000_000
+
 
 def _parse_pages_arg(raw: str | None, total_pages: int) -> list[int]:
     if total_pages <= 0:
@@ -227,9 +229,19 @@ def cmd_cut(client: Client, args) -> dict:
         body["layout_revision"] = args.layout_revision
     if getattr(args, "snap_blocks", False):
         body["snap_blocks"] = True
+    if getattr(args, "request_id", None):
+        body["client_request_id"] = str(args.request_id).strip()
     body.setdefault("agent", client.agent)
 
-    resp = client.post(f"/api/papers/{paper['id']}/agent-cut", body)
+    encoded_size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    if encoded_size > CUT_BODY_LIMIT:
+        raise CliError(
+            f"cut 请求体超过 {CUT_BODY_LIMIT // 1024}KB 上限（当前 {encoded_size} 字节，上限 {CUT_BODY_LIMIT} 字节）；"
+            "请减少单次提交题数并分批调用 `tiyouju cut`。",
+            error_code="payload_too_large",
+        )
+
+    resp = client.post(f"/api/papers/{paper['id']}/agent-cut", body, timeout=300)
     created_set = set(resp.get("created_ids") or [])
     return {
         "paper": paper_summary(resp["paper"]),
@@ -260,9 +272,19 @@ def show_cut(result: dict) -> str:
 
 def cmd_layout(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
+    action = args.layout_action
+    if action == "backfill-anchors":
+        resp = client.post(
+            f"/api/papers/{paper['id']}/backfill-anchors", {"force": bool(getattr(args, "force", False))}, timeout=180
+        )
+        return {
+            "paper": paper_summary(paper),
+            "action": "backfill-anchors",
+            "updated": int(resp.get("updated") or 0),
+            "question_ids": resp.get("question_ids") or [],
+        }
     layout_state = client.get(f"/api/papers/{paper['id']}/question-layout")
     layout_revision = layout_state.get("layout_revision")
-    action = args.layout_action
     if action == "undo":
         op_id = getattr(args, "operation_id", None) or (layout_state.get("latest_operation") or {}).get("id")
         if not op_id:
@@ -374,6 +396,10 @@ def cmd_layout(client: Client, args) -> dict:
 
 
 def show_layout(result: dict) -> str:
+    if result.get("action") == "backfill-anchors":
+        return (
+            f"已为 {result['paper']['name']} 补齐 {result.get('updated', 0)} 道题的原卷顺序锚点（source_anchor_seq）。"
+        )
     op = result.get("operation") or {}
     if op.get("undone_at"):
         return f"已撤销布局操作 {op.get('id')}（layout_revision={result.get('layout_revision')}）。"

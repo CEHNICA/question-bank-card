@@ -31,7 +31,7 @@ BLOCKING_STATUSES = {BLOCKED_MISSING, CONFLICT}
 # value lives inside the JSON review so existing databases do not need a schema
 # migration: old automatic decisions can be recognised and rebuilt from the
 # question data already on disk.
-FIGURE_REVIEW_POLICY_VERSION = 16
+FIGURE_REVIEW_POLICY_VERSION = 17
 
 # 「这张候选图印在别题里」的角色写法。严格匹配 q 后跟若干数字，避免把
 # q / qOtherQuestion / q1a 这种坏值也当合法 foreign。
@@ -209,6 +209,7 @@ _CHINESE_CUE = re.compile(
     r"(?<![例比譬诸假不])如\s*表\s*(?=是|中|为|所列|给出)|"
     r"(?:下|上|左|右)\s*表|见\s*(?:下|上)?\s*表"
     r"(?=$|[\s，,。:：；;（(1-9]|所示|中|可知|可得)|表\s*(?:中|所示)|"
+    r"(?:如下|以下|下列|上述)\s*(?:的\s*)?(?:列联|频数分布|频率分布|分布|统计|数据)\s*表|"
     r"(?:对应值|函数值|取值|数值)\s*表"
     r"(?=$|[\s，,。:：；;（(]|中|内|如下|所示)|"
     r"(?<![\u4e00-\u9fffA-Za-z0-9])表\s*\d+(?:\s*[.．·\-－—]\s*\d+){1,3}|"

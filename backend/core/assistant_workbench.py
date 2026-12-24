@@ -391,6 +391,7 @@ def proposal_json(proposal):
     return {
         "id": str(proposal.pk),
         "publication_id": str(publication.pk),
+        "question_id": proposal.question_id,
         "number": publication.number,
         "source_filename": publication.source_filename,
         "agent": proposal.agent,
@@ -767,12 +768,86 @@ def whereami():
 # ---------------------------------------------------------------- 工作台
 
 
-def workbench(limit=50, *, agent: str = "", scope: str = "all"):
+def _parse_proposal_filters(question_id=None, publication_id=None) -> tuple[int | None, uuid.UUID | None]:
+    q_filter: int | None = None
+    if question_id is not None and str(question_id).strip() != "":
+        q_filter = _number(question_id, "题目")
+    pub_filter: uuid.UUID | None = None
+    if publication_id is not None and str(publication_id).strip() != "":
+        raw_pub = str(publication_id).strip()
+        try:
+            pub_filter = uuid.UUID(raw_pub)
+        except ValueError:
+            try:
+                pub_filter = library.resolve_publication_ref(raw_pub).pk
+            except ValueError as exc:
+                raise WorkbenchError(str(exc), 400) from None
+    return q_filter, pub_filter
+
+
+def list_proposals(
+    *,
+    limit: int = 50,
+    agent: str = "",
+    scope: str = "all",
+    status: str = "pending",
+    question_id=None,
+    publication_id=None,
+):
+    """按条件列出助手提案（支持 question_id / publication_id / status / agent / scope 过滤）。"""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise WorkbenchError("一次最多看 200 条。", 400)
+    if scope not in ("all", "solution_only", "face"):
+        raise WorkbenchError("scope 只能是 all、solution_only 或 face。", 400)
+    valid_statuses = {"pending", "accepted", "rejected", "stale", "all"}
+    if status not in valid_statuses:
+        raise WorkbenchError("status 只能是 pending、accepted、rejected、stale 或 all。", 400)
+    q_filter, pub_filter = _parse_proposal_filters(question_id, publication_id)
+    agent_filter = " ".join(str(agent or "").split()).strip()
+
+    qs = AssistantProposal.objects.select_related("publication").order_by("-created_at", "-id")
+    if status != "all":
+        qs = qs.filter(status=status)
+    if q_filter is not None:
+        qs = qs.filter(question_id=q_filter)
+    if pub_filter is not None:
+        qs = qs.filter(publication_id=pub_filter)
+    if agent_filter:
+        qs = qs.filter(agent=agent_filter)
+
+    matched: list[AssistantProposal] = []
+    total = 0
+    for row in qs:
+        sol_only = is_solution_only_proposal(row)
+        if scope == "solution_only" and not sol_only:
+            continue
+        if scope == "face" and sol_only:
+            continue
+        total += 1
+        if len(matched) < limit:
+            matched.append(row)
+
+    return {
+        "proposals": [proposal_json(row) for row in matched],
+        "total": total,
+        "shown": len(matched),
+        "filters": {
+            "status": status,
+            "scope": scope,
+            "agent": agent_filter,
+            "question_id": q_filter,
+            "publication_id": str(pub_filter) if pub_filter is not None else None,
+        },
+    }
+
+
+def workbench(limit=50, *, agent: str = "", scope: str = "all", question_id=None, publication_id=None):
     """题库页里那块「助手工作台」读的东西：一屏看完助手交上来了什么。"""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise WorkbenchError("一次最多看 200 条。", 400)
     if scope not in ("all", "solution_only", "face"):
         raise WorkbenchError("scope 只能是 all、solution_only 或 face。", 400)
+    q_filter, pub_filter = _parse_proposal_filters(question_id, publication_id)
     agent_filter = " ".join(str(agent or "").split()).strip()
     expire_leases()
     now = timezone.now()
@@ -786,7 +861,9 @@ def workbench(limit=50, *, agent: str = "", scope: str = "all"):
     pending_rows = AssistantProposal.objects.filter(status=AssistantProposal.Status.PENDING).order_by(
         "-created_at", "-id"
     )
-    for pk, row_agent, before, payload in pending_rows.values_list("pk", "agent", "before", "payload"):
+    for pk, row_agent, row_qid, row_pub_id, before, payload in pending_rows.values_list(
+        "pk", "agent", "question_id", "publication_id", "before", "payload"
+    ):
         total_pending_proposals += 1
         changed = _proposal_changed(before, payload)
         sol_only = bool(changed) and set(changed) <= SOLUTION_ONLY_KEYS
@@ -803,6 +880,10 @@ def workbench(limit=50, *, agent: str = "", scope: str = "all"):
             bucket["face"] += 1
         if len(matched_pks) < limit:
             if agent_filter and row_agent != agent_filter:
+                continue
+            if q_filter is not None and row_qid != q_filter:
+                continue
+            if pub_filter is not None and row_pub_id != pub_filter:
                 continue
             if scope == "solution_only" and not sol_only:
                 continue

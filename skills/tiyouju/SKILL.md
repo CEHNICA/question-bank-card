@@ -3,30 +3,28 @@ name: tiyouju
 description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及在关联 OneNote 写入和排版解答、批改手写步骤；显式要求审代码或介绍项目时先按该要求工作。
 ---
 
-## 按任务读取
+# 题有据技能导航
 
-用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，整卷快录用 `fast`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
+本页只做**版本核对、红线提醒与主题路由**，各场景细节只保留在唯一权威参考文档里，不再重复铺陈。用 `tiyouju skill --topic <主题>` 或 MCP `skill_guide` 按需读取对应章节；用 `tiyouju skill --help` 查看全部主题。
 
-## 先匹配本机版本
+## 起手核对与核心红线
 
-- 联机操作优先使用已连接的 MCP 或本机 CLI。遇到版本差异、工具缺失或接手新环境，先跑 `tiyouju capabilities --json`，或调用 MCP `capabilities`。不要用发布号推断插件版本。主程序未启动可用 `--offline` 仅查看命令。
-- 按任务搜索，例如 `tiyouju capabilities --query 局域网 --json`。MCP 用 `capabilities` 的 `query`。旧版没有此命令时回退到 `tiyouju --version`、`tiyouju --help`、`tiyouju status --json` 以及 MCP 实际的工具列表。
-- 诊断平板连接用 `tiyouju lan-status --json` 或 `lan_status`。配对码、二维码、设备令牌留在电脑设置页。用户明确要求共享后才能开启。白板手写单独授权。
-- 白板以先独立思考、沿原思路核对为默认。明确要求时再给完整解法。旧记录备份、私念导入和 Codex 讲解见[助手操作](references/assistant-operations.md)，不得擅自读取、导出或上传私人档案。
+1. **先查本机能力**：联机操作优先使用已连接 MCP 或本机 CLI；接手新环境或遇到参数差异时先跑 `tiyouju capabilities --json`（MCP `capabilities`），主程序未启动可加 `--offline`。
+2. **只出待核对黄卡，不擅自通过/入库**：所有切题与整页直出均停留在待核对状态；已入库题面改动走 `tiyouju propose` 提案等待老师采纳（仅用户明确要求的配图清稿替换按清稿流程执行）。
+3. **默认帮用户省软件 API 额度**：常规小卷（≤8 页）且当前助手自身支持看图时，优先由助手亲自看图直录（`tiyouju upload` → `tiyouju pages` / `tiyouju blocks` → `tiyouju cut --snap-blocks`）；大卷（>8 页）、纯文本客户端或用户指定后台跑时走 `tiyouju fast-intake`。
+4. **隐私与授权边界**：白板默认先引导独立思考；LAN 共享、手写写入与云识读均须按用户明确授权执行，不得擅自读取或外传私人档案。
 
-## 收到题号时
+## 按任务查权威指南
 
-- 问题意、提示、解法或选项时，用 `tiyouju locate <题号> --json`（MCP `locate_question`）读取题库题干和选项。题面依赖配图时查看返回的原图。
-- 问“看看我做得怎么样”时，优先使用项目约定的只读笔记命令。其他项目用 `tiyouju onenote read <题号> --json`（MCP `read_onenote_note`）取得题面和关联笔记。旧版返回的题干缺失或截断时，再用 `locate` 补全。只发题号时沿用当前项目和对话的约定。
-- 直接查看笔记原图，指出具体哪一步成立或有误。符号难辨时先放大该行，仍有疑问才按项目配置调用 OCR，并对照原图。只在用户要求写回时追加评语或解答。
-- 已经看到题面和手写步骤就开始批改。读取笔记失败、指定练习页或需要写回时，再查 [OneNote 专项指南](references/onenote-review/SKILL.md)。
-
-## 其他任务按需查阅
-
-- 安装升级、助手接入、权限和命令选择见 [助手操作](references/assistant-operations.md)。安装收尾见 [安装设置](references/install-finish.md)。
-- 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。**收到试卷照片/PDF 先静默查 `status`，默认优先帮用户省软件里的看图 API 额度**：① **常规小卷（≤8 页）且当前助手（如豆包 / WorkBuddy）自身支持看图，或复杂教辅 / 0 软件密钥** → 默认优先由助手亲自看图直录：`upload --parse-mode manual`（若软件配了免费 MinerU 且获云授权，可传 `--parse-mode mineru --scan-only --wait` 只扫高精度块）→ `pages --grid`（+ 可选 `blocks`）亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）一次落库为待核对黄卡（跳过内置 OCR，0 软件看图 API 费，有版面块时纯本机对齐高精度题框与配图）；② **大卷（>8 页，防撑爆对话上下文）、纯文本客户端无法看图、或用户明确要求软件后台跑** → 改用 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）调用软件已配好的看图模型整页直出，见 [快速录卷](references/fast-intake.md)。两条路线都只生成待核对题卡，绝不自动通过或入库。导入试卷前先在 [录卷前一次性确认清单](references/intake-review.md#录卷前一次性确认清单含配图清稿) 里问清配图是否清稿、通道、范围和去向，不要中途打断。已入库题的修改原则上先交提案，由用户采纳（用户明确要求的清稿换图除外，见配图清稿）。云识读按该次资料的上传授权执行。
-- 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表，或让豆包等 Agent 批量处理一个题库文件夹或一道题的配图并替换时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题；模板自带**摆正纠偏**（照片斜拍也能把数学图拉正，斜二测立体图保持原斜视画法）；批量用 `figures-export` 导出 → Agent 处理并放进 `清稿/` → `figure_compare.py` 出对照 → 默认先 `figures-apply` 预览，用户确认后才加 `--apply` 写回题库（单题也可继续用 `figures --replace-figure`）。
-- **豆包端到端成卷（拍照 → 清稿 → 入库 → 组卷 → 直接导出 PDF/Word，无需打开软件界面）：** 见 [豆包成卷流程](references/paper-export.md) 或直接 `tiyouju skill --topic export`。组卷后用 `tiyouju export --draft <草稿ID> --formats pdf docx --out <目录>`（MCP `export_paper`）直接导出；公式由服务端自动排版，`--formats split` 出题目卷+答案卷 ZIP，`--out` 可给目录或单个文件路径。不需要打开预览，也不要在回复里让用户「自己去软件点导出」。
-- 快速结构化试卷（整页直出：块引导单遍 + 规则后处理 + 黄卡局部放大重读，4 页 19 题约 2–4 分钟，返回带疑点的待核对题卡）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。无 fast-intake 的旧版再走一屏人工复核流水线（上传完成后 `cards/pages/show → batch-fix → figures → approve`）。
-- 外部助手接管与教辅结构提取见 [教辅结构](references/book-structure.md)。
-- 目录整理、统计查重、组卷和备份见 [题库操作](references/library-operations.md)。参数与 MCP 工具见 [命令手册](references/commands.md)。
+| 任务场景 | CLI / MCP 主题 | 权威入口 | 一句话说明 |
+| --- | --- | --- | --- |
+| 安装、接入、权限与故障排查 | `connect` | [助手操作](references/assistant-operations.md) / [安装收尾](references/install-finish.md) | 安装升级、客户端接入、`tiyouju lan-status` 诊断与红线说明 |
+| 收卷、切题、录卷前确认与双轨直录 | `intake` | [录题与审核](references/intake-review.md) | 省额度双轨选择、录卷前一次性确认与 `tiyouju cut` 直录规范 |
+| 整页直出快速录卷（大卷/后台） | `fast` | [快速录卷](references/fast-intake.md) | `tiyouju fast-intake` 参数、策略选择与重试兜底 |
+| 教辅按章节重复结构提取 | — | [教辅结构](references/book-structure.md) | 教材/教辅目录切分与只读快照脚本使用 |
+| 查题、逐题核对、改字、补图与入库 | `question` | [逐题工作流](references/question-workflow.md) | `tiyouju locate` 查题、核对改字、配图处理与通过入库 |
+| 题库文件夹、查重变式、标签与备份 | `library` | [题库操作](references/library-operations.md) | `tiyouju folders` 整树归档、查重变式、标签答案与备份迁移 |
+| 配图清稿、摆正纠偏与批量对照替换 | `figure-restoration` | [配图清稿](references/figure-restoration.md) | 忠实复原不解题、批量导出清稿对照与确认后写回 |
+| 端到端组卷与直接导出 PDF / Word | `export` | [豆包成卷流程](references/paper-export.md) | `tiyouju export` 直接出 PDF / Word / 拆分卷，无需进网页点导出 |
+| OneNote 手写批改与笔记写回 | `onenote-review` | [OneNote 专项指南](references/onenote-review/SKILL.md) | `tiyouju onenote` 只读看图批改、放大疑点行与按需写回解答 |
+| 全部 CLI / MCP 参数速查 | `commands` | [命令手册](references/commands.md) | 子命令完整参数与 MCP 工具映射 |
