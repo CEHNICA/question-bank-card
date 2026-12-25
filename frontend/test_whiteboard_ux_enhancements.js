@@ -42,7 +42,7 @@ test("#156: warm gray paper theme, 5 dynamic SVG tool cursors, drawing hide, and
   assert.match(js, /function buildToolCursorUrl\(kind, inkHex = '#1F2933'\)/);
 });
 
-test("#157: toolbar SVGs share 24x24 / 1.75px spec and pen-1 vs pen-3 no longer share identical paths", () => {
+test("#157: toolbar SVGs share 24x24 / 1.75px spec, 45deg bottom-left pen alignment, 1-to-1 cursors, and slim aids menu", () => {
   const dockStart = html.indexOf('id="wbToolDock"');
   const dockEnd = html.indexOf('id="wbPenHud"', dockStart);
   assert.ok(dockStart > 0 && dockEnd > dockStart);
@@ -60,6 +60,23 @@ test("#157: toolbar SVGs share 24x24 / 1.75px spec and pen-1 vs pen-3 no longer 
     penPaths.push(m[1].replace(/\s+/g, " ").trim());
   }
   assert.equal(new Set(penPaths).size, 5, "5 支画笔的 SVG 图标应互不重复");
+  // pen-0 钢笔应统一 45° 朝左下（笔尖位于左下角 (3.5, 20.5)），不再反向朝左上 (2, 2)
+  assert.match(penPaths[0], /M3\.5 20\.5/, "pen-0 钢笔笔尖应统一朝左下");
+  assert.doesNotMatch(penPaths[0], /M2 2L9\.5 9\.5/, "pen-0 不应再使用朝左上的反向路径");
+  // 顶部主栏保持 12 枚高频直达，低频讲课教具收进 #wbAidsPopover 二级菜单
+  assert.match(dock, /id="wbAidsMenuBtn"/, "顶栏应提供讲课教具折叠入口 #wbAidsMenuBtn");
+  assert.match(dock, /id="wbAidsPopover"/, "低频教具应收纳在 #wbAidsPopover 内");
+  const aidsStart = dock.indexOf('id="wbAidsPopover"');
+  const aidsHtml = dock.slice(aidsStart);
+  for (const marker of ['data-tool="laser"', 'data-tool="space"', 'id="wbRulerBtn"', 'id="wbCurtainBtn"', 'id="wbInsertImageBtn"', 'id="wbCyclePenBtn"']) {
+    assert.ok(aidsHtml.includes(marker), `低频教具 ${marker} 应收纳在 #wbAidsPopover 内`);
+  }
+  // 1:1 图标 ↔ 光标映射校验（pen-0 fountain / pen-1 pencil / pen-2 fineliner / pen-3 brush / pen-4 highlighter / eraser）
+  assert.match(js, /\bfineliner:\s*\{\s*hx:\s*3/, "应包含 45° 朝左下的制图针管笔光标 fineliner");
+  assert.match(js, /function resolveToolCursorKind\(toolKey/);
+  assert.match(js, /if \(idx === 1\) return 'pencil';/);
+  assert.match(js, /if \(idx === 2\) return 'fineliner';/);
+  assert.match(js, /if \(idx === 3\) return 'brush';/);
 });
 
 test("#124: companion quote UI, Esc clear, payload passthrough, and scroll-to-highlight are wired", () => {
