@@ -297,13 +297,18 @@ body.settings-overlay-open {
   color: var(--muted);
   white-space: nowrap;
 }
-.api-unified-root .api-state.is-ready {
+.api-unified-root .api-state.is-ready,
+.api-unified-root .api-state.is-ok {
   background: var(--green-soft, #e6f4ea);
   color: var(--green, #1e7e34);
 }
 .api-unified-root .api-state.is-warn {
   background: var(--amber-soft, #fbf3e2);
   color: var(--amber, #93590b);
+}
+.api-unified-root .api-state.is-error {
+  background: #fef2f2;
+  color: var(--red, #b3412e);
 }
 .api-unified-root .api-state.is-pending {
   background: var(--accent-soft);
@@ -846,6 +851,7 @@ body.settings-overlay-open {
     flex-wrap: wrap;
   }
   .api-unified-root .api-mineru-card,
+  .api-setup-overview-grid,
   .api-dual-brain-grid,
   .api-compact-fields {
     grid-template-columns: 1fr;
@@ -1513,6 +1519,112 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 .api-catalog-refresh {
   flex: none;
 }
+
+/* — 快速上手总览卡（三步一目了然） + 录题推理引擎进阶折叠 — */
+.api-setup-overview {
+  margin-top: 10px;
+}
+.api-setup-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+.api-setup-step {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #f9fafb;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.api-setup-step.is-done {
+  border-color: rgba(4, 120, 87, 0.24);
+  background: linear-gradient(135deg, #f4fbf8 0%, #f9fdfb 100%);
+}
+.api-setup-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.api-setup-step-tag {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted, #64748b);
+  letter-spacing: 0.01em;
+}
+.api-setup-step.is-done .api-setup-step-tag {
+  color: #047857;
+}
+.api-setup-step-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink, #0f172a);
+  line-height: 1.35;
+}
+.api-setup-step-desc {
+  margin: 0 !important;
+  font-size: 11.5px !important;
+  line-height: 1.45 !important;
+  color: var(--ink-2, #475569) !important;
+  flex: 1 1 auto;
+}
+.api-setup-step-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+
+.api-intake-override {
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  border-radius: 11px;
+  background: #f9fafb;
+  padding: 0;
+}
+.api-intake-override-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--ink-2, #334155);
+}
+.api-intake-override-summary::-webkit-details-marker {
+  display: none;
+}
+.api-intake-override-text {
+  font-weight: 600;
+  color: var(--ink, #0f172a);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.api-intake-override-toggle {
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent-dark, #047857);
+}
+.api-intake-override-toggle::after {
+  content: " ▾";
+}
+.api-intake-override[open] .api-intake-override-toggle::after {
+  content: " ▴";
+}
+.api-intake-override[open] > .api-dual-brain-grid {
+  padding: 0 10px 10px;
+}
+.api-intake-override > .api-dual-brain-grid .api-brain-pane {
+  background: #ffffff;
+}
+
 .api-quick-nav {
   display: flex;
   flex-wrap: wrap;

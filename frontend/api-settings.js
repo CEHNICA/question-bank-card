@@ -564,19 +564,41 @@
     }
   }
 
+  function activeReadingContext(data, draft) {
+    const visionServices = (data?.catalog?.services || []).filter((spec) => spec.roles?.includes("reading"));
+    const activeSpec = visionServices.find((spec) => spec.engine === draft?.reading?.primary) || null;
+    const isAssistant = !activeSpec || draft?.reading?.primary === "assistant";
+    if (isAssistant) {
+      return { activeSpec: null, isAssistant: true, hasKey: false, model: "", verified: false };
+    }
+    const st = serviceEffectiveState(activeSpec.key);
+    const model = draft.reading.models[activeSpec.key] ?? activeSpec.reading_default_model ?? "";
+    const verifiedModel = state.readingVerified.get(activeSpec.key);
+    const planMatches = activeSpec.key !== "minimax" ||
+      draft.reading.plans.minimax === (data?.reading?.plans?.minimax || "auto");
+    const syncedIntakeVerified = Boolean(
+      state.intakeConfig?.ready &&
+      state.intakeConfig.synced_from === "reading" &&
+      state.intakeConfig.provider === activeSpec.key &&
+      (!state.intakeConfig.model || state.intakeConfig.model === model)
+    );
+    const verified = Boolean(
+      st.configured && !st.pending && planMatches &&
+      ((verifiedModel !== undefined && verifiedModel === model) || syncedIntakeVerified)
+    );
+    return { activeSpec, isAssistant: false, hasKey: st.configured, pending: st.pending, model, verified };
+  }
+
   function readingBadgeState(draft, activeSpec) {
     if (!activeSpec || draft.reading.primary === "assistant") {
       return { tone: "", text: "暂不调用云端" };
     }
     const st = serviceEffectiveState(activeSpec.key);
-    const currentModel = draft.reading.models[activeSpec.key] ?? activeSpec.reading_default_model ?? "";
-    const verifiedModel = state.readingVerified.get(activeSpec.key);
     if (st.pending) {
       return { tone: "is-pending", text: st.configured ? "待保存密钥" : "待清除密钥" };
     }
-    const planMatches = activeSpec.key !== "minimax" ||
-      draft.reading.plans.minimax === (state.serverData?.reading?.plans?.minimax || "auto");
-    if (verifiedModel !== undefined && verifiedModel === currentModel && st.configured && planMatches) {
+    const ctx = activeReadingContext(state.serverData, draft);
+    if (ctx.verified) {
       return { tone: "is-ready", text: "已测通 ✓" };
     }
     if (st.configured) {
@@ -675,11 +697,172 @@
     return details;
   }
 
+  function buildSetupOverview(data, draft, refs) {
+    const box = createEl("section", "api-setup-overview");
+    box.id = "apiSetupOverview";
+    box.setAttribute("aria-label", "快速上手总览");
+
+    const grid = createEl("div", "api-setup-overview-grid");
+
+    const makeCard = ({ stepKey, tag, title, desc, btnText, onAction }) => {
+      const card = createEl("div", "api-setup-step");
+      card.dataset.setupStep = stepKey;
+      const top = createEl("div", "api-setup-step-head");
+      top.append(createEl("span", "api-setup-step-tag", tag));
+      const badge = createEl("span", "api-state", "");
+      top.append(badge);
+      const heading = createEl("strong", "api-setup-step-title", title);
+      const note = createEl("p", "api-setup-step-desc", desc);
+      const btn = createEl("button", "button small quiet api-setup-step-btn", btnText);
+      btn.type = "button";
+      btn.addEventListener("click", onAction);
+      card.append(top, heading, note, btn);
+      return { card, badge, note, btn };
+    };
+
+    const primary = makeCard({
+      stepKey: "primary",
+      tag: "步骤 1 · 必选",
+      title: "主模型（看图与录题）",
+      desc: "选 1 家图文模型填 Key 并测通一次，整页直出录题与单题读图全站生效。",
+      btnText: "去配置",
+      onAction: () => {
+        const ctx = activeReadingContext(state.serverData, state.draft);
+        if (ctx.activeSpec && !ctx.hasKey) {
+          focusServiceKeyInput(ctx.activeSpec.key);
+        } else {
+          scrollToTarget("apiSettingsReadingPanel");
+        }
+      },
+    });
+
+    const mineru = makeCard({
+      stepKey: "mineru",
+      tag: "步骤 2 · 推荐免费",
+      title: "MinerU 版面与抠图",
+      desc: "为拍照卷/扫描卷提供精准题框与配图定位；不填也能直接纯视觉录题。",
+      btnText: "去填写",
+      onAction: () => {
+        if (!serviceEffectiveState("mineru").configured) {
+          scrollToTarget("apiMineruTitle", { focusInputId: "apiKeyInput-mineru" });
+        } else {
+          scrollToTarget("apiMineruTitle");
+        }
+      },
+    });
+
+    const optional = makeCard({
+      stepKey: "optional",
+      tag: "进阶 · 按需",
+      title: "答案标签 / 独立录题",
+      desc: "整页录题默认跟随主模型；如需题库生成答案/标签或单独接中转站再配置。",
+      btnText: "查看进阶",
+      onAction: () => {
+        if (state.intakeConfig && !state.intakeConfig.ready) {
+          scrollToTarget("apiIntakeTitle", { openDetailsKey: "intake-override" });
+        } else {
+          scrollToTarget("credentialAnswerPanel");
+        }
+      },
+    });
+
+    grid.append(primary.card, mineru.card, optional.card);
+    box.append(grid);
+    refs.overview = { primary, mineru, optional };
+    syncSetupOverview(refs);
+    return box;
+  }
+
+  function syncSetupOverview(refs = state.dom) {
+    const ov = refs?.overview;
+    if (!ov || !state.draft) return;
+
+    const ctx = activeReadingContext(state.serverData, state.draft);
+    if (ctx.isAssistant) {
+      ov.primary.badge.className = "api-state is-ready";
+      ov.primary.badge.textContent = "已选 AI 助手";
+      ov.primary.card.className = "api-setup-step is-done";
+      ov.primary.btn.textContent = "更换模型";
+    } else if (ctx.pending) {
+      ov.primary.badge.className = "api-state is-pending";
+      ov.primary.badge.textContent = ctx.hasKey ? "待保存密钥" : "待清除密钥";
+      ov.primary.card.className = "api-setup-step";
+      ov.primary.btn.textContent = "去保存并测试";
+    } else if (ctx.verified) {
+      ov.primary.badge.className = "api-state is-ready";
+      ov.primary.badge.textContent = `已就绪 · ${ctx.activeSpec.label}`;
+      ov.primary.card.className = "api-setup-step is-done";
+      ov.primary.btn.textContent = "查看配置";
+    } else if (ctx.hasKey) {
+      ov.primary.badge.className = "api-state is-warn";
+      ov.primary.badge.textContent = `${ctx.activeSpec.label} · 待测试`;
+      ov.primary.card.className = "api-setup-step";
+      ov.primary.btn.textContent = "去点一次测试";
+    } else {
+      ov.primary.badge.className = "api-state";
+      ov.primary.badge.textContent = "待配置";
+      ov.primary.card.className = "api-setup-step";
+      ov.primary.btn.textContent = `去填 ${ctx.activeSpec?.label || "主模型"} 密钥`;
+    }
+
+    const mineruSt = serviceEffectiveState("mineru");
+    if (mineruSt.pending) {
+      ov.mineru.badge.className = "api-state is-pending";
+      ov.mineru.badge.textContent = mineruSt.configured ? "待保存 Token" : "待清空";
+      ov.mineru.card.className = "api-setup-step";
+      ov.mineru.btn.textContent = "查看 Token";
+    } else if (mineruSt.configured) {
+      ov.mineru.badge.className = "api-state is-ready";
+      ov.mineru.badge.textContent = `已配置 · ${mineruSt.count} 个`;
+      ov.mineru.card.className = "api-setup-step is-done";
+      ov.mineru.btn.textContent = "管理 Token";
+    } else {
+      ov.mineru.badge.className = "api-state";
+      ov.mineru.badge.textContent = "可选 · 1000页/天";
+      ov.mineru.card.className = "api-setup-step";
+      ov.mineru.btn.textContent = "去填 Token";
+    }
+
+    const ansBadge = answeringBadgeState(state.serverData, state.draft);
+    const ansVerified = ansBadge.tone === "is-ready";
+    const intakeCfg = state.intakeConfig;
+    const intakeSynced = Boolean(
+      intakeCfg?.ready && ctx.activeSpec &&
+      (intakeCfg.synced_from === "reading" || intakeCfg.provider === ctx.activeSpec.key)
+    );
+    if (intakeSynced && ansVerified) {
+      ov.optional.badge.className = "api-state is-ready";
+      ov.optional.badge.textContent = "录题与解题均就绪";
+      ov.optional.card.className = "api-setup-step is-done";
+      ov.optional.btn.textContent = "查看进阶";
+    } else if (intakeSynced) {
+      ov.optional.badge.className = "api-state is-ready";
+      ov.optional.badge.textContent = "录题已跟随主模型";
+      ov.optional.card.className = "api-setup-step is-done";
+      ov.optional.btn.textContent = "配置答案/标签";
+    } else if (intakeCfg?.ready) {
+      ov.optional.badge.className = "api-state is-ready";
+      ov.optional.badge.textContent = "已配独立录题模型";
+      ov.optional.card.className = "api-setup-step is-done";
+      ov.optional.btn.textContent = "查看进阶";
+    } else if (ansVerified) {
+      ov.optional.badge.className = "api-state is-ready";
+      ov.optional.badge.textContent = "解题已测通";
+      ov.optional.card.className = "api-setup-step is-done";
+      ov.optional.btn.textContent = "查看进阶";
+    } else {
+      ov.optional.badge.className = "api-state";
+      ov.optional.badge.textContent = "默认跟随主模型";
+      ov.optional.card.className = "api-setup-step";
+      ov.optional.btn.textContent = "按需查看";
+    }
+  }
+
   function buildReadingSection(data, draft, refs) {
     const card = createEl("section", "credential-service api-unified-section");
     card.id = "apiSettingsReadingPanel";
     const head = createEl("div", "credential-service-head");
-    const title = createEl("h3", "", "看图读题");
+    const title = createEl("h3", "", "主模型 · 看图与录题");
     const visionServices = (data.catalog?.services || []).filter((spec) => spec.roles?.includes("reading"));
     const activeSpec = visionServices.find((spec) => spec.engine === draft.reading.primary);
     const badgeState = readingBadgeState(draft, activeSpec);
@@ -687,7 +870,7 @@
     head.append(title, badge);
     card.append(head);
 
-    card.append(createEl("p", "credential-purpose", "识别题图里的文字与公式。"));
+    card.append(createEl("p", "credential-purpose", "核心必选：选 1 家图文模型填密钥并测通一次，整页直出录题、单题识图与公式识别全站生效。"));
     card.append(buildProviderPicker({
       id: "credentialVisionPicker",
       group: "apiUnifiedVisionProvider",
@@ -779,7 +962,7 @@
         draft.reading.testConsent = consentBox.checked;
         syncDirtyIndicator();
       });
-      consentLabel.append(consentBox, createEl("span", "", "允许发 1 张合成图测试（耗微量额度）"));
+      consentLabel.append(consentBox, createEl("span", "", "允许发 1 张合成图测试（耗微量额度；测通后自动同步用于整页录题）"));
 
       const actions = createEl("div", "credential-connection-actions");
       const dirty = hasUnsavedChanges();
@@ -933,12 +1116,12 @@
     section.setAttribute("aria-labelledby", "apiMineruTitle");
     const description = createEl("div", "api-mineru-copy");
     const heading = createEl("div", "credential-service-head");
-    const title = createEl("h3", "", "MinerU 自动切题");
+    const title = createEl("h3", "", "MinerU 版面与抠图");
     title.id = "apiMineruTitle";
     const badge = createEl("span", "api-state");
     heading.append(title, badge);
     description.append(heading,
-      createEl("p", "credential-purpose", "扫描卷、拍照卷自动切题与提图；纯手工切题可不填。"));
+      createEl("p", "credential-purpose", "可选（每天 1000 页免费）：为拍照卷、扫描卷提供精准题框与配图定位；不填也能直接纯视觉录题。"));
     section.append(description, renderCredentialCard(spec, draft, refs, { inline: true }));
     refs.serviceCards.set(spec.key, badge);
     return section;
@@ -948,22 +1131,44 @@
     const section = createEl("section", "credential-service api-unified-section api-intake-card");
     section.setAttribute("aria-labelledby", "apiIntakeTitle");
     const heading = createEl("div", "credential-service-head");
-    const title = createEl("h3", "", "录题推理引擎");
+    const title = createEl("h3", "", "录题推理引擎（进阶覆盖）");
     title.id = "apiIntakeTitle";
     const badge = createEl("span", "api-state", "正在查看…");
     badge.id = "intakeEngineBadge";
     heading.append(title, badge);
     section.append(
       heading,
-      createEl("p", "credential-purpose", "用于录题助手整卷核查与深度推理；直接共用已填密钥，伴学等扩展模型的独立配置已迁至「扩展中心」。")
+      createEl("p", "credential-purpose", "测通上方「主模型」后会自动同步用于整页直出录题，通常无需重复配置；仅在想单独换推理模型或接中转站时再展开调整。")
     );
+
+    const overrideDetails = createEl("details", "api-intake-override");
+    overrideDetails.id = "intakeOverrideDetails";
+    overrideDetails.open = state.openDetails.has("intake-override")
+      ? Boolean(state.openDetails.get("intake-override"))
+      : true;
+    if (refs?.detailsByKey) refs.detailsByKey.set("intake-override", overrideDetails);
+    overrideDetails.addEventListener("toggle", () => {
+      if (overrideDetails.isConnected === false) return;
+      if (overrideDetails._autoOpenPending !== undefined && Boolean(overrideDetails.open) === overrideDetails._autoOpenPending) {
+        overrideDetails._autoOpenPending = undefined;
+        return;
+      }
+      overrideDetails._autoOpenPending = undefined;
+      state.openDetails.set("intake-override", Boolean(overrideDetails.open));
+    });
+    const overrideSummary = createEl("summary", "api-intake-override-summary");
+    overrideSummary.id = "intakeOverrideSummary";
+    const overrideSummaryText = createEl("span", "api-intake-override-text", "展开选择独立录题模型或中转站");
+    const overrideSummaryAction = createEl("span", "api-intake-override-toggle", "自定义 / 展开");
+    overrideSummary.append(overrideSummaryText, overrideSummaryAction);
+    overrideDetails.append(overrideSummary);
 
     const grid = createEl("div", "api-dual-brain-grid is-single");
 
     // 深度推理引擎
     const slowCol = createEl("div", "api-brain-pane");
     const slowHead = createEl("div", "api-brain-pane-head");
-    slowHead.append(createEl("strong", "", "录题推理模型"), createEl("span", "api-brain-pane-tag", "整卷核查 / 深度推理"));
+    slowHead.append(createEl("strong", "", "独立录题推理模型"), createEl("span", "api-brain-pane-tag", "整页直出 / 中转站覆盖"));
     slowCol.append(slowHead);
 
     const slowFields = createEl("div", "api-compact-fields");
@@ -1006,6 +1211,13 @@
     const testBtn = createEl("button", "button small", "保存并测试");
     testBtn.type = "button";
     testBtn.id = "intakeEngineTest";
+    const followMainBtn = createEl("button", "button small quiet api-key-jump-btn", "跟随主模型并测试");
+    followMainBtn.type = "button";
+    followMainBtn.id = "intakeFollowMainBtn";
+    followMainBtn.hidden = true;
+    followMainBtn.addEventListener("click", () => {
+      void followMainIntakeModel();
+    });
     const jumpKeyBtn = createEl("button", "button small quiet api-key-jump-btn", "去填写密钥 ↓");
     jumpKeyBtn.type = "button";
     jumpKeyBtn.id = "intakeJumpKeyBtn";
@@ -1018,11 +1230,25 @@
     status.id = "intakeEngineStatus";
     status.setAttribute("role", "status");
     const actions = createEl("div", "api-intake-actions");
-    actions.append(testBtn, jumpKeyBtn, status);
+    actions.append(testBtn, followMainBtn, jumpKeyBtn, status);
 
     slowCol.append(slowFields, actions);
     grid.append(slowCol);
-    refs.intake = { select, modelInput, datalist, baseUrlRow, baseUrlInput, testBtn, jumpKeyBtn, badge, status };
+    overrideDetails.append(grid);
+    refs.intake = {
+      select,
+      modelInput,
+      datalist,
+      baseUrlRow,
+      baseUrlInput,
+      testBtn,
+      followMainBtn,
+      jumpKeyBtn,
+      badge,
+      status,
+      overrideDetails,
+      overrideSummaryText,
+    };
 
     select.addEventListener("change", () => {
       const entry = (state.intakeEngines || []).find((item) => item.provider === select.value);
@@ -1033,12 +1259,34 @@
       if (!custom && baseUrlInput) baseUrlInput.value = "";
       updateIntakeStatus();
     });
+    modelInput.addEventListener("input", () => {
+      updateIntakeStatus();
+    });
     testBtn.addEventListener("click", () => { void testIntakeEngine(); });
 
-    section.append(grid);
+    section.append(overrideDetails);
     if (state.intakeConfig && state.intakeEngines) fillIntakeSection(refs.intake);
     else void loadIntakeConfig();
     return section;
+  }
+
+  async function followMainIntakeModel() {
+    const refs = state.dom?.intake;
+    if (!refs || isMutating()) return;
+    const ctx = activeReadingContext(state.serverData, state.draft);
+    if (!ctx.activeSpec || !ctx.hasKey) return;
+    if (hasUnsavedChanges()) {
+      const ok = await save();
+      if (!ok) return;
+    }
+    const latestRefs = state.dom?.intake;
+    if (!latestRefs) return;
+    latestRefs.select.value = ctx.activeSpec.key;
+    fillIntakeModelList(ctx.activeSpec.key, latestRefs);
+    latestRefs.modelInput.value = ctx.model || ctx.activeSpec.reading_default_model || "";
+    if (latestRefs.baseUrlRow) latestRefs.baseUrlRow.hidden = true;
+    if (latestRefs.baseUrlInput) latestRefs.baseUrlInput.value = "";
+    await testIntakeEngine();
   }
 
   function fillIntakeModelList(provider, refs = state.dom?.intake) {
@@ -1084,6 +1332,11 @@
     const sameProvider = Boolean(config && selectedProv === config.provider);
     const baseUrlValue = refs.baseUrlInput ? normalizeRelayBaseUrl(refs.baseUrlInput.value) : "";
     const needsBaseUrl = selectedProv === "custom" && !baseUrlValue;
+    const readingCtx = activeReadingContext(state.serverData, state.draft);
+    const syncedWithMain = Boolean(
+      config && sameProvider && config.ready && readingCtx.activeSpec &&
+      (config.synced_from === "reading" || config.provider === readingCtx.activeSpec.key)
+    );
     if (message) {
       refs.status.textContent = message;
       refs.status.className = `settings-save-result ${tone}`;
@@ -1099,8 +1352,27 @@
       refs.status.textContent = "模型已填写，尚未测试。点「保存并测试」。";
       refs.status.className = "settings-save-result";
     } else {
-      refs.status.textContent = `已测试 · ${config.resolved_model || config.model}`;
+      refs.status.textContent = syncedWithMain
+        ? `已与主模型同步 · ${config.resolved_model || config.model}`
+        : `已测试 · ${config.resolved_model || config.model}`;
       refs.status.className = "settings-save-result is-ok";
+    }
+    if (refs.followMainBtn) {
+      const readingEngineAvailable = Boolean(
+        readingCtx.activeSpec &&
+        readingCtx.hasKey &&
+        (state.intakeEngines || []).some((item) => item.provider === readingCtx.activeSpec.key)
+      );
+      const currentInputModel = String(refs.modelInput?.value || "").trim();
+      const differsFromMain = Boolean(
+        readingCtx.activeSpec &&
+        (selectedProv !== readingCtx.activeSpec.key || (readingCtx.model && currentInputModel !== readingCtx.model))
+      );
+      const showFollow = Boolean(readingEngineAvailable && (!config?.ready || differsFromMain));
+      refs.followMainBtn.hidden = !showFollow;
+      if (showFollow) {
+        refs.followMainBtn.textContent = `跟随主模型（${readingCtx.activeSpec.label}）并测试`;
+      }
     }
     if (refs.jumpKeyBtn) {
       const needKey = Boolean(selectedProv && !hasKey);
@@ -1113,11 +1385,35 @@
       refs.badge.textContent = !config
         ? "正在查看…"
         : (sameProvider && config.ready)
-          ? "已测试"
+          ? (syncedWithMain ? "已跟随主模型 ✓" : "已测试 ✓")
           : hasKey
             ? (needsBaseUrl ? "缺地址" : "未测试")
             : "缺 Key";
-      refs.badge.className = `api-state ${sameProvider && config?.ready ? "is-ok" : config && (!hasKey || needsBaseUrl) ? "is-error" : ""}`.trim();
+      refs.badge.className = `api-state ${sameProvider && config?.ready ? "is-ready" : config && (!hasKey || needsBaseUrl) ? "is-error" : ""}`.trim();
+    }
+    if (refs.overrideSummaryText) {
+      const provLabel = selectedEng?.label || selectedProv || "未选择";
+      const modelLabel = config?.resolved_model || config?.model || refs.modelInput?.value || "";
+      if (syncedWithMain) {
+        refs.overrideSummaryText.textContent = `已与主模型同步 · ${provLabel}${modelLabel ? ` / ${modelLabel}` : ""}（点此可单独换模型或中转站）`;
+      } else if (sameProvider && config?.ready) {
+        refs.overrideSummaryText.textContent = `独立录题模型 · ${provLabel}${modelLabel ? ` / ${modelLabel}` : ""}`;
+      } else {
+        refs.overrideSummaryText.textContent = "展开选择独立录题模型或中转站";
+      }
+    }
+    if (refs.overrideDetails && !state.openDetails.has("intake-override")) {
+      const desiredOpen = !syncedWithMain;
+      if (refs.overrideDetails.open !== desiredOpen) {
+        refs.overrideDetails._autoOpenPending = desiredOpen;
+        refs.overrideDetails.open = desiredOpen;
+      }
+    }
+    syncSetupOverview();
+    if (state.dom?.readingBadge) {
+      const rb = readingBadgeState(state.draft, state.dom.readingActiveSpec);
+      state.dom.readingBadge.className = `api-state ${rb.tone}`;
+      state.dom.readingBadge.textContent = rb.text;
     }
   }
 
@@ -1220,14 +1516,14 @@
     const ans = draft.answering;
 
     const head = createEl("div", "credential-service-head");
-    const title = createEl("h3", "", "答案与标签建议");
+    const title = createEl("h3", "", "答案与标签建议（可选）");
     const badgeState = answeringBadgeState(data, draft);
     const badge = createEl("span", `api-state ${badgeState.tone}`, badgeState.text);
     head.append(title, badge);
     panel.append(head);
     refs.answeringBadge = badge;
 
-    panel.append(createEl("p", "credential-purpose", "在题库生成参考答案与标签建议。"));
+    panel.append(createEl("p", "credential-purpose", "按需开启：在题库生成参考答案与考点标签；同服务商自动共用上方密钥，未开开关不消耗额度。"));
     const activeProviderConfigured = serviceEffectiveState(ans.provider).configured;
 
     // 功能开关区（主开关 + 缩进子开关）
@@ -1637,6 +1933,7 @@
       footer.className = `credential-actions${dirty ? " is-dirty" : ""}${clean ? " is-clean" : ""}`;
       footer.hidden = state.mode !== "modal" && clean && !state.lastStatusMessage;
     }
+    syncSetupOverview();
   }
 
   function renderContent() {
@@ -1692,7 +1989,10 @@
 
     const body = createEl("div", "credential-body");
     const intro = createEl("header", "api-settings-intro");
-    intro.append(createEl("h2", "", "API 配置"), createEl("p", "", "粘贴密钥按回车即可保存，全部密钥仅加密存于本机。"));
+    intro.append(
+      createEl("h2", "", "API 配置"),
+      createEl("p", "", "只需配 1 家主模型 Key 并测通一次，即可直接开始整页录题与读图；全部密钥仅加密存于本机，粘贴后按回车即可保存。")
+    );
     const catalogInfo = state.serverData.catalog_status || {};
     const catalogBar = createEl("div", "api-catalog-bar");
     const catalogStatus = createEl("span", "api-catalog-status", catalogStatusText(catalogInfo));
@@ -1708,7 +2008,7 @@
       void refreshModelCatalog();
     });
     catalogBar.append(catalogStatus, catalogBtn);
-    intro.append(catalogBar);
+    intro.append(catalogBar, buildSetupOverview(state.serverData, state.draft, refs));
     const main = createEl("div", "api-purpose-grid");
     main.append(
       buildReadingSection(state.serverData, state.draft, refs),
@@ -1723,9 +2023,9 @@
     quickNav.id = "apiSettingsQuickNav";
     quickNav.setAttribute("aria-label", "API 配置快捷定位");
     const navItems = [
-      ...(mineruSection ? [{ label: "MinerU 切题", target: "apiMineruTitle" }] : []),
-      { label: "读题与答题", target: "apiSettingsReadingPanel" },
-      { label: "录题推理引擎", target: "apiIntakeTitle" },
+      ...(mineruSection ? [{ label: "MinerU 版面", target: "apiMineruTitle" }] : []),
+      { label: "主模型与答题", target: "apiSettingsReadingPanel" },
+      { label: "录题推理覆盖", target: "apiIntakeTitle", openDetailsKey: "intake-override" },
       { label: "全部 API 密钥", target: "apiSettingsCredentialPanel", openDetailsKey: "more-credentials" },
     ];
     for (const item of navItems) {
@@ -1918,6 +2218,11 @@
       }
       hideSecrets();
       state.serverData = updated;
+      if (updated.intake && updated.intake.config) {
+        state.intakeConfig = updated.intake.config;
+        state.intakeEngines = updated.intake.engines || state.intakeEngines;
+        state.intakeModels = updated.intake.models || state.intakeModels;
+      }
       state.draft = cloneDraftFromServer(updated);
       state.baselineSignature = draftDirtySignature(state.draft);
       state.lastStatusMessage = updated.message || "API 配置已保存";
@@ -1957,6 +2262,14 @@
       });
       if (res.state) {
         state.serverData = res.state;
+      }
+      if (res.intake && res.intake.config) {
+        state.intakeConfig = res.intake.config;
+        state.intakeEngines = res.intake.engines || state.intakeEngines;
+        state.intakeModels = res.intake.models || state.intakeModels;
+        if (res.intake_synced) {
+          state.openDetails.delete("intake-override");
+        }
       }
       const msg = res.message || (res.ok ? "连接测试通过" : "连接测试未通过");
       if (target === "reading") {

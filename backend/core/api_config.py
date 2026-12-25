@@ -15,6 +15,7 @@ from typing import Any
 from . import (
     credential_settings,
     features,
+    intake_agent_settings,
     library,
     library_ai_settings,
     library_whiteboard,
@@ -213,6 +214,9 @@ def save_payload(payload: object) -> dict[str, Any]:
     elif changed_services:
         library_ai_settings.sync_credential_change(changed_services, cred_status)
 
+    if changed_services:
+        intake_agent_settings.sync_credential_change(changed_services)
+
     if has_companion:
         try:
             library_whiteboard.save_companion_settings(payload["companion"])
@@ -228,6 +232,7 @@ def save_payload(payload: object) -> dict[str, Any]:
 
     return {
         **public_payload(),
+        "intake": intake_agent_settings.public(),
         "restart_required": False,
         "mineru_verification": mineru_verification,
         "message": message,
@@ -248,7 +253,28 @@ def test_connection(payload: object) -> dict[str, Any]:
             result = reader_test.test_reading_connection(service)
         except reader_test.ReadingTestError as exc:
             raise ApiConfigError(str(exc), status_code=400) from None
-        return {"target": "reading", **result, "state": public_payload()}
+        synced_intake = None
+        if result.get("ok"):
+            synced_intake = intake_agent_settings.sync_from_verified_reading(
+                service, str(result.get("model") or ""), resolved_model=str(result.get("model") or "")
+            )
+            if synced_intake:
+                base_msg = str(result.get("message") or "").rstrip("。")
+                result = {
+                    **result,
+                    "message": (
+                        f"{base_msg}，已自动同步用于整页直出录题。"
+                        if base_msg
+                        else "连接成功，已自动同步用于整页直出录题。"
+                    ),
+                }
+        return {
+            "target": "reading",
+            **result,
+            "intake_synced": bool(synced_intake),
+            "intake": intake_agent_settings.public(),
+            "state": public_payload(),
+        }
     if target == "answering":
         try:
             answering_status = library_ai_settings.test_connection({"confirm": True})

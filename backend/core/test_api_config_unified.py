@@ -11,7 +11,7 @@ from unittest import mock
 
 from django.test import Client, TestCase, override_settings
 
-from . import api_config, credential_settings, library_ai_settings, provider_catalog, reader_test
+from . import api_config, credential_settings, intake_agent_settings, library_ai_settings, provider_catalog, reader_test
 
 
 def _fake_dpapi(data: bytes, *, protect: bool) -> bytes:
@@ -534,3 +534,132 @@ class UnifiedApiConfigTests(TestCase):
             self.assertFalse(
                 self.client.get("/api/settings/api-config").json()["credentials"]["deepseek"]["configured"]
             )
+
+    def test_reading_probe_auto_syncs_intake_and_key_replace_invalidates(self) -> None:
+        api_config.save_payload(
+            {
+                "credentials": {
+                    "modelscope": {"action": "replace", "accounts": ["ms-sync-key-1"]},
+                    "zhipu": {"action": "replace", "accounts": ["zp-sync-key-1"]},
+                },
+                "reading": {
+                    "primary": "modelscope_qwen",
+                    "models": {"modelscope": "Qwen/Qwen4-35B-A3B", "zhipu": "glm-4.6v-flash"},
+                },
+            }
+        )
+        with mock.patch.object(
+            reader_test,
+            "test_reading_connection",
+            return_value={"ok": True, "model": "Qwen/Qwen4-35B-A3B", "message": "连接成功。"},
+        ):
+            res = self.client.post(
+                "/api/settings/api-config/test",
+                data=json.dumps({"target": "reading", "service": "modelscope", "confirm": True}),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["intake_synced"])
+        self.assertIn("已自动同步用于整页直出录题", body["message"])
+        loaded = intake_agent_settings.load()
+        self.assertTrue(loaded["ready"])
+        self.assertEqual(loaded["provider"], "modelscope")
+        self.assertEqual(loaded["model"], "Qwen/Qwen4-35B-A3B")
+        self.assertTrue(loaded["supports_images"])
+        self.assertEqual(loaded["synced_from"], "reading")
+        self.assertEqual(body["intake"]["config"]["provider"], "modelscope")
+        self.assertTrue(body["intake"]["config"]["ready"])
+
+        # 切换到智谱视觉模型并测试：原为 reading 自动同步，应平滑跟随到智谱并保留看图能力
+        with mock.patch.object(
+            reader_test,
+            "test_reading_connection",
+            return_value={"ok": True, "model": "glm-4.6v-flash", "message": "连接成功。"},
+        ):
+            zhipu_res = self.client.post(
+                "/api/settings/api-config/test",
+                data=json.dumps({"target": "reading", "service": "zhipu", "confirm": True}),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+        self.assertEqual(zhipu_res.status_code, 200)
+        self.assertTrue(zhipu_res.json()["intake_synced"])
+        loaded_zhipu = intake_agent_settings.load()
+        self.assertTrue(loaded_zhipu["ready"])
+        self.assertEqual(loaded_zhipu["provider"], "zhipu")
+        self.assertEqual(loaded_zhipu["model"], "glm-4.6v-flash")
+        self.assertTrue(loaded_zhipu["supports_images"])
+
+        # 替换当前录题服务（智谱）的密钥后，必须清除已测试状态并在响应里返回最新 intake 状态
+        replaced = api_config.save_payload(
+            {"credentials": {"zhipu": {"action": "replace", "accounts": ["zp-sync-key-2"]}}}
+        )
+        self.assertFalse(replaced["intake"]["config"]["verified"])
+        self.assertFalse(replaced["intake"]["config"]["ready"])
+
+    def test_reading_probe_preserves_verified_independent_intake_engine(self) -> None:
+        api_config.save_payload(
+            {
+                "credentials": {
+                    "minimax": {"action": "replace", "accounts": ["mm-indep-1"]},
+                    "modelscope": {"action": "replace", "accounts": ["ms-read-1"]},
+                },
+                "reading": {"primary": "modelscope_qwen"},
+            }
+        )
+        with (
+            mock.patch.object(
+                intake_agent_settings,
+                "_probe",
+                return_value=("【答案】2【图示】2", {"model": "MiniMax-M3", "thinking": True}, True),
+            ),
+            mock.patch.object(library_ai_settings, "_matches_probe_answer", return_value=True),
+            mock.patch.object(library_ai_settings, "_needs_reasoning_evidence", return_value=False),
+        ):
+            independent = intake_agent_settings.test({"provider": "minimax", "model": "MiniMax-M3"})
+        self.assertTrue(independent["ready"])
+        self.assertEqual(independent["synced_from"], "")
+
+        with mock.patch.object(
+            reader_test,
+            "test_reading_connection",
+            return_value={"ok": True, "model": "Qwen/Qwen4-35B-A3B", "message": "连接成功。"},
+        ):
+            res = self.client.post(
+                "/api/settings/api-config/test",
+                data=json.dumps({"target": "reading", "service": "modelscope", "confirm": True}),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertFalse(body["intake_synced"])
+        current = intake_agent_settings.load()
+        self.assertEqual(current["provider"], "minimax")
+        self.assertEqual(current["model"], "MiniMax-M3")
+        self.assertTrue(current["ready"])
+
+    def test_reading_probe_skips_non_thinking_provider_without_writing_unready_intake(self) -> None:
+        api_config.save_payload(
+            {
+                "credentials": {"siliconflow": {"action": "replace", "accounts": ["sf-key-1"]}},
+                "reading": {"primary": "siliconflow_qwen3"},
+            }
+        )
+        with mock.patch.object(
+            reader_test,
+            "test_reading_connection",
+            return_value={"ok": True, "model": "Qwen/Qwen3-VL-32B-Instruct", "message": "连接成功。"},
+        ):
+            res = self.client.post(
+                "/api/settings/api-config/test",
+                data=json.dumps({"target": "reading", "service": "siliconflow", "confirm": True}),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.json()["intake_synced"])
+        self.assertFalse(intake_agent_settings.path().exists())
