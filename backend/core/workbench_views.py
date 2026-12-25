@@ -74,7 +74,10 @@ def library_assistant_workbench(request):
         limit = int(request.GET.get("limit", "50"))
         agent = str(request.GET.get("agent") or "").strip()
         scope = str(request.GET.get("scope") or "all").strip() or "all"
-        return JsonResponse(assistant_workbench.workbench(limit=limit, agent=agent, scope=scope))
+        include_images = request.GET.get("images") in {"1", "true", "yes"}
+        return JsonResponse(
+            assistant_workbench.workbench(limit=limit, agent=agent, scope=scope, include_images=include_images)
+        )
     except assistant_workbench.WorkbenchError as error:
         return _error(str(error), getattr(error, "status", 400))
     except (ValueError, TypeError):

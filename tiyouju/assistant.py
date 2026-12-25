@@ -273,10 +273,11 @@ def cmd_release(client: Client, args) -> dict:
 
 
 def cmd_propose(client: Client, args) -> dict:
-    """交一份题面改动的提案。
+    """交一份题面改动的提案（可选流程）。
 
-    已经入库的题，助手不要直接改字 —— 直接改会把老师打过的勾弄没。改法先交成提案：
-    题面一个字不动，等老师在题库页点「采纳」。
+    助手也可以直接用 edit-library 改已入库题（直接生成新版本并生效）。
+    提案先不改动原题，之后可用 workbench --accept/--reject 或 MCP 工具
+    decide_workbench_proposal / decide_workbench_batch 处理并直接发布生效。
     """
     publication_id = resolve_publication_id(client, args.publication_id)
     fields = {}
@@ -310,33 +311,95 @@ def cmd_propose(client: Client, args) -> dict:
 
 
 def cmd_workbench(client: Client, args) -> dict:
-    """读助手工作台，或按助手/范围批量清理待核对提案（CLI 仅允许批量拒绝清理，不代老师批量采纳）。"""
-    if getattr(args, "clear", False):
-        payload: dict = {
-            "action": "reject",
+    """读待处理提案，或采纳/拒绝单条与批量提案（含题面、选项、题型、题源改动）。"""
+    by = _enrichment_agent(client, args)
+    publish = not bool(getattr(args, "no_publish", False))
+    accept_ids = list(getattr(args, "accept_ids", None) or [])
+    reject_ids = list(getattr(args, "reject_ids", None) or [])
+    if accept_ids or reject_ids:
+        if getattr(args, "dry_run", False):
+            return {
+                "ok": True,
+                "dry_run": True,
+                "message": f"将采纳 {len(accept_ids)} 条、拒绝 {len(reject_ids)} 条提案（未写入）。",
+                "accept_ids": accept_ids,
+                "reject_ids": reject_ids,
+            }
+        results = []
+        for proposal_id in accept_ids:
+            payload: dict = {"action": "accept", "by": by, "publish": publish}
+            results.append(client.post(f"/api/library/assistant/proposals/{proposal_id}/decide", payload))
+        for proposal_id in reject_ids:
+            payload = {"action": "reject", "by": by}
+            if getattr(args, "reason", None):
+                payload["reason"] = args.reason
+            results.append(client.post(f"/api/library/assistant/proposals/{proposal_id}/decide", payload))
+        return {"ok": True, "dry_run": False, "results": results, "processed": len(results)}
+
+    accept_all = bool(getattr(args, "accept_all", False))
+    reject_all = bool(getattr(args, "reject_all", False)) or bool(getattr(args, "clear", False))
+    if accept_all and reject_all:
+        raise CliError("--accept-all 和 --clear/--reject-all 不能同时使用")
+    if accept_all or reject_all:
+        action = "accept" if accept_all else "reject"
+        payload = {
+            "action": action,
             "scope": getattr(args, "scope", None) or "all",
-            "by": _enrichment_agent(client, args),
+            "by": by,
         }
+        if action == "accept":
+            payload["publish"] = publish
         if getattr(args, "from_agent", None):
             payload["agent"] = args.from_agent
-        if getattr(args, "reason", None):
+        if action == "reject" and getattr(args, "reason", None):
             payload["reason"] = args.reason
+        if getattr(args, "dry_run", False):
+            query: dict[str, str] = {
+                "limit": str(int(getattr(args, "limit", None) or 200)),
+                "scope": payload["scope"],
+                "images": "1" if getattr(args, "images", False) else "0",
+            }
+            if getattr(args, "from_agent", None):
+                query["agent"] = args.from_agent
+            snapshot = client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
+            matched = snapshot.get("proposals") or []
+            return {
+                "ok": True,
+                "dry_run": True,
+                "action": action,
+                "would_process": len(matched),
+                "proposals": matched,
+                "message": f"将批量{'采纳' if action == 'accept' else '拒绝'} {len(matched)} 条匹配提案（未写入）。",
+            }
         return client.post("/api/library/assistant/proposals/batch-decide", payload)
 
-    query: dict[str, str] = {"limit": str(int(getattr(args, "limit", None) or 50))}
+    query = {"limit": str(int(getattr(args, "limit", None) or 50))}
     if getattr(args, "from_agent", None):
         query["agent"] = args.from_agent
     if getattr(args, "scope", None):
         query["scope"] = args.scope
+    if getattr(args, "images", False):
+        query["images"] = "1"
     return client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
 
 
 def show_workbench(result: dict) -> str:
-    if "processed" in result and result.get("action") == "reject":
-        return f"{result.get('message', '已批量清理待核对提案。')}（剩余待核对：{result.get('remaining', 0)} 条）"
+    if result.get("dry_run") and result.get("would_process") is not None:
+        return str(result.get("message") or "预览：未写入。")
+    if result.get("dry_run") and result.get("accept_ids") is not None:
+        return str(result.get("message") or "预览：未写入。")
+    if result.get("results"):
+        lines = [f"已处理 {len(result['results'])} 条提案："]
+        for item in result["results"]:
+            proposal = item.get("proposal") or {}
+            state = "已采纳" if proposal.get("status") == "accepted" else "已拒绝/已处理"
+            lines.append(f"  · {state}：{proposal.get('id') or ''} —— {item.get('message') or ''}")
+        return "\n".join(lines)
+    if "processed" in result and result.get("action") in {"accept", "reject"}:
+        return f"{result.get('message', '已处理待核对提案。')}（剩余待核对：{result.get('remaining', 0)} 条）"
     pending = result.get("pending") or {}
     lines = [
-        f"助手工作台：共 {pending.get('text', 0)} 条待核对提案"
+        f"待处理提案：共 {pending.get('text', 0)} 条"
         f"（仅改答案解析 {pending.get('solution_only', 0)} 条，涉及题面 {pending.get('face', 0)} 条；"
         f"当前返回 {pending.get('shown', len(result.get('proposals') or []))} 条）"
     ]
@@ -355,6 +418,9 @@ def show_workbench(result: dict) -> str:
         lines.append(
             f"  · 第 {p.get('number')} 题（{p.get('source_filename')}）| {p.get('agent')} | {changed} | {'/'.join(flags)} | id={p.get('id')}"
         )
+        local_images = p.get("local_images") or []
+        for image in local_images:
+            lines.append(f"      图片：{image}")
     if len(proposals) > 20:
         lines.append(f"  ……其余 {len(proposals) - 20} 条可用 --json 查看")
     teacher = result.get("teacher") or {}

@@ -67,34 +67,44 @@ from .library import (
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
+    cmd_edit_library,
     cmd_export,
     cmd_library,
+    cmd_library_trash,
     cmd_links,
     cmd_locate,
     cmd_onenote,
+    cmd_purge,
     cmd_regroup,
     cmd_relation,
+    cmd_restore,
     cmd_stats,
     cmd_tags,
     cmd_usage,
     cmd_variants,
+    cmd_withdraw,
     show_annotate,
     show_annotations,
     show_clear_ai_answers,
     show_dedup,
     show_detail,
     show_drafts,
+    show_edit_library,
     show_export,
     show_library,
+    show_library_trash,
     show_links,
     show_locate,
     show_onenote,
+    show_purge,
     show_regroup,
     show_relation,
+    show_restore,
     show_stats,
     show_tags,
     show_usage,
     show_variants,
+    show_withdraw,
 )
 from .mcp import MCP_PROFILES
 from .scanning import (
@@ -166,6 +176,11 @@ SHOWERS = {
     "unapprove": show_unapprove,
     "reread": show_reread,
     "library": show_library,
+    "edit-library": show_edit_library,
+    "library-trash": show_library_trash,
+    "withdraw": show_withdraw,
+    "restore": show_restore,
+    "purge": show_purge,
     "locate": show_locate,
     "onenote": show_onenote,
     "stats": show_stats,
@@ -211,9 +226,10 @@ WORKFLOW = """\
   8. tiyouju publish latest                 入库
 标签/参考答案由当前助手自己完成（不需要豆包API）：按用户需求 features --enable，再 enrich prepare / submit 写回附加内容，仍待核对。
 批量的活先 claim 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完用 release 交回。
-已经入库的题不要直接 fix：改法用 propose 交成提案，题面一个字不动，等老师点采纳。
+已经入库的题可直接用 edit-library 改题面/选项/配图/答案解析并直接生成新版本生效（如实记录 AI 来源）；也可选用 propose 交提案后用 workbench --accept/--reject 自己处理并发布生效。
+撤回/回收站/恢复/永久删除用 withdraw / library-trash / restore / purge --confirm；永久删除不可恢复，确认目标后再执行。
 whereami 告诉你老师此刻在哪、你刚提的有没有被否决。
-界面调试用 `tiyouju ui` 看当前屏幕的文字快照（只读，不替代题库操作）；`tiyouju ui history` 看最近操作与报错。
+界面调试用 `tiyouju ui` 看当前屏幕的文字快照（只读，不替代题库操作）；`tiyouju ui history` 看最近操作与报错。现行 Eagle 界面没有独立「助手工作台」入口，提案在助手对话里用 workbench 处理。
 没有看图读题的密钥：征得使用者同意后 tiyouju config --reader assistant，题卡先用 MinerU 的文字，由你逐题核对。
 每个命令加 --json 输出 JSON（纯 ASCII，中文写成 \\uXXXX，任何终端都不会乱码）。
 退出码：0 成功，1 出错，2 题有据没打开，3 需要使用者处理。"""
@@ -607,6 +623,30 @@ def build_parser() -> argparse.ArgumentParser:
     library.add_argument("--has-analysis", action="store_true", help="只要包含参考答案或解析的题目")
     library.add_argument("--untagged", action="store_true", help="只要尚未贴知识点标签的题目")
     library.add_argument("--limit", type=int, default=20)
+    edit_lib = sub.add_parser(
+        "edit-library", parents=[common], help="直接编辑已入库题目（题面/选项/题型/配图/原卷范围/答案解析），生成新版本"
+    )
+    edit_lib.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
+    edit_lib.add_argument("--file", help="UTF-8 JSON 补丁：可含 stem/options/question_type/body_mode/figures/regions/answer/analysis")
+    edit_lib.add_argument("--stem", help="新题干；公式用 $...$ 包住的 LaTeX")
+    edit_lib.add_argument("--stem-file", help="从 UTF-8 文件读取新题干")
+    edit_lib.add_argument("--option", action="append", help="修改选项：A=内容；A= 表示清空")
+    edit_lib.add_argument("--type", choices=list(TYPES), help="新题型")
+    edit_lib.add_argument("--body-mode", choices=["text", "source_image"], help="text 文字题 / source_image 原图题")
+    edit_lib.add_argument("--answer", help="新参考答案（写入版本化解析层）")
+    edit_lib.add_argument("--answer-file", help="从 UTF-8 文件读取参考答案")
+    edit_lib.add_argument("--analysis", help="新解析（写入版本化解析层）")
+    edit_lib.add_argument("--analysis-file", help="从 UTF-8 文件读取解析")
+    edit_lib.add_argument("--dry-run", action="store_true", help="只校验并展示合并后的内容，不写入")
+    trash_p = sub.add_parser("library-trash", parents=[common], help="查看题库回收站（已下架题目与归档资料）")
+    trash_p.add_argument("--summary", action="store_true", help="只返回计数")
+    withdraw_p = sub.add_parser("withdraw", parents=[common], help="把题目从题库撤回（移入回收站）")
+    withdraw_p.add_argument("refs", nargs="+", help="题目 UUID 或 Q-xxxxxxxx 短码")
+    restore_p = sub.add_parser("restore", parents=[common], help="从回收站恢复已撤回的题目")
+    restore_p.add_argument("refs", nargs="+", help="题目 UUID 或 Q-xxxxxxxx 短码")
+    purge_p = sub.add_parser("purge", parents=[common], help="永久删除回收站里的题目（不可恢复，须加 --confirm）")
+    purge_p.add_argument("refs", nargs="+", help="题目 UUID 或 Q-xxxxxxxx 短码")
+    purge_p.add_argument("--confirm", action="store_true", help="确认永久删除")
     stats_p = sub.add_parser("stats", parents=[common], help="只读统计全库或指定试卷的题型、审核、答案与 OneNote 全景")
     stats_p.add_argument("--paper", help="可选：只统计某一份试卷或教材")
     locate = sub.add_parser(
@@ -812,7 +852,7 @@ def build_parser() -> argparse.ArgumentParser:
     propose = sub.add_parser(
         "propose",
         parents=[common],
-        help="交一份单题题面勘误提案；题面不动，等老师采纳（批量导标准答案请用 solutions import）",
+        help="交一份单题题面勘误提案（可选流程，不直接改题；处理后用 workbench --accept/--reject；批量导标准答案请用 solutions import）",
     )
     propose.add_argument("publication_id", help="入库题 UUID")
     propose.add_argument("--stem", help="新题干；公式用 $...$ 包住的 LaTeX")
@@ -822,14 +862,21 @@ def build_parser() -> argparse.ArgumentParser:
     propose.add_argument("--answer", help="要改的参考答案")
     propose.add_argument("--analysis", help="要改的参考解析")
     propose.add_argument("--origin", help="要改的题源")
-    wb = sub.add_parser("workbench", parents=[common], help="读助手工作台真实总数/按助手汇总，或批量清理待核对提案")
+    wb = sub.add_parser("workbench", parents=[common], help="读待处理提案，或采纳/拒绝单条与批量提案（含题面改动）")
     wb.add_argument("--limit", type=int, default=50, help="返回待核对提案条数上限（1–200，不影响真实总数统计）")
     wb.add_argument("--from-agent", help="按来源助手名称过滤（如 海鸥）")
     wb.add_argument(
         "--scope", choices=["all", "solution_only", "face"], default="all", help="筛选类型：all / solution_only / face"
     )
-    wb.add_argument("--clear", action="store_true", help="批量拒绝并清空匹配的待核对提案（不改动题面或解析）")
-    wb.add_argument("--reason", help="批量清理时记录的拒绝理由")
+    wb.add_argument("--accept", dest="accept_ids", action="append", metavar="PROPOSAL_ID", help="采纳一条提案（可多次）")
+    wb.add_argument("--reject", dest="reject_ids", action="append", metavar="PROPOSAL_ID", help="拒绝一条提案（可多次）")
+    wb.add_argument("--accept-all", action="store_true", help="批量采纳匹配的待核对提案（含题面改动）")
+    wb.add_argument("--reject-all", action="store_true", help="批量拒绝匹配的待核对提案")
+    wb.add_argument("--clear", action="store_true", help="同 --reject-all：批量拒绝并清空匹配的待核对提案")
+    wb.add_argument("--images", action="store_true", help="读取时附带每条提案对应的题目原图与配图路径")
+    wb.add_argument("--no-publish", action="store_true", help="采纳题面提案时仅改源题卡草稿，不直接发布新版本")
+    wb.add_argument("--dry-run", action="store_true", help="只预览将处理的提案，不写入")
+    wb.add_argument("--reason", help="拒绝理由/批量处理备注")
     sf = sub.add_parser("stage-figure", parents=[common], help="暂存清稿图供老师并排对照（采纳前不改动原图）")
     sf.add_argument("--file", required=True, help="暂存清稿图文件路径")
     sf.add_argument("--question-id", type=int, help="草稿题卡 ID")
@@ -1040,6 +1087,11 @@ COMMANDS = {
     "reread": cmd_reread,
     "publish": cmd_publish,
     "library": cmd_library,
+    "edit-library": cmd_edit_library,
+    "library-trash": cmd_library_trash,
+    "withdraw": cmd_withdraw,
+    "restore": cmd_restore,
+    "purge": cmd_purge,
     "stats": cmd_stats,
     "locate": cmd_locate,
     "detail": cmd_detail,

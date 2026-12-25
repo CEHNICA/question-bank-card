@@ -1139,7 +1139,7 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
     page, or edits a published snapshot.
     """
     stored = question.figure_review if isinstance(getattr(question, "figure_review", None), dict) else {}
-    if stored.get("source") == "human" and stored.get("status") in VALID_STATUSES:
+    if stored.get("source") in {"human", "ai"} and stored.get("status") in VALID_STATUSES:
         return stored
     if (
         stored.get("source") == "automatic"

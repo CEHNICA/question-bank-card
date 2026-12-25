@@ -40,7 +40,7 @@ tiyouju publish latest                       # 入库
 ```
 
 - `latest` 指最近上传的一份。也可以写试卷编号的前 8 位，或者名字里的一段（`tiyouju papers` 列出全部）。
-- 常规 ≤8 页试卷且当前助手支持看图：默认优先助手自己看图直录（`upload --parse-mode manual` 或配了免费 MinerU 时 `--parse-mode mineru --scan-only --wait` → `pages --grid` → `cut --snap-blocks` / MCP `cut_questions(snap_blocks=true)`），省去软件看图 API 额度；大卷（>8 页）、纯文本客户端或指定软件后台跑时用 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`），详见 [快速录卷](fast-intake.md)。旧版没有这些工具时才走一屏人工复核流水线：`show <试卷> 3 5 12 --out 目录` 多题一次导出裁片、`figures <试卷> 8 10 13 --none` 多题一次确认无图、偶发 500 由客户端自动重试（无需手写循环）。
+- 常规 ≤8 页试卷且当前助手支持看图：默认优先助手自己看图直录（`upload --parse-mode manual` 或配了免费 MinerU 时 `--parse-mode mineru --scan-only --wait` → `pages --grid` → `cut --snap-blocks` / MCP `cut_questions(snap_blocks=true)`），省去软件看图 API 额度；大卷（>8 页）、纯文本客户端或指定软件后台跑时用 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`），详见 [快速录卷](fast-intake.md)。核对阶段可批量提速：`show <试卷> 3 5 12 --out 目录` 多题一次导出裁片、`figures <试卷> 8 10 13 --none` 多题一次确认无图、偶发 500 由客户端自动重试（无需手写循环）。
 - 几张照片是同一份试卷时，一起上传：`tiyouju upload 1.jpg 2.jpg 3.jpg --wait`。是一本书或讲义时加 `--book`。
 - `wait` 没等完就再运行一次。退出码 3 表示需要使用者确认资料结构，或者额度用完了，把原因转告使用者。
 
@@ -137,10 +137,10 @@ tiyouju publish latest              # 把通过的题入库
 - 退出码 3，或者输出里让使用者处理的事：资料结构要确认、额度用完、软件启动不了。
 - 密钥没填、要换密钥，或者 MinerU 的 Token 已过期。
 - 要改读题方式（`config`）之前。
-- 原卷截图本身不对：截少了、截到了别的题、题号乱了。请使用者在软件里点这道题的“调整范围”。
+- 原卷截图本身不对：截少了、截到了别的题、题号乱了。优先用 `tiyouju layout regions/renumber/split/merge`（MCP `edit_question_layout`）调整；无法确定时再请用户在软件里调整范围。
 - 候选图里没有对的配图。
 - 原卷印刷不清，你也拿不准是什么字。
-- 删除题卡、撤回已入库的题：命令行不提供这些操作，由使用者在软件里决定。
+- 删除题卡、撤回已入库题、恢复或永久删除：助手可用 `withdraw` / `library-trash` / `restore` / `purge --confirm`（MCP 同名工具）操作；永久删除不可恢复，批量或不可逆操作前先核对目标并告知使用者。
 
 最后向使用者汇报：一共几道题，改了哪几道（改了什么），哪几道需要他处理（为什么），入库了几道。
 

@@ -22,12 +22,11 @@
    MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
 
 `fast-intake` 细节：
-- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**。只有待核对题卡，**不自动通过、不自动入库**。
+- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**（随后由助手核对并按需直接 `approve` / `publish` 入库）。
 - 必须模型支持看图且已测试通过；必须先得到用户本次云上传授权（不能拿已有密钥当授权）。密钥由用户在软件里填，不索要、不打印 token。
 - `--parse-mode auto` 默认按 `/api/status` 的 MinerU 可用状态选择 `mineru` 或 `native`；MinerU 不可用或扫描件更适合纯视觉时显式 `--parse-mode native`。教材/讲义加 `--book`。
 - 结果先读 `fast.strategy`、`fast.flagged`、`fast.reread`、`todo_numbers`、`elapsed_seconds` 与 `job.calls`。`flagged`/`todo_numbers` 里的题优先用 `cards --filter todo --json` 与 `show` 对照原卷；改字一次写全 `batch-fix`，配图按需处理。
 - 超时或暂停返回 `done:false`，再跑 `tiyouju fast-intake --paper <试卷> --allow-cloud --json`；失败可加 `--budget` 从已完成页续跑。已有题卡或其它录题任务不会覆盖。
-- 旧版没有 `fast-intake`/`fast_intake_paper` 时，才回退到下面的上传、切题、逐题核对流程。
 
 ## 录卷默认偏好与例外询问（减少前置打断）
 
@@ -39,13 +38,13 @@
   1. **脏图/手写污染明显**且当前助手具备修图能力：简短询问是否需要按 [配图清稿](figure-restoration.md) 只对脏图做白底清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，已入库题需用户确认后再写回）。
   2. **合订卷/多段编号或 `needs_grouping`**：文字 PDF 检测到多段编号时，`structure.suggested_scopes` 会保留分段边界；若是多份资料需拆分，交给用户在软件中拆分。
   3. **需要云解析但未获本次授权，或缺少必要密钥**：说明缺失项及软件内填写位置（不索要、不代填密钥）。
-  4. **涉及覆盖人工已通过题、已入库题或删除/撤回等破坏性动作**：已入库题一律走 `propose_question_change` 或 `solutions import`，不直接改写。
+  4. **涉及覆盖人工已通过题、已入库题或删除/撤回等动作**：助手拥有完整权限，可按用户本次授权直接处理；已入库题改题面/选项/配图/答案解析用 `edit-library`（或 MCP `edit_library_question`）或走 `propose` + `workbench --accept`；批量写入标准答案解析优先 `solutions import --dry-run` 预览；永久删除和批量撤回前先核对目标清单并告知用户。
 
 ## 普通试卷：先判断资料类型，再按题号一次切完
 
 `upload` 默认 `material_type=auto`（约 10 页以上按教材处理）。`papers` / `blocks` 返回的 `structure.page_ranges`、`signals`、`suggested_scopes` 显示题号是否连续；题号重启会进入 `needs_grouping`，讲义/知识点总结会被 `classify_numbering` 拒绝。
 
-判断为普通试卷时：常规 ≤8 页且当前助手能看图，优先走下方「自主探查与直录切题」（助手亲自看图 + `cut --snap-blocks`，省软件看图 API 额度）；大卷（>8 页）、纯文本客户端或用户要求软件后台跑时，使用 `fast-intake`（MCP `fast_intake_paper`，见上节）；只有旧版不支持 `fast-intake` 或需要 MinerU 原图切题/框题时，才用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
+判断为普通试卷时：常规 ≤8 页且当前助手能看图，优先走下方「自主探查与直录切题」（助手亲自看图 + `cut --snap-blocks`，省软件看图 API 额度）；大卷（>8 页）、纯文本客户端或用户要求软件后台跑时，使用 `fast-intake`（MCP `fast_intake_paper`，见上节）；仅当明确需要 MinerU 原图切题/框题时，用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
 
 复核时先看 `cards --json` 的 `flags`、`pages`、`cross_page`、`multi_region`、`regions` 与 `paper.notes`，只修跨页、漏切、误切和配图疑点。`needs_grouping` 确认是同一份资料时用 `tiyouju confirm-structure <试卷> --wait`（MCP `confirm_paper_structure`）；确实是多份资料交用户在软件里拆。复杂教辅或自动切题不对时，仍走下一节的 `--scan-only` 助手接管路线。
 
@@ -53,8 +52,8 @@
 
 ```powershell
 tiyouju status --json
-tiyouju fast-intake "D:\试卷\期中.pdf" --allow-cloud --json   # 推荐：整页直出；旧版改用下一行
-tiyouju upload "D:\试卷\期中.pdf" --wait
+tiyouju fast-intake "D:\试卷\期中.pdf" --allow-cloud --json   # 大卷/后台推荐：整页直出
+tiyouju upload "D:\试卷\期中.pdf" --parse-mode manual        # 小卷推荐：助手亲自看图直录起点
 tiyouju cards latest --filter todo --json
 tiyouju show latest 9
 # 打开原卷截图，核对文字、公式、题型、题源和配图
@@ -66,8 +65,8 @@ tiyouju publish latest
 
 - 每道题必须实际打开原卷截图核对，绿卡也不例外；不能仅凭识读一致或命令成功就通过。
 - AI 通过与人工通过分开记录。人工通过的题不自行改动或撤销；用户明确授权修改才使用 `--force`。只撤销自己 AI 打的勾。
-- 删除题卡、撤回入库由用户在软件中决定。截图范围、配图候选或字迹有问题时说明题号和原因，不猜答案、不硬选配图。
-- 不索要、不代填密钥。缺读题密钥时请用户自己在“设置 → 服务与密钥 → 读题与切题”填写；答题密钥在同一窗口的“标签与答案”中填写。第三方额度、费用、有效期以当前账户规则为准。
+- 撤回/恢复/永久删除已入库题可用 `withdraw` / `library-trash` / `restore` / `purge --confirm`（永久删除须确认目标）。截图范围不对可用 `layout regions`（MCP `edit_question_layout`）调整；配图候选或字迹不清时说明题号和原因，不猜答案、不硬选配图。
+- 不索要、不代填密钥。缺读题密钥时请用户自己在“设置 → API 配置 → 切题与读题”填写；答题密钥在同一窗口的“标签与答案”中填写。第三方额度、费用、有效期以当前账户规则为准。
 - 更改读题方式先取得用户选择；`config --reader assistant` 用于助手读题。自动云解析仍需配置服务。
 - `--json` 输出便于解析，中文为 ASCII 转义；不加时为 UTF-8。`--agent 你的名字` 记录 AI 身份。
 - 退出码 `0` 成功、`1` 出错、`2` 应用未启动（用 `start`）、`3` 需用户处理。遇 `3` 说明具体原因，暂停受影响步骤，继续独立且已授权的工作。
@@ -112,13 +111,13 @@ tiyouju publish latest
 
 ## 和老师一起干活
 
-助手可以领活、交提案。用户会在题库页里看到一块「助手工作台」，上面列着助手交上来的待核对改动、谁在干活、采纳和不采纳各多少次；用户在那块里点「采纳」或「不采纳」。
+助手拥有完整题库权限：可直接改已入库题、处理待处理提案（`workbench` / `read_workbench`）、审核入库、撤回、恢复和永久删除。所有写操作记录真实操作者（`--agent`/`by`），AI 来源保持 AI 标识；现行 Eagle 界面没有独立「助手工作台」入口，不要指引用户去旧页面，提案在助手对话里用 `workbench` 处理。
 
 - 还没入库的题照旧走 `fix` 流程，那本来就是导入流程，用户会逐题核对原卷。
-- 已经入库的题**题面勘误**用 `propose` 交提案，不要直接 `fix`；若只提议修改 `answer`/`analysis`，用户在工作台点采纳会直接写入版本化解析层，不会把源题卡打回待核对。
-- **严禁用 `propose` 批量灌整本答案书**。将已有标准答案书/官方解析批量写入正式题库，一律先在本地整理映射 JSON，用 `tiyouju solutions import --file <json> --dry-run` 干跑预览并由用户抽查 5–10 题（确保单选/多选/填空/判断题填好 `answer` 而非全塞进 `analysis`），确认无误后再正式写入（直写版本化解析层，保护已有解析且支持 `tiyouju solutions undo` 整批撤销）。
+- 已入库题的题面/选项/题型/配图/原卷范围/答案解析可直接用 `edit-library`（MCP `edit_library_question`）修改并立即生成新版本生效（如实记录 AI 来源）。也可选用 `propose` 交提案，再用 `workbench --accept/--reject`（或 MCP `decide_workbench_proposal` / `decide_workbench_batch`）处理——默认采纳后直接发布新版本生效；纯答案解析提案写入版本化解析层并留可撤销批次。
+- **严禁用 `propose` 批量灌整本答案书**。批量写入标准答案解析用 `tiyouju solutions import --file <json> --dry-run` 干跑预览并抽查确认（确保单选/多选/填空/判断题填好 `answer` 而非全塞进 `analysis`），确认无误后再正式写入（直写版本化解析层，保护已有解析且支持 `tiyouju solutions undo` 整批撤销）。
 - 领活用 `claim`，干不完用 `release`。租约 30 分钟，助手断了活自动回池。
 - 动手前先 `whereami` 问一句用户在哪儿；用户正在改的题绕开。
-- 不做无人值守自动通过，不自动入库，不删题，不撤回入库。
+- 撤回/恢复/永久删除用 `withdraw`、`library-trash`、`restore`、`purge --confirm`（MCP 同名工具）；永久删除不可恢复，确认目标后再执行。
 
 命令与字段见 [references/commands.md](commands.md) 的「助手和老师一起干活」一节。
