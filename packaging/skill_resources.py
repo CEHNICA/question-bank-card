@@ -6,7 +6,15 @@ EXTRA_RESOURCES = (
     "agents/openai.yaml",
     "assets/logo.png",
     "scripts/book_structure_snapshot.py",
+    "scripts/check_latex_stem.py",
+    "scripts/cluster_candidates.py",
+    "scripts/dump_sentences.py",
+    "scripts/extract_frames.py",
     "scripts/figure_compare.py",
+    "scripts/scan_questions.py",
+    "scripts/slice_windows.py",
+    "scripts/timeline.py",
+    "scripts/verify_windows.py",
 )
 
 

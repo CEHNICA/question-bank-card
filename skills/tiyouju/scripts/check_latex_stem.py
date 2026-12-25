@@ -82,12 +82,19 @@ def scan_math(text: str):
                 problems.append(Problem("错误", line_of(text, i), "独立公式 $$ 未闭合"))
                 end = text.find("\n", i)
                 end = len(text) if end == -1 else end
-                segments.append(dict(start=i, end=end, kind="$$", display=True,
-                                     body=text[i + 2:end], unclosed=True))
+                segments.append(
+                    {
+                        "start": i,
+                        "end": end,
+                        "kind": "$$",
+                        "display": True,
+                        "body": text[i + 2 : end],
+                        "unclosed": True,
+                    }
+                )
                 i = end
                 continue
-            segments.append(dict(start=i, end=close + 2, kind="$$", display=True,
-                                 body=text[i + 2:close]))
+            segments.append({"start": i, "end": close + 2, "kind": "$$", "display": True, "body": text[i + 2 : close]})
             i = close + 2
             continue
         if text.startswith("\\[", i):
@@ -98,8 +105,7 @@ def scan_math(text: str):
                 if i == -1:
                     break
                 continue
-            segments.append(dict(start=i, end=close + 2, kind="\\[", display=True,
-                                 body=text[i + 2:close]))
+            segments.append({"start": i, "end": close + 2, "kind": "\\[", "display": True, "body": text[i + 2 : close]})
             i = close + 2
             continue
         if text.startswith("\\(", i):
@@ -110,22 +116,30 @@ def scan_math(text: str):
                 if i == -1:
                     break
                 continue
-            segments.append(dict(start=i, end=close + 2, kind="\\(", display=False,
-                                 body=text[i + 2:close]))
+            segments.append(
+                {"start": i, "end": close + 2, "kind": "\\(", "display": False, "body": text[i + 2 : close]}
+            )
             i = close + 2
             continue
         if ch == "$":
             close = text.find("$", i + 1)
-            if close == -1 or "\n" in text[i + 1:close]:
+            if close == -1 or "\n" in text[i + 1 : close]:
                 problems.append(Problem("错误", line_of(text, i), "行内公式 $ 未闭合"))
                 end = text.find("\n", i)
                 end = len(text) if end == -1 else end
-                segments.append(dict(start=i, end=end, kind="$", display=False,
-                                     body=text[i + 1:end], unclosed=True))
+                segments.append(
+                    {
+                        "start": i,
+                        "end": end,
+                        "kind": "$",
+                        "display": False,
+                        "body": text[i + 1 : end],
+                        "unclosed": True,
+                    }
+                )
                 i = end
                 continue
-            segments.append(dict(start=i, end=close + 1, kind="$", display=False,
-                                 body=text[i + 1:close]))
+            segments.append({"start": i, "end": close + 1, "kind": "$", "display": False, "body": text[i + 1 : close]})
             i = close + 1
             continue
         i += 1
@@ -280,7 +294,7 @@ def read_text(args) -> tuple[str, str]:
     try:
         return path.read_text(encoding="utf-8"), str(path)
     except OSError as error:
-        raise SystemExit(f"读取失败：{error}")
+        raise SystemExit(f"读取失败：{error}") from error
 
 
 def main() -> int:

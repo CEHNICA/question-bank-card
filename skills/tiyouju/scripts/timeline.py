@@ -92,7 +92,7 @@ def to_sentences(chars, soft_break=False):
     ends = END_PUNCT + (SOFT_PUNCT if soft_break else "")
     sentences = []
     cur = []
-    for s, e, ch in chars:
+    for s, _e, ch in chars:
         cur.append((s, ch))
         if ch in ends:
             sentences.append((cur[0][0], "".join(c for _, c in cur).strip()))
