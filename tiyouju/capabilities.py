@@ -57,7 +57,7 @@ def cmd_lan_status(client, args):
 def discover(client, profile=None, query=""):
     # Deferred to avoid a cycle when commands imports the MCP profiles.
     from .commands import build_parser
-    from .mcp import mcp_tools_for_profile, resolve_mcp_profile
+    from .mcp import COMPACT_TOOL_MAPPING, mcp_tools_for_profile, resolve_mcp_profile
     from .startup import SKILL_TOPICS
 
     if not isinstance(query, str) or len(query) > 100:
@@ -90,6 +90,10 @@ def discover(client, profile=None, query=""):
             {"name": name, "description": desc, "inputSchema": schema}
             for name, desc, schema in tools
             if term in (name + " " + desc).casefold()
+            or (
+                resolved == "compact"
+                and any(term in legacy.casefold() for legacy in COMPACT_TOOL_MAPPING.get(name, ()))
+            )
         ]
     return result
 
