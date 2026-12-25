@@ -22,12 +22,11 @@
    MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
 
 `fast-intake` 细节：
-- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**。只有待核对题卡，**不自动通过、不自动入库**。
+- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**（随后由助手核对并按需直接 `approve` / `publish` 入库）。
 - 必须模型支持看图且已测试通过；必须先得到用户本次云上传授权（不能拿已有密钥当授权）。密钥由用户在软件里填，不索要、不打印 token。
 - `--parse-mode auto` 默认按 `/api/status` 的 MinerU 可用状态选择 `mineru` 或 `native`；MinerU 不可用或扫描件更适合纯视觉时显式 `--parse-mode native`。教材/讲义加 `--book`。
 - 结果先读 `fast.strategy`、`fast.flagged`、`fast.reread`、`todo_numbers`、`elapsed_seconds` 与 `job.calls`。`flagged`/`todo_numbers` 里的题优先用 `cards --filter todo --json` 与 `show` 对照原卷；改字一次写全 `batch-fix`，配图按需处理。
 - 超时或暂停返回 `done:false`，再跑 `tiyouju fast-intake --paper <试卷> --allow-cloud --json`；失败可加 `--budget` 从已完成页续跑。已有题卡或其它录题任务不会覆盖。
-- 旧版没有 `fast-intake`/`fast_intake_paper` 时，才回退到下面的上传、切题、逐题核对流程。
 
 ## 录卷默认偏好与例外询问（减少前置打断）
 
@@ -45,7 +44,7 @@
 
 `upload` 默认 `material_type=auto`（约 10 页以上按教材处理）。`papers` / `blocks` 返回的 `structure.page_ranges`、`signals`、`suggested_scopes` 显示题号是否连续；题号重启会进入 `needs_grouping`，讲义/知识点总结会被 `classify_numbering` 拒绝。
 
-判断为普通试卷时：常规 ≤8 页且当前助手能看图，优先走下方「自主探查与直录切题」（助手亲自看图 + `cut --snap-blocks`，省软件看图 API 额度）；大卷（>8 页）、纯文本客户端或用户要求软件后台跑时，使用 `fast-intake`（MCP `fast_intake_paper`，见上节）；只有旧版不支持 `fast-intake` 或需要 MinerU 原图切题/框题时，才用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
+判断为普通试卷时：常规 ≤8 页且当前助手能看图，优先走下方「自主探查与直录切题」（助手亲自看图 + `cut --snap-blocks`，省软件看图 API 额度）；大卷（>8 页）、纯文本客户端或用户要求软件后台跑时，使用 `fast-intake`（MCP `fast_intake_paper`，见上节）；仅当明确需要 MinerU 原图切题/框题时，用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`）让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
 
 复核时先看 `cards --json` 的 `flags`、`pages`、`cross_page`、`multi_region`、`regions` 与 `paper.notes`，只修跨页、漏切、误切和配图疑点。`needs_grouping` 确认是同一份资料时用 `tiyouju confirm-structure <试卷> --wait`（MCP `confirm_paper_structure`）；确实是多份资料交用户在软件里拆。复杂教辅或自动切题不对时，仍走下一节的 `--scan-only` 助手接管路线。
 
@@ -53,8 +52,8 @@
 
 ```powershell
 tiyouju status --json
-tiyouju fast-intake "D:\试卷\期中.pdf" --allow-cloud --json   # 推荐：整页直出；旧版改用下一行
-tiyouju upload "D:\试卷\期中.pdf" --wait
+tiyouju fast-intake "D:\试卷\期中.pdf" --allow-cloud --json   # 大卷/后台推荐：整页直出
+tiyouju upload "D:\试卷\期中.pdf" --parse-mode manual        # 小卷推荐：助手亲自看图直录起点
 tiyouju cards latest --filter todo --json
 tiyouju show latest 9
 # 打开原卷截图，核对文字、公式、题型、题源和配图
@@ -66,8 +65,8 @@ tiyouju publish latest
 
 - 每道题必须实际打开原卷截图核对，绿卡也不例外；不能仅凭识读一致或命令成功就通过。
 - AI 通过与人工通过分开记录。人工通过的题不自行改动或撤销；用户明确授权修改才使用 `--force`。只撤销自己 AI 打的勾。
-- 删除题卡、撤回入库由用户在软件中决定。截图范围、配图候选或字迹有问题时说明题号和原因，不猜答案、不硬选配图。
-- 不索要、不代填密钥。缺读题密钥时请用户自己在“设置 → 服务与密钥 → 读题与切题”填写；答题密钥在同一窗口的“标签与答案”中填写。第三方额度、费用、有效期以当前账户规则为准。
+- 撤回/恢复/永久删除已入库题可用 `withdraw` / `library-trash` / `restore` / `purge --confirm`（永久删除须确认目标）。截图范围不对可用 `layout regions`（MCP `edit_question_layout`）调整；配图候选或字迹不清时说明题号和原因，不猜答案、不硬选配图。
+- 不索要、不代填密钥。缺读题密钥时请用户自己在“设置 → API 配置 → 切题与读题”填写；答题密钥在同一窗口的“标签与答案”中填写。第三方额度、费用、有效期以当前账户规则为准。
 - 更改读题方式先取得用户选择；`config --reader assistant` 用于助手读题。自动云解析仍需配置服务。
 - `--json` 输出便于解析，中文为 ASCII 转义；不加时为 UTF-8。`--agent 你的名字` 记录 AI 身份。
 - 退出码 `0` 成功、`1` 出错、`2` 应用未启动（用 `start`）、`3` 需用户处理。遇 `3` 说明具体原因，暂停受影响步骤，继续独立且已授权的工作。

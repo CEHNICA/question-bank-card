@@ -10,7 +10,7 @@
 tiyouju capabilities --json
 ```
 
-MCP 客户端可先调 `capabilities`；`core` 档位已包含本流程需要的 `fast_intake_paper`（推荐快速结构化）/ `upload_paper` / `wait_paper` / `list_cards` / `show_card` / `batch_fix_cards` / `set_figures` / `approve_cards` / `publish_paper` / `search_library` / `save_draft` / `export_paper`。不要索取密钥或配对码；缺看图密钥请让用户在软件「设置 → 常用」里填。云端识读（MinerU / 看图模型）必须先得到用户本次上传授权。
+MCP 客户端可先调 `capabilities`；`core` 档位已包含本流程需要的 `fast_intake_paper` / `upload_paper` / `wait_paper` / `list_cards` / `show_card` / `batch_fix_cards` / `set_figures` / `approve_cards` / `publish_paper` / `search_library` / `list_folders` / `manage_folder` / `save_draft` / `export_paper`。不要索取密钥或配对码；缺看图密钥请让用户在软件「设置 → API 配置」里填。云端识读（MinerU / 看图模型）必须先得到用户本次上传授权。
 
 ## 1. 录卷成卡：默认助手亲自看图（省软件额度），大卷改走 `fast-intake`
 
@@ -25,7 +25,7 @@ tiyouju fast-intake <照片1> <照片2> ... --allow-cloud --json
 tiyouju fast-intake <试卷.pdf> --allow-cloud --json
 ```
 
-- **先得到用户明确同意**把原卷交给软件配置的看图模型，才允许加 `--allow-cloud`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）。它一次完成上传（`scan_only=1`）、`mode=fast` 整页直出、规则后处理、黄卡局部放大重读，并返回待核对题卡、`fast.flagged`、`fast.strategy`、`fast.reread`、`elapsed_seconds` 与调用统计；**不自动通过、不自动入库**。
+- **先得到用户明确同意**把原卷交给软件配置的看图模型，才允许加 `--allow-cloud`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）。它一次完成上传（`scan_only=1`）、`mode=fast` 整页直出、规则后处理、黄卡局部放大重读，并返回待核对题卡、`fast.flagged`、`fast.strategy`、`fast.reread`、`elapsed_seconds` 与调用统计（核对修正后由助手直接审核入库）。
 - 模型必须支持看图并在软件里测试通过。`--parse-mode auto` 默认按 MinerU 可用状态选择 `mineru`/`native`；MinerU 不可用或想纯视觉时显式 `--parse-mode native`。PDF 也可以加 `--book` 走教材模式。
 - 手机拍的试卷常见拍歪、透视、阴影、手写批注；先以待核对题卡为准，后续配图清稿会摆正。
 
@@ -37,7 +37,7 @@ tiyouju fast-intake <试卷.pdf> --allow-cloud --json
 2. `tiyouju batch-fix <试卷> --file 修改.json`（MCP `batch_fix_cards(paper, items=[...])`）一次改完所有确有问题的题面错字。
 3. 原图题 / 空白题用 `tiyouju read-cuts <试卷> ... --wait`（MCP `read_cut_questions(paper, cards=[...])`）批量识读，不要一道一道等。
 4. 需要时按 [配图清稿](figure-restoration.md) 清配图：`tiyouju show <试卷> 3 5 12 --out <目录>` 一次导出多题裁片与配图 → 批量 `image_edit` 清稿（模板已含**摆正纠偏**：照片斜着拍，数学图会拉正为正视图；斜二测立体图保持原有斜视画法）→ `figure_compare.py batch` 出对照 → `tiyouju figures ... --replace-figure` 或 `figures-apply` 一次换多张（MCP `set_figures`）。
-5. 全部核对完并得到用户确认后，再 `tiyouju approve <试卷> <题号...> --green`（MCP `approve_cards(paper, green=true)`）一次通过并自动入库；`tiyouju publish <试卷>` 旧入口兼容。入库后 `tiyouju folders` / `update_paper_folder` 改名归档。
+5. 全部核对修正完成后，直接 `tiyouju approve <试卷> <题号...> --green`（MCP `approve_cards(paper, green=true)`）一次通过并自动入库（如实记录 AI 来源；`tiyouju publish <试卷>` 同样可用）。入库后 `tiyouju folders` / `update_paper_folder` 改名归档。
 
 ## 3. 组卷：保存一份草稿（不删任何已有草稿）
 

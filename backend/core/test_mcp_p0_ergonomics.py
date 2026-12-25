@@ -61,8 +61,8 @@ class McpProfileTests(TestCase):
             agent = "test-agent"
 
             def get(self, path: str) -> dict:
-                if path == "/api/library/tags":
-                    return {"tags": []}
+                if path.startswith("/api/library/usage"):
+                    return {"batches": []}
                 raise AssertionError(f"Unexpected GET {path}")
 
         client = StubClient()
@@ -71,17 +71,46 @@ class McpProfileTests(TestCase):
         assert core_reply is not None
         self.assertEqual({tool["name"] for tool in core_reply["result"]["tools"]}, set(cli.MCP_CORE_TOOL_NAMES))
 
+        # core profile 必须成对包含高频读写工具，避免“能写不能查”
+        for essential in ("list_folders", "list_tags", "import_solutions", "library_stats", "get_question_detail"):
+            self.assertIn(essential, cli.MCP_CORE_TOOL_NAMES)
+        self.assertNotIn("list_exam_usage", cli.MCP_CORE_TOOL_NAMES)
+
         full_reply = cli.mcp_handle(client, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, profile="full")
         assert full_reply is not None
         self.assertEqual(len(full_reply["result"]["tools"]), len(cli.MCP_TOOLS))
 
         call_reply = cli.mcp_handle(
             client,
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_tags", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_exam_usage", "arguments": {}}},
             profile="core",
         )
         assert call_reply is not None
         self.assertFalse(call_reply["result"]["isError"])
+
+    def test_mcp_tools_documented_in_commands_md_and_no_stale_skill_phrases(self):
+        commands_md = (ROOT / "skills" / "tiyouju" / "references" / "commands.md").read_text(encoding="utf-8")
+        self.assertIn("## MCP 工具", commands_md)
+        mcp_section = commands_md.split("## MCP 工具", 1)[1]
+        missing = [name for name, _, _ in cli.MCP_TOOLS if name not in mcp_section]
+        self.assertEqual(missing, [], f"commands.md 的 MCP 工具列表缺少：{missing}")
+
+        banned_phrases = (
+            "旧版没有 fast-intake",
+            "无 fast-intake 的旧版",
+            "旧版没有 fast_intake_paper",
+            "删除题卡、撤回入库由用户在软件中决定",
+            "已入库的题不能直接改字",
+            "设置 → 服务与密钥",
+            "设置 → 常用",
+        )
+        skill_root = ROOT / "skills" / "tiyouju"
+        for md_file in sorted(skill_root.rglob("*.md")):
+            text = md_file.read_text(encoding="utf-8")
+            for phrase in banned_phrases:
+                self.assertNotIn(phrase, text, f"{md_file.relative_to(ROOT)} 残留过时表述：{phrase}")
+        self.assertNotIn("旧版没有 fast_intake_paper", cli.MCP_INSTRUCTIONS)
+        self.assertNotIn("设置 → 常用", cli.MCP_INSTRUCTIONS)
 
 
 class WaitForStatusTests(TestCase):

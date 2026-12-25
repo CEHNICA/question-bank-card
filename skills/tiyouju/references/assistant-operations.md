@@ -43,8 +43,8 @@
 
 - **已入库的题可以直接改并立即生效**。用 `edit-library <入库UUID> … --agent "你的名字"`（MCP `edit_library_question`）改题面、选项、题型、正文模式、配图/区域、答案或解析；接口直接生成新版本并生效，如实记录 AI 来源与 `agent`（不改动配图时不覆盖原有人工配图审核记录）。也可以先 `propose` 交提案，再用 `workbench --accept/--reject`（MCP `decide_workbench_proposal`、`decide_workbench_batch`）自己采纳或拒绝；默认直接 AI 审核通过并发布新版本生效（纯解析提案写入解析层并留下可撤销批次；如只需落草稿可传 `--no-publish` / `publish=false`）。完成后在回复里简明列出改了哪几题、改了什么即可，无需再让用户去页面补点。
 - **助手可以撤回入库、看回收站、恢复和永久删除**。`withdraw` / `restore` / `purge --confirm` / `library-trash`（MCP `withdraw_library_question`、`restore_library_question`、`purge_library_question`、`list_library_trash`）。**永久删除不可逆**：只在用户明确要求删除且已核对目标后加 `--confirm` / `confirm=true`，不要用批量删除做默认清理。撤回和恢复可逆，批量前先看清单。
-- **助手可以审核和入库**，但必须如实记录身份：CLI/MCP 以 AI 助手身份调用 `approve`/`publish`（MCP `approve_cards`/`publish_paper`）会按接口写入 AI 来源，不得冒充人工签字；不确定的题（黄卡、疑点、缺图）先说明原因再决定是否提交用户确认。
-- **绝不索要、读取或输出真实 API 密钥**。缺读题密钥时请用户自己在「设置 → 服务与密钥 → 读题与切题」填写；答题密钥在同一窗口的「标签与答案」中填写。
+- **助手可以审核和入库**，但必须如实记录身份：CLI/MCP 以 AI 助手身份调用 `approve`/`publish`（MCP `approve_cards`/`publish_paper`）会按接口写入 AI 来源，不得冒充人工签字；对缺图、题型未定或原卷字迹不清的题先修好或说明原因再入库。
+- **绝不索要、读取或输出真实 API 密钥**。缺读题密钥时请用户自己在「设置 → API 配置 → 切题与读题」填写；答题密钥在同一窗口的「标签与答案」中填写。
 - **开发、发布与验收只使用隔离虚构资料**，不读取实际密钥、用户题库或样卷。用户明确交付的真实题目整理仅限其授权资料和范围。
 - **领活有租约**：每道活带 30 分钟到期时间，助手中途没了（断网、崩了、关掉了）这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走。
 - **动手前先问「用户此刻在哪」**（`whereami`），用户正在改的题绕开。

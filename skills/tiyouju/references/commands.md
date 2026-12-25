@@ -30,8 +30,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `skill-pack [--out 路径或目录]` | 离线导出可直接拖入 **豆包电脑版 / WorkBuddy / MiniMax Agent** 的标准 `tiyouju-skill.zip` 技能压缩包 |
 | `start [--timeout 90]` | 打开题有据，等它就绪 |
 | `papers` | 列出试卷：编号、名字、状态、题数、通过数、入库数 |
-| `fast-intake 文件… [--book] [--parse-mode auto\|native\|mineru] [--strategy auto\|block_guided\|vision_then_snap] --allow-cloud [--budget 1..200] [--timeout 秒]` 或 `fast-intake --paper <试卷> --allow-cloud` | **推荐：整页直出快速结构化一份试卷**。上传 `scan_only=1` → 启动 `mode=fast`（整页单遍 + 规则后处理 + 黄卡局部放大重读）→ 轮询 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`requested_strategy`/`snapped_pages`/`flagged`/`reread`）、`summary`、`cards`、`todo_numbers`。必须带 `--allow-cloud` 且模型支持看图；只生成待核对题卡，不自动通过或入库。CLI 侧不再先空等 MinerU：`native` 不调用也不等 MinerU；`mineru` 默认 `block_guided`，仅后端单次等块；`--strategy vision_then_snap` 0 秒等待立即纯视觉，MinerU 块落库后只做本地几何校准不重调模型。超时/暂停后用 `--paper` 再运行可继续等/续跑，失败加 `--budget` 从已完成页续跑 |
-| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--archive-only] [--wait] [--timeout 秒]` | 旧版上传/切题入口（快速结构化优先用上一行 `fast-intake`）。默认 `auto` 本地优先；`--parse-mode mineru --cut-only` 让软件先批量切出原图题卡由助手复核（需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读；`--scan-only` 仅解析原页与版面块跳过自动切题停在 `READY`（`fast-intake` 内部即用此方式上传）；`--archive-only` 仅收档入库 |
+| `fast-intake 文件… [--book] [--parse-mode auto\|native\|mineru] [--strategy auto\|block_guided\|vision_then_snap] --allow-cloud [--budget 1..200] [--timeout 秒]` 或 `fast-intake --paper <试卷> --allow-cloud` | **大卷/后台推荐：整页直出快速结构化一份试卷**。上传 `scan_only=1` → 启动 `mode=fast`（整页单遍 + 规则后处理 + 黄卡局部放大重读）→ 轮询 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`requested_strategy`/`snapped_pages`/`flagged`/`reread`）、`summary`、`cards`、`todo_numbers`。必须带 `--allow-cloud` 且模型支持看图；先落待核对题卡，随后由助手核对并直接 `approve` / `publish`。CLI 侧不再先空等 MinerU：`native` 不调用也不等 MinerU；`mineru` 默认 `block_guided`，仅后端单次等块；`--strategy vision_then_snap` 0 秒等待立即纯视觉，MinerU 块落库后只做本地几何校准不重调模型。超时/暂停后用 `--paper` 再运行可继续等/续跑，失败加 `--budget` 从已完成页续跑 |
+| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--archive-only] [--wait] [--timeout 秒]` | 上传原卷/切题入口（常规 ≤8 页小卷助手看图直录用 `--parse-mode manual` 或 `--scan-only`；大卷快速结构化优先用上一行 `fast-intake`）。默认 `auto` 本地优先；`--parse-mode mineru --cut-only` 让软件先批量切出原图题卡由助手复核（需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读；`--scan-only` 仅解析原页与版面块跳过自动切题停在 `READY`（`fast-intake` 内部即用此方式上传）；`--archive-only` 仅收档入库 |
 | `wait <试卷> [--timeout 秒]` | 等试卷读完，打印进度。读完后告诉你有几道需要逐题核对 |
 | `pages <试卷> [--pages 0,1 \| 0-3] [--grid] [--out 目录]` | 导出原页高清图；加 `--grid` 在导出副本上叠加 `0–1000` 坐标网格便于视觉精确定位切题坐标（不改动本机原页缓存） |
 | `blocks <试卷> [--pages 0,1]` | 读取资料已提取的 MinerU / 本地文字层版面块（`seq`、`type`、`bbox`、`text`、`table_markdown`）及 `suggested_scopes` 结构 |
@@ -370,12 +370,13 @@ tiyouju layout undo latest --json
 
 ## MCP 工具
 
-`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 仅暴露已注册的高频工具以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
+`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 暴露已注册的高频工具（含 `list_folders`、`list_tags`、`import_solutions`、`library_stats`、`get_question_detail` 等完整读写闭环）以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
 
+- `skill_guide(topic)`、`capabilities(query)`、`lan_status()`：按主题读取操作指南、按关键词核对本档位版本/工具、只读检查局域网共享与白板权限（不返回配对码）
 - `status`、`start_app`、`list_papers`
 - `configure_reading(reader, checker, minimax_plan)`：同 `config`，不传参数只看现状
-- `fast_intake_paper(paths=[...], paper=..., book=false, parse_mode="auto"|"native"|"mineru", strategy="auto"|"block_guided"|"vision_then_snap", allow_cloud=true, budget=..., timeout≤900)`：**推荐快速结构化试卷**。上传（`scan_only=1`）或指定已有试卷 → 启动 `mode=fast` 整页直出 → 等完成 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`requested_strategy`/`snapped_pages`/`flagged`/`reread`/`reread_limit`/`pages`）、`summary`、`cards`、`todo_numbers`。必须显式 `allow_cloud:true` 且模型支持看图；只生成待核对题卡，不自动通过或入库。`strategy="vision_then_snap"` 零等待纯视觉并在块到后只做本地题框/配图校准；`done:false` 时用 `paper` 再调可继续等/续跑；`failed` 可加 `budget` 从已完成页续跑
-- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false, archive_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；旧版上传入口，快速结构化优先 `fast_intake_paper`。`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
+- `fast_intake_paper(paths=[...], paper=..., book=false, parse_mode="auto"|"native"|"mineru", strategy="auto"|"block_guided"|"vision_then_snap", allow_cloud=true, budget=..., timeout≤900)`：**大卷/后台推荐快速结构化试卷**。上传（`scan_only=1`）或指定已有试卷 → 启动 `mode=fast` 整页直出 → 等完成 → 返回 `paper`、`done`、`stage`、`elapsed_seconds`、`job`、`fast`（`strategy`/`requested_strategy`/`snapped_pages`/`flagged`/`reread`/`reread_limit`/`pages`）、`summary`、`cards`、`todo_numbers`。必须显式 `allow_cloud:true` 且模型支持看图；先落待核对题卡，随后由助手核对并直接 `approve_cards` / `publish_paper`。`strategy="vision_then_snap"` 零等待纯视觉并在块到后只做本地题框/配图校准；`done:false` 时用 `paper` 再调可继续等/续跑；`failed` 可加 `budget` 从已完成页续跑
+- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false, archive_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；常规小卷看图直录传 `parse_mode="manual"` 或 `scan_only=true`，大卷快速结构化优先 `fast_intake_paper`。`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
 - `confirm_paper_structure(paper)`：`needs_grouping` 时确认题号重启的资料属于同一份（重复题号分属不同题组）继续切题；多份资料要拆分交用户。
 - `get_paper_pages(paper, pages, grid=false)`：导出原页高清图（单次最多附加 8 张），`grid=true` 时叠加 `0–1000` 归一化网格。
 - `get_paper_blocks(paper, pages)`：返回 MinerU/本地文字版面块及 `bbox`、`table_markdown` 与 `structure`。
@@ -397,7 +398,7 @@ tiyouju layout undo latest --json
 - `check_layout(paper, cards, paper_size, columns, seal_line)`：配图排版自检，逐图返回 `wrap_downgraded`/`width_ratio`/`remaining_text_mm`/`page_break_risk`/`column_conflict`/`suggestion`
 - `approve_cards(paper, cards | green)`、`approve_text_direct_cards(paper, apply=false)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`：后者默认只预览纯文字直切题的批量 AI 通过，`apply=true` 才通过并入库
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, folder, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`（`search_library` 返回带 `figure_count`）
-- `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
+- `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`link_questions(parent_id, child_id, relation_type, sort_order, note)`、`unlink_questions(parent_id, child_id, relation_type)`、`get_question_tree(publication_id)`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
 - `list_onenote_notes(paper, q, limit)`、`read_onenote_note(ref, include_images=true, max_pages=3)`、`open_onenote_note(ref)`、`create_onenote_note(ref)`：完整覆盖 OneNote 笔记只读总结与跳页/建页（不删不改原笔记）
 - `list_exam_usage(limit)`、`list_drafts()`、`get_draft(draft_id)`、`save_draft(title, question_ids, draft_id, print_options)`、`export_paper(draft_id | questions, formats, out, title, print_options, paper_spec, document)`、`create_backup(dest, papers, folders)`：`export_paper` 服务端自动排版公式并导出 PDF / Word / 分卷 ZIP，返回可读文件绝对路径
 - `configure_features(enable, disable)`：不传选项只看开关；按明确生成需求启用所需的 `knowledge_tags`、`ai_answer`
@@ -417,6 +418,7 @@ tiyouju layout undo latest --json
 - `stage_figure_restoration(staged_path, question_id | publication_id, action, figure_index, slot, caption, note, source_asset, agent)`：暂存一张清稿图供老师并排对照（采纳前不改动原图）
 - `material_handoff(paper_id)`：读取某份资料的交接单（待审草稿、存疑项、暂存清稿图与待核对提案一屏汇总）
 - `where_is_the_teacher()`：问人此刻在看哪道题、有没有没保存的改动，以及我提的改动有没有被否决
+- `look_at_screen(detail, focus, wait, tab)`、`wait_for_screen_change(since, timeout, tab)`：只读查看软件文字界面树或等待界面变化（仅用于界面调试，不用于操作题库）
 - `list_folders()`：查看全部文件夹树（我的文件夹、根目录资料、试卷夹、教材章节树/自定义目录、智能夹、排序、标签个人分组）
 - `manage_folder(action, ...)`：直接新建/重命名/移动我的文件夹或 `paper:`/`book:` 资料节点、同级手动排序(`reorder`)、切换书本自定义目录(`set_custom_tree`)、文件夹并集(`merge`: `source_id` + `target_id`)、交集(`intersect`: `source_id` + `target_id`，可带 `name`)、删除资料文件夹(`archive_doc`: `doc_id`，默认只删文件夹不删题，`delete_questions=true` 才把题目移入回收站)、批量归档/移出题目、设置排序、撤销（最多 8 层）
 - `apply_folder_tree(tree, root, mode, takeover, set_manual_sort, sync_sections, dry_run)`：一次性原子提交整棵多级目录树（支持空目录、树内挂载资料、稳定复用 ID 及单步 `manage_folder(action="undo")` 撤销）
