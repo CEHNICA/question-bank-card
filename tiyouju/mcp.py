@@ -59,15 +59,20 @@ from .library import (
     cmd_drafts,
     cmd_export,
     cmd_library,
+    cmd_library_trash,
     cmd_links,
     cmd_locate,
     cmd_onenote,
+    cmd_purge,
     cmd_regroup,
     cmd_relation,
+    cmd_restore,
     cmd_stats,
     cmd_tags,
     cmd_usage,
     cmd_variants,
+    cmd_withdraw,
+    edit_library,
     resolve_publication_id,
 )
 from .scanning import cmd_blocks, cmd_confirm_structure, cmd_layout, cmd_pages, cmd_read_cuts
@@ -103,6 +108,13 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "search_library",
         "manage_folder",
         "read_workbench",
+        "decide_workbench_proposal",
+        "decide_workbench_batch",
+        "edit_library_question",
+        "list_library_trash",
+        "withdraw_library_question",
+        "restore_library_question",
+        "purge_library_question",
         "stage_figure_restoration",
         "material_handoff",
         "propose_question_change",
@@ -137,8 +149,8 @@ CORE_INSTRUCTIONS = (
     "→ get_paper_pages(grid=true) 看原页图 → cut_questions(带 stem/options/regions/figures, snap_blocks=true) 一次落库；"
     "② 大卷（>8 页，防撑爆对话上下文）、当前客户端不能看图、或用户明确要求交给软件后台跑时，改用 fast_intake_paper(paths=[...], allow_cloud=true) 整页直出。"
     "按需用 capabilities 查询当前工具和版本。读题用 locate_question，批改用 read_onenote_note，录题前先读 intake/fast。"
-    "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
-    "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
+    "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享按用户明确授权执行。"
+    "不要索取密钥或配对码。助手拥有完整题库权限：可直接改已入库题（edit_library_question）、处理待处理提案（read_workbench/decide_workbench_proposal/decide_workbench_batch）、审核入库、撤回/恢复/永久删除；写操作如实记录操作者与 AI 来源，不冒充人工，永久删除前确认目标并显式 confirm=true。现行 Eagle 界面没有独立「助手工作台」入口，提案用 MCP 工具处理。"
 )
 
 
@@ -156,7 +168,7 @@ MCP_INSTRUCTIONS = (
     "大卷塞进对话会撑爆上下文，或纯文本客户端无法看图时，先 skill_guide(topic='fast')，再调用 fast_intake_paper(paths=[...], allow_cloud=true)"
     "（须先得到使用者明确云授权；已有 scan-only 试卷可传 paper 续跑/等待）。它调用软件「API 配置」里的看图模型，2 并发滑动窗口一次完成上传、块引导整页单遍直出、"
     "规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计；只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) "
-    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，最后由使用者确认后再 approve_cards / publish_paper。\n"
+    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，核对后可用 approve_cards / publish_paper 审核入库（如实记录 AI 来源，不冒充人工）。\n"
     "旧版没有 fast_intake_paper 时再走下面的上传与一屏流水线：整卷快录先 skill_guide(topic='fast')，然后 "
     "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
     "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
@@ -166,7 +178,7 @@ MCP_INSTRUCTIONS = (
     '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
     "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
     "有配图需要排版时用 set_figures（支持 widths/modes/aligns/anchors/rows/numbers 及批量 items）→ get_figure_layout 读回 → check_layout 自检并按 suggestion 回调 → "
-    "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），最后由使用者统一逐题对照原卷核对；助手只在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时介入复核。\n"
+    "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），随后逐题对照原卷核对（助手有权限直接改字、审核、入库，如实记录 AI 来源）；助手在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时重点复核。\n"
     "遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料 confirm_paper_structure，确实是多份交用户拆分。\n"
     "2) 助手自主探查与切题（复杂教辅/内置切题不适用/自动切不对时，也是未配置看图密钥时的路线）：upload_paper(scan_only=true 或 manual) → wait_paper → "
     "get_paper_blocks（读 MinerU/本地文字块及 bbox）与 get_paper_pages(grid=true，查看原页高清图与 0–1000 网格）→ "
@@ -182,13 +194,15 @@ MCP_INSTRUCTIONS = (
     "用户要整批生成时，逐个入库题prepare，再按每个kind分别submit，不把多道题合成一段答案。"
     "用户明确要以后新题入库时自动处理，可configure_enrichment_auto设置自动排队（默认关闭），所需feature仍需显式启用。"
     "自动任务在新题入库之后创建；助手模式由当前助手继续领取完成，不声称已在OCR前生成答案或已常驻豆包。"
-    "已经入库的题不要直接改字：单题题面勘误用 propose_question_change 交成提案，题面不动，等老师点采纳。"
+    "已经入库的题可直接用 edit_library_question 改题面/选项/题型/正文模式/配图/原卷范围/答案解析并生成新版本（题面改动回黄卡并留核对提示）；也可选用 propose_question_change 交提案后用 decide_workbench_proposal / decide_workbench_batch 处理。"
+    "read_workbench(include_images=true) 可在读待处理提案时把题目原图/配图作为图片内容块附回。"
+    "撤回入库/查看回收站/恢复/永久删除用 withdraw_library_question / list_library_trash / restore_library_question / purge_library_question（永久删除必须 confirm=true，不可恢复）。"
     "严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、不打回黄卡、默认保护已有解析且支持 undo_solutions 整批撤销）。"
     "但整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。"
     "批量干活先 claim_work 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完 release_work 交回。"
     "where_is_the_teacher 告诉你老师此刻在哪、你刚提的有没有被否决。"
     "要看软件界面（例如“这个按钮怎么灰了”“点了保存没反应”）用 look_at_screen：返回文字界面树，不是截图；"
-    "ref 只对当前快照有效。界面工具只用于调试，不能代替人工审核或直接改题库数据。\n"
+    "ref 只对当前快照有效。界面工具只用于调试；要改题、处理提案、审核入库、撤回/恢复/删除，用 edit_library_question / decide_workbench_* / withdraw_library_question 等接口。现行 Eagle 界面没有独立「助手工作台」入口。\n"
     "共研题目、统计分析与智慧组卷：library_stats 统计全景；locate_question / get_question_detail 按 Q-xxxxxxxx 秒查单题完整详情与原卷截图；search_library 支持翻页、排序、排除近期已用题及缺答案解析筛选；"
     "list_tags 只读查看标签目录；scan_duplicates 只读扫描重题簇（不自动合并），bind_variants / unbind_variant 管理变式题组；"
     "list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note 完整串联 OneNote 笔记读写与跳转；"
@@ -984,7 +998,7 @@ MCP_TOOLS = [
     ),
     (
         "propose_question_change",
-        "交一份单题题面改动提案（仅限修正题干、选项、题型、题源或个别错字）：题面一个字不动，等老师点采纳。严禁用此工具批量灌整本答案书（批量导入标准答案解析请改用 import_solutions）。",
+        "交一份单题题面改动提案（可选流程，不改原题）：用于希望走提案记录、再由 decide_workbench_proposal/decide_workbench_batch 采纳或拒绝的场景；也可直接用 edit_library_question 改已入库题。严禁用此工具批量灌整本答案书（批量导入标准答案解析请改用 import_solutions）。",
         _schema(
             {
                 "publication_id": {"type": "string", "description": "入库题 UUID"},
@@ -1048,13 +1062,89 @@ MCP_TOOLS = [
     ),
     (
         "read_workbench",
-        "读助手工作台：待核对真实总数、按助手汇总、谁在干活、老师此刻在哪。",
+        "读待处理助手提案：待核对真实总数、按助手汇总、谁在干活、老师此刻在哪。include_images=true 时把每条提案对应的题目原图/配图一并附到返回内容中。",
         _schema(
             {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                 "agent": {"type": "string", "description": "按指定助手名称筛选待核对提案"},
                 "scope": {"type": "string", "enum": ["all", "solution_only", "face"], "description": "筛选提案类型"},
+                "include_images": {"type": "boolean", "description": "是否返回并附图题目原图与配图（默认 false）"},
             }
+        ),
+    ),
+    (
+        "decide_workbench_proposal",
+        "采纳或拒绝一条待处理提案（含题面、选项、题型、题源改动）。Agent 已获全权限，无需用户再去页面点采纳。",
+        _schema(
+            {
+                "proposal_id": {"type": "string", "description": "提案 UUID"},
+                "action": {"type": "string", "enum": ["accept", "reject"]},
+                "reason": {"type": "string", "description": "拒绝理由或备注"},
+                "by": {"type": "string", "description": "处理人/助手署名，缺省用当前 MCP 客户端名"},
+            },
+            ["proposal_id", "action"],
+        ),
+    ),
+    (
+        "decide_workbench_batch",
+        "批量采纳或拒绝待处理提案（含题面改动），可按助手、范围或指定提案 ID 筛选。",
+        _schema(
+            {
+                "action": {"type": "string", "enum": ["accept", "reject"]},
+                "proposal_ids": {"type": "array", "items": {"type": "string"}, "description": "指定提案 UUID 列表"},
+                "agent": {"type": "string", "description": "按来源助手筛选"},
+                "scope": {"type": "string", "enum": ["all", "solution_only", "face"], "description": "默认 all"},
+                "reason": {"type": "string", "description": "拒绝理由或备注"},
+                "by": {"type": "string", "description": "处理人/助手署名"},
+                "dry_run": {"type": "boolean", "description": "只预览会处理哪些提案，不写入"},
+            },
+            ["action"],
+        ),
+    ),
+    (
+        "edit_library_question",
+        "直接编辑已入库题目并生成新版本：题面、选项、题型、正文模式、配图、原卷范围、答案、解析均可改；传入 dry_run=true 只预览。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx、UUID 或完整定位文本"},
+                "stem": {"type": "string"},
+                "options": {"type": "object", "additionalProperties": {"type": "string"}, "description": "A–H 选项对象"},
+                "question_type": {"type": "string", "enum": list(TYPES)},
+                "body_mode": {"type": "string", "enum": ["text", "source_image"]},
+                "figures": {"type": "array", "items": {"type": "object"}},
+                "regions": {"type": "array", "items": {"type": "object"}},
+                "answer": {"type": "string"},
+                "analysis": {"type": "string"},
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前 MCP 客户端名"},
+                "dry_run": {"type": "boolean"},
+            },
+            ["ref"],
+        ),
+    ),
+    (
+        "list_library_trash",
+        "查看题库回收站：已下架题目与归档资料；summary=true 只返回计数。",
+        _schema({"summary": {"type": "boolean"}}),
+    ),
+    (
+        "withdraw_library_question",
+        "把题目从题库撤回（移入回收站），支持多道题。",
+        _schema({"refs": {"type": "array", "items": {"type": "string"}, "minItems": 1}}, ["refs"]),
+    ),
+    (
+        "restore_library_question",
+        "从回收站恢复已撤回的题目。",
+        _schema({"refs": {"type": "array", "items": {"type": "string"}, "minItems": 1}}, ["refs"]),
+    ),
+    (
+        "purge_library_question",
+        "永久删除回收站里的题目及磁盘文件（不可恢复）。必须显式传 confirm=true。",
+        _schema(
+            {
+                "refs": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "confirm": {"type": "boolean", "description": "必须为 true 才会永久删除"},
+            },
+            ["refs", "confirm"],
         ),
     ),
     (
@@ -1085,7 +1175,7 @@ MCP_TOOLS = [
     (
         "look_at_screen",
         "看软件当前界面（只读）。返回文字界面树：页面、弹窗、可点控件、禁用/隐藏原因、提示和最近操作；"
-        "不是截图。ref 只对当前快照有效。不要用它改题库数据或绕过人工审核。",
+        "不是截图。ref 只对当前快照有效。只用于调试；改题、处理提案、审核入库、撤回/恢复/删除请用题库接口。",
         _schema(
             {
                 "detail": {
@@ -1927,9 +2017,93 @@ def mcp_call(
             body["batch_id"] = a["batch_id"]
         return client.post("/api/library/solutions/undo", body), []
     if name == "read_workbench":
+        include_images = bool(a.get("include_images", False))
+        result = cmd_workbench(
+            client,
+            _ns(
+                limit=a.get("limit", 50),
+                from_agent=a.get("agent"),
+                scope=a.get("scope", "all"),
+                clear=False,
+                images=include_images,
+            ),
+        )
+        paths: list[str] = []
+        if include_images:
+            for proposal in result.get("proposals") or []:
+                for image in proposal.get("local_images") or []:
+                    if image:
+                        paths.append(str(image))
+        return result, list(dict.fromkeys(paths))
+    if name == "decide_workbench_proposal":
+        proposal_id = str(a.get("proposal_id") or "").strip()
+        action = str(a.get("action") or "").strip().lower()
+        if not proposal_id:
+            raise CliError("请提供 proposal_id")
+        if action not in {"accept", "reject"}:
+            raise CliError("action 只能是 accept 或 reject")
+        by = str(a.get("by") or client.agent or "AI 助手").strip()
+        reason = a.get("reason")
+        if action == "accept":
+            return cmd_workbench(
+                client, _ns(accept_ids=[proposal_id], reject_ids=[], agent=by, dry_run=False)
+            ), []
         return cmd_workbench(
-            client, _ns(limit=a.get("limit", 50), from_agent=a.get("agent"), scope=a.get("scope", "all"), clear=False)
+            client,
+            _ns(accept_ids=[], reject_ids=[proposal_id], agent=by, reason=reason, dry_run=False),
         ), []
+    if name == "decide_workbench_batch":
+        action = str(a.get("action") or "").strip().lower()
+        if action not in {"accept", "reject"}:
+            raise CliError("action 只能是 accept 或 reject")
+        scope = str(a.get("scope") or "all").strip() or "all"
+        by = str(a.get("by") or client.agent or "AI 助手").strip()
+        payload: dict = {"action": action, "scope": scope, "by": by}
+        if a.get("proposal_ids"):
+            payload["proposal_ids"] = [str(item) for item in a["proposal_ids"]]
+        if a.get("agent"):
+            payload["agent"] = str(a["agent"])
+        if a.get("reason"):
+            payload["reason"] = str(a["reason"])
+        if a.get("dry_run"):
+            query: dict[str, str] = {"limit": "200", "scope": scope}
+            if a.get("agent"):
+                query["agent"] = str(a["agent"])
+            snapshot = client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
+            matched = snapshot.get("proposals") or []
+            if payload.get("proposal_ids"):
+                wanted = set(payload["proposal_ids"])
+                matched = [item for item in matched if str(item.get("id")) in wanted]
+            return {
+                "ok": True,
+                "dry_run": True,
+                "action": action,
+                "would_process": len(matched),
+                "proposals": matched,
+                "message": f"将批量{'采纳' if action == 'accept' else '拒绝'} {len(matched)} 条匹配提案（未写入）。",
+            }, []
+        return client.post("/api/library/assistant/proposals/batch-decide", payload), []
+    if name == "edit_library_question":
+        patch: dict = {}
+        for key in ("stem", "options", "question_type", "body_mode", "figures", "regions", "answer", "analysis"):
+            if key in a and a.get(key) is not None:
+                patch[key] = a[key]
+        agent = str(a.get("agent") or client.agent or "AI 助手").strip()
+        return edit_library(
+            client,
+            str(a.get("ref") or ""),
+            patch,
+            agent=agent,
+            dry_run=bool(a.get("dry_run", False)),
+        ), []
+    if name == "list_library_trash":
+        return cmd_library_trash(client, _ns(summary=bool(a.get("summary", False)))), []
+    if name == "withdraw_library_question":
+        return cmd_withdraw(client, _ns(refs=list(a.get("refs") or []))), []
+    if name == "restore_library_question":
+        return cmd_restore(client, _ns(refs=list(a.get("refs") or []))), []
+    if name == "purge_library_question":
+        return cmd_purge(client, _ns(refs=list(a.get("refs") or []), confirm=bool(a.get("confirm", False)))), []
     if name == "stage_figure_restoration":
         return cmd_stage_figure(
             client,

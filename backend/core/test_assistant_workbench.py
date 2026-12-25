@@ -358,7 +358,7 @@ class WorkbenchTests(TempDataMixin, TransactionTestCase):
         self.assertEqual(latest_sol.answer, "2")
         self.assertEqual(latest_sol.analysis, "更详细的解析")
 
-    def test_batch_decide_accepts_solution_only_and_rejects_face_proposals(self):
+    def test_batch_decide_accepts_solution_only_and_face_proposals(self):
         from . import library_solutions
 
         q2, pub2 = self._second_publication(2, stem="题二", answer="")
@@ -370,31 +370,46 @@ class WorkbenchTests(TempDataMixin, TransactionTestCase):
         face_res = workbench.propose({"publication_id": str(pub3.pk), "agent": "海鸥", "fields": {"stem": "改题干"}})
         face_id = face_res["proposal"]["id"]
 
-        # 安全红线：不允许批量采纳含题面改动的提案
-        with self.assertRaises(workbench.WorkbenchError):
-            workbench.decide_batch({"action": "accept", "scope": "all"})
-        with self.assertRaises(workbench.WorkbenchError):
-            workbench.decide_batch({"action": "accept", "proposal_ids": [face_id]})
-
-        # 只批量采纳纯答案/解析提案，并生成可撤销批次
-        accept_res = workbench.decide_batch({"action": "accept", "scope": "solution_only", "agent": "海鸥"})
-        self.assertEqual(accept_res["applied"], 2)
+        # Agent 全权限：默认批量采纳可覆盖答案/解析与题面提案
+        accept_res = workbench.decide_batch({"action": "accept", "agent": "海鸥", "by": "WorkBuddy"})
+        self.assertEqual(accept_res["applied"], 3)
+        self.assertEqual(accept_res["solution_applied"], 2)
+        self.assertEqual(accept_res["face_applied"], 1)
         self.assertTrue(accept_res["batch_id"])
-        self.assertEqual(accept_res["remaining"], 1)
+        self.assertEqual(accept_res["remaining"], 0)
         self.question.refresh_from_db()
         q2.refresh_from_db()
+        q3.refresh_from_db()
         self.assertTrue(self.question.approved)
         self.assertTrue(q2.approved)
+        self.assertEqual(q3.stem, "改题干")
+        self.assertEqual(q3.state, Question.State.YELLOW)
+        self.assertTrue(any("助手 海鸥 改了题面" in flag for flag in q3.flags))
         pub2.refresh_from_db()
         self.assertEqual(library_solutions.selected(pub2).answer, "C")
 
-        # 整批撤销刚采纳的答案/解析
+        # 整批撤销刚采纳的答案/解析；题面采纳不走解析批次
         undo_res = library_solutions.undo_batch({"batch_id": accept_res["batch_id"]})
         self.assertEqual(undo_res["restored"], 2)
         pub2.refresh_from_db()
         self.assertIsNone(library_solutions.selected(pub2))
+        q3.refresh_from_db()
+        self.assertEqual(q3.stem, "改题干")
 
-        # 剩余那条题面提案可用批量拒绝按助手清空
-        reject_res = workbench.decide_batch({"action": "reject", "agent": "海鸥", "reason": "重写"})
+        # 指定提案 ID 也能直接批量采纳题面改动
+        workbench.propose({"publication_id": str(pub2.pk), "agent": "海鸥", "fields": {"stem": "按指定 ID 改"}})
+        new_face = AssistantProposal.objects.filter(status=AssistantProposal.Status.PENDING).get()
+        res = workbench.decide_batch({"action": "accept", "proposal_ids": [str(new_face.pk)], "by": "WorkBuddy"})
+        self.assertEqual(res["applied"], 1)
+        self.assertEqual(res["face_applied"], 1)
+        self.assertIsNone(res["batch_id"])
+        q2.refresh_from_db()
+        self.assertEqual(q2.stem, "按指定 ID 改")
+
+        # 批量拒绝仍可按助手清理
+        workbench.propose(
+            {"publication_id": str(self.publication.pk), "agent": "海鸥", "fields": {"analysis": "会被拒"}}
+        )
+        reject_res = workbench.decide_batch({"action": "reject", "agent": "海鸥", "reason": "重写", "by": "WorkBuddy"})
         self.assertEqual(reject_res["processed"], 1)
         self.assertEqual(reject_res["remaining"], 0)

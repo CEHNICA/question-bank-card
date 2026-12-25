@@ -42,7 +42,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
 | `show <试卷> <题号> [<题号>…] [--out 文件夹] [--no-images]` | 一道或几道题的全部信息；原卷截图、候选图编号截图、配图都存成 PNG。多个题号可一次传（如 `show 期中 3 5 12`），试卷详情只查一次、裁片一次导出 |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
-| `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过拒绝已入库题（已入库题请用 `propose`） |
+| `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过已入库题（已入库题请用 `edit-library` 直接改或 `propose` 交提案） |
 | `figures <试卷> <题号>… [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] …` | 配图与版式；**多个题号只能配合 `--none` 一次批量确认无图**（如 `figures 期中 16 8 10 13 17 18 --none`，逐题报告成功/失败），其余动作一次一个题号。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本；**可重复传多个**，如 `--replace-figure 1=A.png --replace-figure 2=B.png`，同一次写完多张），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
 | `figures-export (--folder 文件夹 \| --question 题目编号) [--out 目录]` | 批量导出一个题库文件夹（或一道入库题）的原配图到 `原图/`，生成 `manifest.json`、空的 `清稿/` 与使用说明；只读不改题库。MCP：`export_question_figures` |
 | `figures-apply --manifest 清单.json [--dir 清稿目录] [--only 编号…] [--apply]` | 把处理后的图片批量回填题库：默认只预览，`--apply` 才替换并生成新版本（保留旧版本、原图注/槽位/版式）；未变化自动跳过，导出后题库配图有变会报冲突跳过。MCP：`apply_question_figures` |
@@ -79,9 +79,12 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `enrich submit 任务UUID --fingerprint 指纹 --result-file 结果.json` | 一次提交一种结果：旧名称知识点 `tags` 候选，或 `answer` 与可选 `analysis` 初稿；不成为正式标签，不改原卷或人工核对 |
 | `claim [--limit 1–50] [--kinds tags answer] [--ids 入库UUID…]` | 领一批待处理的活。每道活带一个到期时间：助手中途没了（断网、崩了、关掉了），这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走 |
 | `release --job-id 任务UUID [--job-id …]` | 把没干完的活交回池子，别的助手能接着领 |
-| `propose 入库UUID [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--type T] [--answer 文字] [--analysis 文字] [--origin 题源]` | 给**已经入库**的题交一份**单题勘误**提案（严禁用此命令批量灌整本答案书）。题面一个字不动，等使用者在题库页点「采纳」；纯改 `answer`/`analysis` 的提案采纳时直接写入解析层不打回黄卡 |
+| `propose 入库UUID [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--type T] [--answer 文字] [--analysis 文字] [--origin 题源]` | 给**已经入库**的题交一份**单题勘误**提案（可选流程，不直接改题；严禁用此命令批量灌整本答案书）。可用 `workbench --accept/--reject` 处理；纯改 `answer`/`analysis` 的提案采纳时直接写入解析层不打回黄卡，题面类提案采纳后回黄卡 |
 | `solutions <import\|batches\|undo>` | **批量导入标准答案书/官方解析**到版本化解析层（不动源题卡、不清通过勾、默认不覆盖已有解析），支持 `--dry-run` 预览和整批 `undo` 撤销 |
-| `workbench [--limit N] [--from-agent 助手名] [--scope all\|solution_only\|face] [--clear]` | 读助手工作台真实总数、按助手统计、谁在干活、老师此刻在哪；加 `--clear` 可批量拒绝并清空指定助手/范围的待核对提案 |
+| `edit-library <入库UUID \| Q-xxxxxxxx> [--file 补丁JSON] [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--type T] [--body-mode text\|source_image] [--answer 文字 \| --answer-file 文件] [--analysis 文字 \| --analysis-file 文件] [--agent 助手名] [--dry-run]` | **直接编辑已入库题**，生成新版本。`--file` JSON 可含 `stem`/`options`/`question_type`/`body_mode`/`figures`/`regions`/`answer`/`analysis`；题面改动回黄卡并提示核对，`--agent` 记 AI 来源；`--dry-run` 只校验不写入 |
+| `library-trash [--summary]` | 查看回收站（归档资料、已下架题目与计数） |
+| `withdraw <题>` / `restore <题>` / `purge <题> --confirm` | 撤回入库（移入回收站）/ 从回收站恢复 / 永久删除（须显式 `--confirm`，不可恢复）；`<题>` 支持 UUID 或 `Q-xxxxxxxx` 短码，可一次多个 |
+| `workbench [--limit N] [--from-agent 助手名] [--scope all\|solution_only\|face] [--images] [--accept ID]… [--reject ID]… [--accept-all \| --reject-all \| --clear] [--dry-run] [--reason 说明] [--agent 助手名]` | 读待处理提案（真实总数、按助手汇总、谁在干活、人此刻在哪）；`--images` 附带题目原图/配图路径；可直接采纳/拒绝单条或批量处理（含题面改动，`--clear` 是 `--reject-all` 别名），`--dry-run` 只预览 |
 | `stage-figure --file <图片> [--question-id ID \| --publication-id UUID] [--action replace\|add] [--figure-index N] [--slot stem] [--caption 图题] [--note 说明]` | 暂存一张清稿图供老师并排对照；采纳前不改动草稿或入库题面 |
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
@@ -212,31 +215,41 @@ tiyouju enrich submit <答案任务UUID> --fingerprint <该任务指纹> --resul
 
 独立模型 API 是网页生成使用的途径，明确调用的 CLI/MCP 助手流程仍可独立执行。用户选择 API 后可推荐 DeepSeek，也允许其他服务。实际模型名按服务核实或由用户填写，不虚构“DeepSeek Pro”官方 ID，不自动调用收费测试或 OCR 读题模型。
 
-## 助手和老师一起干活（领活、提案、工作台）
+## 助手和老师一起干活（完整题库权限：改题、提案、审核入库、撤回恢复）
 
-助手可以领活、交改法，用户在题库页「助手工作台」里点头。先检查安装版 `tiyouju --help` 里有没有这些命令。
+助手可以领活、直接改已入库题、处理提案、审核入库、撤回/恢复/永久删除。先检查安装版 `tiyouju --help` 里有没有这些命令；现行 Eagle 界面没有单独的「助手工作台」入口，提案从助手对话里用 `workbench` 处理即可。
 
-**什么能直接改，什么不能。** 还没入库的题照旧走 `fix` 流程——那本来就是导入流程，用户会逐题核对原卷。**已经入库**的题不能直接改字：直接改会把用户打过的勾弄没，而且看不出是谁改的。已经入库的题要用 `propose` 交提案。
+**权限与记录。** 助手拥有全部开放权限：未入库草稿继续走 `fix`/`approve`/`publish`；已入库题可直接 `edit-library`（题面/选项/题型/配图/原卷范围/答案解析，生成新版本），也可走可选提案 `propose` 再自行 `workbench --accept/--reject`；审核通过、撤回、恢复、永久删除也都可调用。所有写操作都记录真实操作者（`--agent` / MCP 参数），AI 来源保持 AI 标识，不冒充人工。题面类改动（直接改或采纳提案）会回黄卡并留提醒，回复时告诉用户改了哪里、请对照原卷核对；永久删除不可逆，确认目标后再加 `--confirm` / `confirm=true`。
 
 ```powershell
 tiyouju claim --limit 20 --kinds tags answer --agent 豆包 --json
 tiyouju release --job-id <任务UUID> --agent 豆包 --json
+tiyouju edit-library <入库UUID> --stem "新的题干" --answer "参考答案" --agent 豆包 --json
 tiyouju propose <入库UUID> --stem "新的题干" --agent 豆包 --json
+tiyouju workbench --json
+tiyouju workbench --images --json
+tiyouju workbench --accept <提案ID> --agent 豆包 --json
+tiyouju workbench --accept-all --agent 豆包 --json
+tiyouju workbench --reject-all --from-agent 海鸥 --reason "改走批量解析导入" --agent 豆包 --json
+tiyouju withdraw <入库UUID> --agent 豆包 --json
+tiyouju library-trash --summary --json
+tiyouju restore <入库UUID> --agent 豆包 --json
+tiyouju purge <入库UUID> --confirm --agent 豆包 --json
 tiyouju solutions import --file answers.json --dry-run --agent 豆包 --json
 tiyouju solutions import --file answers.json --note "必修第一册" --agent 豆包 --json
 tiyouju solutions batches --json
 tiyouju solutions undo --batch-id <批次UUID> --json
-tiyouju workbench --json
-tiyouju workbench --clear --from-agent 海鸥 --reason "改走批量解析导入" --json
 tiyouju whereami --json
 ```
 
 - `claim` 领一批活，每道活带一个到期时间（30 分钟）。助手中途没了（断网、崩了、关掉了），这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走。干不完的用 `release` 主动交回。
-- `propose` 给**已经入库**的题交一份**单题**勘误提案。**题面一个字不动**，等用户在题库页「助手工作台」点「采纳」才真的改。采纳纯答案/解析提案时直接写入版本化解析层，不动源题卡和审核勾；采纳题面提案后题卡改成助手提议的样子，卡上留一条提醒，并回到「待核对」，用户对照原卷点「通过」后题库才更新。不采纳也要记下来：同一个助手再提一模一样的改法会被直接拒掉，并带回老师的理由。
+- `edit-library` 直接修改已入库题并生成新版本，可改题面、选项、题型、正文模式、配图/原卷范围（用 `--file` 补丁 JSON）以及 `answer`/`analysis`（写入版本化解析层）。`--agent` 记 AI 来源；改动后题面类问题回到黄卡，回复里要说明改了什么并请用户核对。
+- `propose` 是**可选**的提案通道：给已入库题交一份**单题**勘误提案，原题不动，等 `workbench --accept`（或用户确认后采纳）才改。采纳纯答案/解析提案时直接写入版本化解析层，不动源题卡和审核勾，并留下可撤销批次；采纳题面提案后题卡改成提议内容、留提醒并回到「待核对」。同一个助手重复提一模一样的改法会被拒并带回理由。
+- `workbench` 读待处理提案：返回全库真实待核对总数（不被截断）、按助手/类型汇总、谁在干活、采纳/不采纳次数、用户此刻在哪；`--images` 附带每条提案对应题目的本机原图/配图路径。单条用 `--accept <提案ID>` / `--reject <提案ID>`，批量用 `--accept-all` / `--reject-all`（`--clear` 同义）并可配 `--scope`/`--from-agent`/`--reason`；`--dry-run` 只预览不写入。
+- `withdraw` / `library-trash` / `restore` / `purge` 覆盖撤回、查看回收站、恢复、永久删除；`purge` 必须 `--confirm` 且不可恢复，不要用它做默认清理。
 - `solutions import` 用于**批量写入整本标准答案书/官方解析**（每次最多 500 条，支持 UUID 或 `Q-xxxxxxxx` 短码）。严禁用 `propose` 循环提交几百条答案提案。务必先加 `--dry-run` 预检并抽样请老师确认：单选/多选/填空/判断题要把最终结果写入 `answer` 字段、过程写入 `analysis` 字段，切勿全塞进 `analysis` 导致“仅解析无答案”。默认 `--overwrite` 关闭以保护已有人工解析；入错可随时用 `solutions undo` 整批撤销（自动跳过老师后续手工改过的题）。
-- 题卡后来改过、还没重新入库，或题库里的版本已经变了，这条提案就作废，要按现在的样子重提。
-- `workbench` 读助手工作台：返回全库真实待核对总数（不被截断）、按助手/类型汇总、谁在干活、采纳多少次、不采纳多少次、用户此刻在哪；加 `--clear` 可批量拒绝清空待核对提案（CLI 仅允许拒绝清理，不代老师批量采纳）。
-- `whereami` 问一句：用户此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决。**用户正在改的题别去领、也别去提改法。**
+- 题卡后来改过、还没重新入库，或题库里的版本已经变了，旧提案就作废；用 `edit-library` 或按现在版本重新处理。
+- `whereami` 问一句：用户此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决。**用户正在改的题别去碰（不领活、不覆盖其未保存改动）。**
 
 ### 看软件当前界面（只读调试）
 
@@ -255,13 +268,13 @@ tiyouju ui status                           # 有哪些页面连着、各自多�
 MCP 对应 `look_at_screen` 和 `wait_for_screen_change`。
 
 - 返回的是**文字界面树**，不是截图；`ref` 只对当前快照有效，界面变了要重新看。
-- 这一版**只读**：不能点击、填写、按键，也不能代替人通过/采纳/删除/发布。改题仍走 `propose` 或人工操作。
+- 这一版**只读**：不能点击、填写、按键，也不靠它代替接口操作。要改题、附议/采纳提案、审核、撤回或删除，直接用 `edit-library`、`workbench`、`withdraw` 等 CLI/MCP 命令。
 - 密钥、密码框和 `.credential-secret-text` 会在页面与服务端各脱敏一次；不要把看到的 `••••` 当成真实值。
 - 页面没有回应时，CLI 会明确说“页面没有回应”；这通常说明窗口卡住、正在加载，或停在系统对话框里。
 - 看界面时窗口左下角会短暂显示「AI 正在看界面」；带 `--focus` 时对应控件会高亮 1 秒多，方便老师看到 AI 在看哪里。提示层不拦截鼠标，也不会进入快照。
 - 协议与边界见源码仓库的 `docs/UI-BRIDGE.md`；安装包里以本页说明为准。
 
-不给助手开这些权限：删除题卡、撤回入库、改标签目录、无人值守自动通过并入库。助手交上来的东西一律先落到「待核对」，由人点头。
+助手权限已全部开放：可直接改已入库题、处理提案（含题面）、审核入库、撤回/恢复/永久删除；写操作记录真实操作者，不冒充人工，永久删除前确认目标。现行 Eagle 界面没有独立「助手工作台」页面，不要指引用户去旧版入口。
 
 ## 整理题库文件夹 · 完整命令与示例
 
@@ -392,9 +405,15 @@ tiyouju layout undo latest --json
 - `list_enrichment_tasks(ids, limit≤50)`、`prepare_enrichment(publication_id, kinds, agent)`：准备后当前助手自己看图、选标签或解题
 - `submit_enrichment(job_id, fingerprint, agent, tags | answer, analysis)`：只交一种任务的知识点候选或答案初稿；候选须人工采纳，初稿须核对并保存。
 - `claim_work(limit, kinds, agent, ids)`、`release_work(job_ids, agent)`：领活与交回；每道活带到期时间，别人租约没到的活抢不走
-- `propose_question_change(publication_id, agent, stem, options, type, answer, analysis, origin)`：给**已经入库**的题交一份**单题**勘误提案；题面不动，等人在题库页点采纳（严禁用此工具批量灌整本答案书）
+- `propose_question_change(publication_id, agent, stem, options, type, answer, analysis, origin)`：给**已经入库**的题交一份**单题**勘误提案（可选流程，不直接改题；严禁用此工具批量灌整本答案书）
+- `edit_library_question(ref, stem, options, question_type, body_mode, figures, regions, answer, analysis, agent, dry_run=false)`：**直接编辑已入库题**并生成新版本；支持题面/选项/题型/配图/原卷范围/答案解析，`agent` 记录 AI 来源，`dry_run=true` 只校验预览
 - `import_solutions(items, overwrite, dry_run, note, agent)` / `list_solution_batches(limit)` / `undo_solutions(batch_id)`：批量将标准答案书/官方解析写入解析层，不动源题卡、不清通过勾、默认不覆盖已有解析，支持先 `dry_run=true` 干跑预览及整批撤销
-- `read_workbench(limit, agent, scope)`：读助手工作台（真实总数、按助手汇总、谁在干活、人此刻在哪）
+- `read_workbench(limit, agent, scope, include_images=false)`：读待处理提案（真实总数、按助手汇总、谁在干活、人此刻在哪）；`include_images=true` 时 MCP 会附上每条提案对应题目的本机原图/配图内容块
+- `decide_workbench_proposal(proposal_id, action, by, reason)`：采纳或拒绝一条待处理提案（含题面/解析改动；记录 `by` 操作者）
+- `decide_workbench_batch(action, scope="all", proposal_ids, agent, by, reason, dry_run=false)`：批量采纳/拒绝待处理提案；`dry_run=true` 只返回匹配数量与清单
+- `list_library_trash(summary=false)`：查看题库回收站（可只取计数）
+- `withdraw_library_question(refs)` / `restore_library_question(refs)`：撤回入库到回收站 / 从回收站恢复（支持 UUID 或 Q-短码）
+- `purge_library_question(refs, confirm)`：永久删除回收站里的题目，必须显式 `confirm=true`，不可恢复
 - `stage_figure_restoration(staged_path, question_id | publication_id, action, figure_index, slot, caption, note, source_asset, agent)`：暂存一张清稿图供老师并排对照（采纳前不改动原图）
 - `material_handoff(paper_id)`：读取某份资料的交接单（待审草稿、存疑项、暂存清稿图与待核对提案一屏汇总）
 - `where_is_the_teacher()`：问人此刻在看哪道题、有没有没保存的改动，以及我提的改动有没有被否决

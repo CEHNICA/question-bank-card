@@ -447,6 +447,227 @@ def show_locate(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _agent_name(client: Client, args) -> str:
+    value = " ".join(str(getattr(args, "agent", None) or client.agent or "AI 助手").split())
+    if not value or len(value) > 40:
+        raise CliError("助手名字需为 1–40 个字符")
+    return value
+
+
+def _read_utf8_file(path: str, label: str) -> str:
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise CliError(f"无法读取{label}文件：{exc}") from None
+
+
+def edit_library(
+    client: Client, ref: str, patch: dict, *, agent: str, dry_run: bool = False
+) -> dict:
+    """直接编辑已入库题目（题面/选项/题型/配图/原卷范围/答案解析），返回新版本信息。"""
+    raw_ref = str(ref or "").strip()
+    if not raw_ref:
+        raise CliError("请给出题目 UUID 或定位码（如 Q-xxxxxxxx）")
+    publication_id = resolve_publication_id(client, raw_ref)
+    if not isinstance(patch, dict):
+        raise CliError("编辑内容必须是 JSON 对象")
+    content_keys = {"stem", "options", "question_type", "body_mode", "figures", "regions"}
+    unknown = set(patch) - content_keys - {"answer", "analysis"}
+    if unknown:
+        raise CliError("不支持的编辑字段：" + "、".join(sorted(unknown)))
+    answer = patch.get("answer")
+    analysis = patch.get("analysis")
+    content_patch = {key: patch[key] for key in patch if key in content_keys}
+    if not content_patch and answer is None and analysis is None:
+        raise CliError("请至少给出要修改的题面、选项、题型、配图、范围、答案或解析")
+    result: dict = {"ok": True, "publication_id": publication_id, "dry_run": bool(dry_run)}
+    target_publication_id = publication_id
+    if content_patch:
+        current = client.get(f"/api/library/{publication_id}/question")
+        if not current.get("editable") and not dry_run:
+            raise CliError(f"这道题现在不能编辑：{current.get('reason') or '来源题卡状态不允许编辑'}")
+        options = dict(current.get("options") or {})
+        if "options" in content_patch:
+            incoming = content_patch.get("options")
+            if not isinstance(incoming, dict):
+                raise CliError("options 必须是 A–H 选项对象")
+            for key, value in incoming.items():
+                if str(key).upper() not in OPTION_KEYS:
+                    raise CliError("选项只能写 A 到 H")
+                if value is not None and not isinstance(value, str):
+                    raise CliError("选项内容必须是文字")
+                options[str(key).upper()] = value or ""
+        payload: dict = {
+            "revision": current.get("revision"),
+            "content_hash": current.get("content_hash"),
+            "stem": content_patch.get("stem", current.get("stem", "")),
+            "options": options,
+            "question_type": content_patch.get("question_type", current.get("question_type")),
+            "body_mode": content_patch.get("body_mode", current.get("body_mode", "text")),
+        }
+        for key in ("figures", "regions"):
+            if key in content_patch:
+                payload[key] = content_patch[key]
+        if dry_run:
+            result["preview"] = payload
+        else:
+            payload["agent"] = agent
+            saved = client.post(f"/api/library/{publication_id}/question", payload)
+            result["content"] = saved
+            publication = saved.get("publication") or {}
+            target_publication_id = str(publication.get("id") or publication_id)
+            result["publication_id"] = target_publication_id
+            result["publication"] = publication
+            result["revision"] = saved.get("revision")
+            result["content_hash"] = saved.get("content_hash")
+            result["created"] = saved.get("created")
+    if answer is not None or analysis is not None:
+        item: dict = {"publication_id": target_publication_id}
+        if answer is not None:
+            item["answer"] = answer
+        if analysis is not None:
+            item["analysis"] = analysis
+        solution_payload = {
+            "items": [item],
+            "overwrite": True,
+            "dry_run": bool(dry_run),
+            "agent": agent,
+            "note": "助手直接编辑答案解析",
+        }
+        solution = client.post("/api/library/solutions/batch", solution_payload)
+        result["solution"] = solution
+    if dry_run:
+        result["message"] = "预览通过：尚未写入题库。"
+    else:
+        result["message"] = f"已更新题库题目 {target_publication_id}。"
+    return result
+
+
+def cmd_edit_library(client: Client, args) -> dict:
+    ref = " ".join(getattr(args, "ref", []) or []).strip()
+    patch: dict = {}
+    patch_file = getattr(args, "file", None)
+    if patch_file:
+        try:
+            loaded = json.loads(_read_utf8_file(patch_file, "编辑内容"))
+        except ValueError as exc:
+            raise CliError(f"编辑内容不是合法 JSON：{exc}") from None
+        if not isinstance(loaded, dict):
+            raise CliError("编辑内容 JSON 必须是对象")
+        patch.update(loaded)
+    stem = getattr(args, "stem", None)
+    if stem is None and getattr(args, "stem_file", None):
+        stem = _read_utf8_file(args.stem_file, "题干")
+    if stem is not None:
+        patch["stem"] = stem
+    option_items = getattr(args, "option", None) or []
+    if option_items:
+        options = dict(patch.get("options") or {})
+        if not isinstance(options, dict):
+            raise CliError("options 必须是 A–H 选项对象")
+        for item in option_items:
+            key, sep, value = str(item).partition("=")
+            key = key.strip().upper()
+            if not sep or key not in OPTION_KEYS:
+                raise CliError(f"--option 写成 A=内容（A 到 H），收到的是“{item}”")
+            options[key] = value
+        patch["options"] = options
+    if getattr(args, "type", None):
+        patch["question_type"] = args.type
+    if getattr(args, "body_mode", None):
+        patch["body_mode"] = args.body_mode
+    answer = getattr(args, "answer", None)
+    if answer is None and getattr(args, "answer_file", None):
+        answer = _read_utf8_file(args.answer_file, "答案")
+    if answer is not None:
+        patch["answer"] = answer
+    analysis = getattr(args, "analysis", None)
+    if analysis is None and getattr(args, "analysis_file", None):
+        analysis = _read_utf8_file(args.analysis_file, "解析")
+    if analysis is not None:
+        patch["analysis"] = analysis
+    return edit_library(
+        client, ref, patch, agent=_agent_name(client, args), dry_run=bool(getattr(args, "dry_run", False))
+    )
+
+
+def show_edit_library(result: dict) -> str:
+    if result.get("dry_run"):
+        return str(result.get("message") or "预览通过：尚未写入题库。")
+    lines = [
+        f"已更新题目：{result.get('publication_id')}",
+        f"版本：v{(result.get('publication') or {}).get('version', '?')}",
+    ]
+    solution = result.get("solution")
+    if isinstance(solution, dict):
+        if solution.get("created"):
+            lines.append(f"答案解析已写入（created={solution.get('created')}）")
+        elif solution.get("skipped") or solution.get("errors"):
+            lines.append(f"答案解析部分未写入：{solution.get('message') or solution.get('errors') or solution.get('skipped')}")
+    return "\n".join(lines)
+
+
+def cmd_library_trash(client: Client, args) -> dict:
+    query = "?summary=1" if getattr(args, "summary", False) else ""
+    return client.get("/api/library/trash" + query)
+
+
+def show_library_trash(result: dict) -> str:
+    counts = result.get("counts") or {}
+    papers = result.get("archived_papers") or []
+    questions = result.get("withdrawn_questions") or []
+    paper_count = counts.get("papers", len(papers))
+    question_count = counts.get("questions", len(questions))
+    return f"回收站：资料 {paper_count} 份，已下架题目 {question_count} 道。"
+
+
+def _resolve_publication_refs(client: Client, refs) -> list[str]:
+    raw = [str(item).strip() for item in (refs or []) if str(item).strip()]
+    if not raw:
+        raise CliError("请给出至少一道题目的 UUID 或定位码")
+    if len(raw) > 500:
+        raise CliError("一次最多处理 500 道题")
+    return list(dict.fromkeys(resolve_publication_id(client, item) for item in raw))
+
+
+def cmd_withdraw(client: Client, args) -> dict:
+    ids = _resolve_publication_refs(client, getattr(args, "refs", None))
+    return client.post("/api/library/withdraw-batch", {"ids": ids})
+
+
+def show_withdraw(result: dict) -> str:
+    lines = [f"已撤回 {result.get('withdrawn_count', len(result.get('withdrawn') or []))} 道题。"]
+    for item in result.get("skipped") or []:
+        lines.append(f"  跳过 {item.get('id')}：{item.get('reason')}")
+    return "\n".join(lines)
+
+
+def cmd_restore(client: Client, args) -> dict:
+    ids = _resolve_publication_refs(client, getattr(args, "refs", None))
+    return client.post("/api/library/restore-batch", {"ids": ids})
+
+
+def show_restore(result: dict) -> str:
+    lines = [f"已恢复 {result.get('restored_count', len(result.get('restored') or []))} 道题。"]
+    for item in result.get("skipped") or []:
+        lines.append(f"  跳过 {item.get('id')}：{item.get('reason')}")
+    return "\n".join(lines)
+
+
+def cmd_purge(client: Client, args) -> dict:
+    if not getattr(args, "confirm", False):
+        raise CliError("永久删除不可恢复；确认要彻底删除时请加 --confirm")
+    ids = _resolve_publication_refs(client, getattr(args, "refs", None))
+    return client.post("/api/library/purge-batch", {"ids": ids})
+
+
+def show_purge(result: dict) -> str:
+    lines = [f"已永久删除 {result.get('purged_count', len(result.get('purged') or []))} 道题。"]
+    for item in result.get("skipped") or []:
+        lines.append(f"  跳过 {item.get('id')}：{item.get('reason')}")
+    return "\n".join(lines)
+
+
 def cmd_onenote(client: Client, args) -> dict:
     """只读查看或读取与题目关联的 OneNote 笔记内容与手写步骤图。"""
     action = getattr(args, "onenote_command", None)

@@ -1,6 +1,6 @@
 ## 整理题库文件夹（要点）
 
-题面文字和答案仍按上文走 `propose` 提案；**文件夹归档、排序、资料名/类型、教材章节目录与标签个人分组**属于组织结构，可通过 `tiyouju folders`（或对应 MCP 工具）**直接生效并支持撤销**，且会自动与题库工作台网页双向同步：
+题面文字和答案可直接用 `tiyouju edit-library`（MCP `edit_library_question`）修改并生成新版本，也可选用 `propose` 提案后 `workbench --accept` 处理；**文件夹归档、排序、资料名/类型、教材章节目录与标签个人分组**属于组织结构，可通过 `tiyouju folders`（或对应 MCP 工具）**直接生效并支持撤销**，且会自动与题库工作台网页双向同步：
 
 - **我的文件夹与大一统自由树**：`tiyouju folders list` 查看全树；`create` / `rename` / `move` / `delete` / `add` / `remove` / `sort` / `reorder` 建夹建子夹（最多 **8 层**）、移动文件夹或把 `paper:<id>` / `book:<id>` 资料夹自由归类到任意主题夹或根目录、手动排同级先后顺序（`manual`）。
 - **文件夹并集 / 交集**：`tiyouju folders merge <来源> --into <目标>` 把来源并入目标（保留目标名称与位置，题目去重，可撤销）；`tiyouju folders intersect <来源> <目标> [--name 名称]` 新建包含两夹共同题目的同级文件夹，不改动原文件夹。对应前端拖拽文件夹行内三态：左「放入」/ 中「∩ 交集」/ 右「∪ 并集」。

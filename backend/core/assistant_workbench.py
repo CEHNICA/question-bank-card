@@ -383,12 +383,12 @@ def is_solution_only_proposal(proposal: AssistantProposal) -> bool:
     return bool(changed) and set(changed) <= SOLUTION_ONLY_KEYS
 
 
-def proposal_json(proposal):
+def proposal_json(proposal, *, include_images: bool = False):
     before = proposal.before or {}
     after = proposal.payload or {}
     changed = _proposal_changed(before, after)
     publication = proposal.publication
-    return {
+    data = {
         "id": str(proposal.pk),
         "publication_id": str(publication.pk),
         "number": publication.number,
@@ -405,6 +405,9 @@ def proposal_json(proposal):
         "decided_at": proposal.decided_at.isoformat() if proposal.decided_at else None,
         "decided_by": proposal.decided_by,
     }
+    if include_images:
+        data["local_images"] = library.question_image_paths(publication)
+    return data
 
 
 def _apply_solution_proposal(publication: PublishedQuestion, proposal: AssistantProposal):
@@ -550,7 +553,7 @@ def decide(payload):
 
 
 def decide_batch(payload):
-    """批量处理待核对提案：批量拒绝可清理任意范围；批量采纳仅限纯答案/解析提案，严禁批量改动题面。"""
+    """批量处理待核对提案：可批量采纳或拒绝，含题面/选项/题型/题源改动。"""
     if not isinstance(payload, dict):
         raise WorkbenchError("批量处理格式不正确。", 400)
     action = payload.get("action")
@@ -559,7 +562,7 @@ def decide_batch(payload):
     by = _agent(payload.get("by") or "老师")
     raw_agent = payload.get("agent")
     agent_filter = _agent(raw_agent) if isinstance(raw_agent, str) and raw_agent.strip() else ""
-    scope = payload.get("scope") or ("solution_only" if action == "accept" else "all")
+    scope = payload.get("scope") or "all"
     if scope not in ("all", "solution_only", "face"):
         raise WorkbenchError("scope 只能是 all、solution_only 或 face。", 400)
 
@@ -569,9 +572,6 @@ def decide_batch(payload):
         if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 500:
             raise WorkbenchError("proposal_ids 须为 1–500 条提案编号列表。", 400)
         target_uuids = [_uuid(item, "提案") for item in raw_ids]
-
-    if action == "accept" and target_uuids is None and scope != "solution_only":
-        raise WorkbenchError("批量采纳仅支持仅改答案/解析的提案；涉及题干、选项、题型或题源的改动仍需逐题核对。", 400)
 
     now = timezone.now()
     if action == "reject":
@@ -624,6 +624,7 @@ def decide_batch(payload):
         }
 
     applied = stale = 0
+    solution_applied = face_applied = 0
     batch_entries: list[dict] = []
     with transaction.atomic():
         rows = (
@@ -637,18 +638,27 @@ def decide_batch(payload):
         if agent_filter:
             rows = rows.filter(agent=agent_filter)
         candidates = list(rows)
-        if target_uuids is not None and any(not is_solution_only_proposal(row) for row in candidates):
-            raise WorkbenchError(
-                "批量采纳仅支持仅改答案/解析的提案；涉及题干、选项、题型或题源的改动仍需逐题核对。", 400
-            )
-        targets = [row for row in candidates if is_solution_only_proposal(row)]
-        pub_ids = {row.publication_id for row in targets}
+        if target_uuids is not None and any(
+            (scope == "solution_only" and not is_solution_only_proposal(row))
+            or (scope == "face" and is_solution_only_proposal(row))
+            for row in candidates
+        ):
+            raise WorkbenchError("筛选范围和指定的提案类型不一致；请调整 scope 或 proposal_ids。", 400)
+        if scope == "solution_only":
+            candidates = [row for row in candidates if is_solution_only_proposal(row)]
+        elif scope == "face":
+            candidates = [row for row in candidates if not is_solution_only_proposal(row)]
+        pub_ids = {row.publication_id for row in candidates}
         locked_pubs = (
             {pub.pk: pub for pub in PublishedQuestion.objects.select_for_update().filter(pk__in=pub_ids)}
             if pub_ids
             else {}
         )
-        for proposal in targets:
+        face_q_ids = {row.question_id for row in candidates if not is_solution_only_proposal(row)}
+        locked_questions = (
+            {q.pk: q for q in Question.all_objects.select_for_update().filter(pk__in=face_q_ids)} if face_q_ids else {}
+        )
+        for proposal in candidates:
             publication = locked_pubs.get(proposal.publication_id)
             if publication is None or publication.status != PublishedQuestion.Status.PUBLISHED:
                 proposal.status = AssistantProposal.Status.STALE
@@ -664,34 +674,78 @@ def decide_batch(payload):
                 proposal.save(update_fields=["status", "message", "decided_at", "updated_at"])
                 stale += 1
                 continue
-            sol_row, prev_sol_id, prev_review_id = _apply_solution_proposal(publication, proposal)
+            if is_solution_only_proposal(proposal):
+                sol_row, prev_sol_id, prev_review_id = _apply_solution_proposal(publication, proposal)
+                proposal.status = AssistantProposal.Status.ACCEPTED
+                proposal.decided_by = by
+                proposal.decided_at = now
+                proposal.message = "已批量采纳并写入正式题库解析版本；源题卡与原审核状态保持不变。"
+                proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
+                batch_entries.append(
+                    {
+                        "publication_id": str(publication.pk),
+                        "new_solution_id": str(sol_row.pk),
+                        "previous_solution_id": prev_sol_id,
+                        "previous_needs_review_id": prev_review_id,
+                    }
+                )
+                solution_applied += 1
+                applied += 1
+                continue
+            question = locked_questions.get(proposal.question_id)
+            if question is None:
+                stale_reason = "这道题对应的题卡已经不在了，这条提议作废。"
+            elif not _in_sync(publication, question):
+                stale_reason = "题卡后来改过，这条提议作废；请让助手按现在的题面重提。"
+            else:
+                stale_reason = ""
+            if stale_reason:
+                proposal.status = AssistantProposal.Status.STALE
+                proposal.message = stale_reason
+                proposal.decided_at = now
+                proposal.save(update_fields=["status", "message", "decided_at", "updated_at"])
+                stale += 1
+                continue
+            from . import views
+
+            before = _face(question)
+            after = proposal.payload or {}
+            views._apply_text_edit(
+                question, {key: after.get(key, before.get(key)) for key in FACE_KEYS}, ("ai", proposal.agent)
+            )
+            note = f"助手 {proposal.agent} 改了题面，请对照原卷核对后再通过"
+            if note not in (question.flags or []):
+                question.flags = list(question.flags or []) + [note]
+            question.state = Question.State.YELLOW
+            question.content_revision += 1
+            question.save()
             proposal.status = AssistantProposal.Status.ACCEPTED
             proposal.decided_by = by
             proposal.decided_at = now
-            proposal.message = "已批量采纳并写入正式题库解析版本；源题卡与原审核状态保持不变。"
+            proposal.message = "已批量采纳；题卡已改成助手提议的样子，卡上留了一条提醒，请对照原卷核对后再通过。"
             proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
-            batch_entries.append(
-                {
-                    "publication_id": str(publication.pk),
-                    "new_solution_id": str(sol_row.pk),
-                    "previous_solution_id": prev_sol_id,
-                    "previous_needs_review_id": prev_review_id,
-                }
-            )
+            face_applied += 1
             applied += 1
 
-    batch_id = library_solutions.record_batch(by, f"批量采纳助手解析提案（{len(batch_entries)} 条）", batch_entries)
+    batch_id = (
+        library_solutions.record_batch(by, f"批量采纳助手解析提案（{len(batch_entries)} 条）", batch_entries)
+        if batch_entries
+        else None
+    )
     remaining = proposal_count()
     return {
         "ok": True,
         "action": "accept",
         "processed": applied + stale,
         "applied": applied,
+        "solution_applied": solution_applied,
+        "face_applied": face_applied,
         "stale": stale,
         "batch_id": batch_id,
         "remaining": remaining,
         "message": (
-            f"已批量采纳 {applied} 条答案/解析提案并直写正式题库"
+            f"已批量采纳 {applied} 条提案"
+            f"（答案解析 {solution_applied} 条，题面/题目内容 {face_applied} 条）"
             + (f"（另有 {stale} 条因原题已变更自动标为过期）" if stale else "")
             + "。"
         ),
@@ -767,8 +821,8 @@ def whereami():
 # ---------------------------------------------------------------- 工作台
 
 
-def workbench(limit=50, *, agent: str = "", scope: str = "all"):
-    """题库页里那块「助手工作台」读的东西：一屏看完助手交上来了什么。"""
+def workbench(limit=50, *, agent: str = "", scope: str = "all", include_images: bool = False):
+    """读取待处理助手提案：一屏看完助手交上来了什么。"""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise WorkbenchError("一次最多看 200 条。", 400)
     if scope not in ("all", "solution_only", "face"):
@@ -845,7 +899,7 @@ def workbench(limit=50, *, agent: str = "", scope: str = "all"):
             "total": total_pending_proposals + pending_tags + pending_answers,
         },
         "by_agent": by_agent,
-        "proposals": [proposal_json(row) for row in proposals],
+        "proposals": [proposal_json(row, include_images=include_images) for row in proposals],
         "running": [
             {
                 "job_id": str(job.pk),

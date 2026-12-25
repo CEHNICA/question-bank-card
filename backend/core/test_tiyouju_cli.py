@@ -463,6 +463,135 @@ class TiyoujuCliTests(LiveServerTestCase):
         mcp_undo, _ = cli.mcp_call(client, "undo_solutions", {"batch_id": mcp_res["batch_id"]})
         self.assertEqual(mcp_undo["restored"], 1)
 
+    def test_agent_full_library_access_cli_and_mcp(self):
+        from django.conf import settings
+
+        from . import library_solutions
+
+        mcp_names = {tool[0] for tool in cli.MCP_TOOLS}
+        self.assertTrue(
+            {
+                "edit_library_question",
+                "decide_workbench_proposal",
+                "decide_workbench_batch",
+                "list_library_trash",
+                "withdraw_library_question",
+                "restore_library_question",
+                "purge_library_question",
+            }
+            <= mcp_names
+        )
+        edit_tool = next(tool for tool in cli.MCP_TOOLS if tool[0] == "edit_library_question")
+        self.assertIn("agent", edit_tool[2]["properties"])
+
+        run_json("approve", "期中", "1", "3", "--agent", "豆包")
+        run_json("publish", "期中")
+        pub1 = PublishedQuestion.objects.get(number=1)
+        pub3 = PublishedQuestion.objects.get(number=3)
+
+        # 1) CLI 直接编辑已入库题：题面/选项 + 答案/解析，生成新版本并记录 AI 来源
+        code, edited = run_json(
+            "edit-library",
+            str(pub1.pk),
+            "--stem",
+            "修改后的题干",
+            "--option",
+            "A=甲",
+            "--option",
+            "B=乙",
+            "--answer",
+            "42",
+            "--analysis",
+            "新解析",
+            "--agent",
+            "WorkBuddy",
+        )
+        self.assertEqual(code, 0, edited)
+        new_pub1_id = edited["publication_id"]
+        self.assertNotEqual(new_pub1_id, str(pub1.pk))
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.stem, "修改后的题干")
+        self.assertEqual(self.q1.options["A"], "甲")
+        self.assertEqual(self.q1.approval_source, "ai")
+        self.assertEqual(self.q1.text_source, "assistant")
+        new_pub1 = PublishedQuestion.objects.get(pk=new_pub1_id)
+        self.assertEqual(new_pub1.version, 2)
+        self.assertEqual(new_pub1.review_source, "ai")
+        self.assertEqual(library_solutions.selected(new_pub1).answer, "42")
+
+        code, preview = run_json("edit-library", new_pub1_id, "--stem", "预览不改库", "--dry-run")
+        self.assertEqual(code, 0, preview)
+        self.assertTrue(preview["dry_run"])
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.stem, "修改后的题干")
+
+        # 2) MCP 直接编辑已入库题
+        client = cli.Client(self.live_server_url, agent="mcp-test")
+        mcp_edit, _ = cli.mcp_call(
+            client, "edit_library_question", {"ref": str(pub3.pk), "stem": "MCP 改题干", "analysis": "MCP 解析"}
+        )
+        self.assertEqual(mcp_edit["ok"], True)
+        pub3_ms = mcp_edit["publication_id"]
+        self.q3.refresh_from_db()
+        self.assertEqual(self.q3.stem, "MCP 改题干")
+        self.assertEqual(self.q3.approval_source, "ai")
+
+        # 3) 待处理提案：CLI 采纳题面提案，并验证 MCP 图片随工作台返回
+        code, proposed = run_json("propose", new_pub1_id, "--stem", "助手采纳的题干", "--agent", "海鸥")
+        self.assertEqual(code, 0, proposed)
+        proposal_id = proposed["proposal"]["id"]
+        (settings.DATA_ROOT / "library" / new_pub1_id / "crop.png").write_bytes(b"png")
+        board, image_paths = cli.mcp_call(client, "read_workbench", {"include_images": True})
+        self.assertTrue(board["proposals"])
+        self.assertTrue(image_paths, "read_workbench 应附带题目原图/配图")
+        self.assertTrue(board["proposals"][0].get("local_images"))
+
+        code, accepted = run_json("workbench", "--accept", proposal_id, "--agent", "WorkBuddy")
+        self.assertEqual(code, 0, accepted)
+        self.assertEqual(accepted["results"][0]["applied"], True)
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.stem, "助手采纳的题干")
+        self.assertEqual(self.q1.state, Question.State.YELLOW)
+        proposal = self.q1.assistant_proposals.get(pk=proposal_id)
+        self.assertEqual(proposal.status, "accepted")
+        self.assertEqual(proposal.decided_by, "WorkBuddy")
+
+        # 4) MCP：提案列表 + 批量采纳题面提案
+        proposed3, _ = cli.mcp_call(
+            client,
+            "propose_question_change",
+            {"publication_id": pub3_ms, "agent": "海鸥", "fields": {"stem": "MCP 批量采纳题干"}},
+        )
+        pending_id = proposed3["proposal"]["id"]
+        batch_res, _ = cli.mcp_call(
+            client, "decide_workbench_batch", {"action": "accept", "proposal_ids": [pending_id], "by": "mcp-test"}
+        )
+        self.assertEqual(batch_res["face_applied"], 1)
+        self.q3.refresh_from_db()
+        self.assertEqual(self.q3.stem, "MCP 批量采纳题干")
+
+        # 5) 撤回、回收站、恢复、永久删除（CLI + MCP）
+        code, withdrawn = run_json("withdraw", new_pub1_id, "--agent", "WorkBuddy")
+        self.assertEqual(code, 0, withdrawn)
+        self.assertEqual(withdrawn["withdrawn_count"], 1)
+        code, trash = run_json("library-trash", "--summary")
+        self.assertEqual(code, 0, trash)
+        self.assertGreaterEqual(trash["counts"]["questions"], 1)
+        code, restored = run_json("restore", new_pub1_id)
+        self.assertEqual(code, 0, restored)
+        self.assertEqual(restored["restored_count"], 1)
+        self.assertEqual(PublishedQuestion.objects.get(pk=new_pub1_id).status, "published")
+
+        mcp_withdraw, _ = cli.mcp_call(client, "withdraw_library_question", {"refs": [new_pub1_id]})
+        self.assertEqual(mcp_withdraw["withdrawn_count"], 1)
+        code, refused = run_json("purge", new_pub1_id)
+        self.assertEqual(code, 1)
+        self.assertIn("confirm", refused["error"])
+        code, purged = run_json("purge", new_pub1_id, "--confirm")
+        self.assertEqual(code, 0, purged)
+        self.assertEqual(purged["purged_count"], 1)
+        self.assertFalse(PublishedQuestion.objects.filter(pk=new_pub1_id).exists())
+
     def test_claiming_work_leases_it_and_an_expired_lease_comes_back(self):
         from . import library
         from .models import LibraryJob

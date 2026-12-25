@@ -311,8 +311,8 @@ def _verify_retained_assets(publication, question, indices):
             raise EditorError("来源配图已变化，请先核对来源题卡，未覆盖原题", 409)
 
 
-def _review_figures(question, previous_figures, now):
-    if question.figures == previous_figures and question.figure_review.get("source") == "human":
+def _review_figures(question, previous_figures, now, *, agent: str = ""):
+    if question.figures == previous_figures and question.figure_review.get("source") == ("ai" if agent else "human"):
         # A no-op does not change the confirmed-no-figure identity timestamp.
         return
     available = {key for figure in question.figure_candidates or [] if (key := candidate_key(figure))}
@@ -323,10 +323,12 @@ def _review_figures(question, previous_figures, now):
             if key in available:
                 selected.add(key)
     ignored = sorted(available - selected)
+    source = "ai" if agent else "human"
+    owner = f"助手 {agent}" if agent else "人工"
     question.figure_review = {
         "status": OK if question.figures else CONFIRMED_NO_FIGURE,
-        "source": "human",
-        "reason": "题库编辑时人工确认配图" if question.figures else "题库编辑时人工确认无图",
+        "source": source,
+        "reason": f"题库编辑时{owner}确认配图" if question.figures else f"题库编辑时{owner}确认无图",
         "signals": ["manual_figure"] if question.figures else ["human_confirmed_no_figure"],
         "cue_matches": cue_matches(question.stem, question.options),
         "ignored_candidates": ignored,
@@ -336,10 +338,26 @@ def _review_figures(question, previous_figures, now):
 
 
 def save(publication, payload):
-    allowed = {"revision", "content_hash", "stem", "options", "question_type", "body_mode", "figures", "regions"}
+    allowed = {
+        "revision",
+        "content_hash",
+        "stem",
+        "options",
+        "question_type",
+        "body_mode",
+        "figures",
+        "regions",
+        "agent",
+    }
     required = {"revision", "content_hash", "stem", "options", "question_type"}
     if not isinstance(payload, dict) or set(payload) - allowed or not required <= set(payload):
         raise EditorError("请提供原题版本、题干、选项和题型；答案解析请在解析编辑器修改")
+    agent_raw = payload.get("agent")
+    agent = ""
+    if agent_raw is not None:
+        if not isinstance(agent_raw, str) or not agent_raw.strip() or len(agent_raw.strip()) > 40:
+            raise EditorError("助手名称需为 1–40 个字符")
+        agent = " ".join(agent_raw.split())
     if (
         type(payload["revision"]) is not int
         or payload["revision"] < 0
@@ -420,14 +438,14 @@ def save(publication, payload):
         if mode == "source_image" and not source_images.body_valid(question):
             raise EditorError("原卷裁片已缺失，请先修复来源题卡", 409)
         now = timezone.now()
-        _review_figures(question, previous_figures, now)
+        _review_figures(question, previous_figures, now, agent=agent)
         question.flags = [flag for flag in question.flags or [] if "截图" in flag and not figure_flag(flag)]
         question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
-        question.error, question.text_source = "", "human"
+        question.error, question.text_source = "", ("assistant" if agent else "human")
         question.edited, question.type_locked = True, True
         question.reread_requested, question.ocr_pending, question.ocr_suggestion = False, False, {}
         question.content_revision += 1
-        library.approve(question, now=now, source="human")
+        library.approve(question, now=now, source=("ai" if agent else "human"), agent=agent)
         question.save()
         # 上传/粘贴的新配图不改 content_hash 的几何字段（slot/bbox/source 与旧图相同）
         # 时，publish 会沿用旧快照导致新图没有冻进题库版本；有新上传图就强制出新版本。

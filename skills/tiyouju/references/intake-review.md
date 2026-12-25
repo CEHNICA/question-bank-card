@@ -39,7 +39,7 @@
   1. **脏图/手写污染明显**且当前助手具备修图能力：简短询问是否需要按 [配图清稿](figure-restoration.md) 只对脏图做白底清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，已入库题需用户确认后再写回）。
   2. **合订卷/多段编号或 `needs_grouping`**：文字 PDF 检测到多段编号时，`structure.suggested_scopes` 会保留分段边界；若是多份资料需拆分，交给用户在软件中拆分。
   3. **需要云解析但未获本次授权，或缺少必要密钥**：说明缺失项及软件内填写位置（不索要、不代填密钥）。
-  4. **涉及覆盖人工已通过题、已入库题或删除/撤回等破坏性动作**：已入库题一律走 `propose_question_change` 或 `solutions import`，不直接改写。
+  4. **涉及覆盖人工已通过题、已入库题或删除/撤回等动作**：助手拥有完整权限，可按用户本次授权直接处理；已入库题改题面/选项/配图/答案解析用 `edit-library`（或 MCP `edit_library_question`）或走 `propose` + `workbench --accept`；批量写入标准答案解析优先 `solutions import --dry-run` 预览；永久删除和批量撤回前先核对目标清单并告知用户。
 
 ## 普通试卷：先判断资料类型，再按题号一次切完
 
@@ -112,13 +112,13 @@ tiyouju publish latest
 
 ## 和老师一起干活
 
-助手可以领活、交提案。用户会在题库页里看到一块「助手工作台」，上面列着助手交上来的待核对改动、谁在干活、采纳和不采纳各多少次；用户在那块里点「采纳」或「不采纳」。
+助手拥有完整题库权限：可直接改已入库题、处理待处理提案（`workbench` / `read_workbench`）、审核入库、撤回、恢复和永久删除。所有写操作记录真实操作者（`--agent`/`by`），AI 来源保持 AI 标识；现行 Eagle 界面没有独立「助手工作台」入口，不要指引用户去旧页面，提案在助手对话里用 `workbench` 处理。
 
 - 还没入库的题照旧走 `fix` 流程，那本来就是导入流程，用户会逐题核对原卷。
-- 已经入库的题**题面勘误**用 `propose` 交提案，不要直接 `fix`；若只提议修改 `answer`/`analysis`，用户在工作台点采纳会直接写入版本化解析层，不会把源题卡打回待核对。
-- **严禁用 `propose` 批量灌整本答案书**。将已有标准答案书/官方解析批量写入正式题库，一律先在本地整理映射 JSON，用 `tiyouju solutions import --file <json> --dry-run` 干跑预览并由用户抽查 5–10 题（确保单选/多选/填空/判断题填好 `answer` 而非全塞进 `analysis`），确认无误后再正式写入（直写版本化解析层，保护已有解析且支持 `tiyouju solutions undo` 整批撤销）。
+- 已入库题的题面/选项/题型/配图/原卷范围/答案解析可直接用 `edit-library`（MCP `edit_library_question`）修改并生成新版本；题面类改动会回黄卡并留提醒，回复时请用户对照原卷核对。也可选用 `propose` 交提案，再用 `workbench --accept/--reject`（或 MCP `decide_workbench_proposal` / `decide_workbench_batch`）处理；纯答案解析提案采纳时直接写入版本化解析层、不打回黄卡。
+- **严禁用 `propose` 批量灌整本答案书**。批量写入标准答案解析用 `tiyouju solutions import --file <json> --dry-run` 干跑预览并抽查确认（确保单选/多选/填空/判断题填好 `answer` 而非全塞进 `analysis`），确认无误后再正式写入（直写版本化解析层，保护已有解析且支持 `tiyouju solutions undo` 整批撤销）。
 - 领活用 `claim`，干不完用 `release`。租约 30 分钟，助手断了活自动回池。
 - 动手前先 `whereami` 问一句用户在哪儿；用户正在改的题绕开。
-- 不做无人值守自动通过，不自动入库，不删题，不撤回入库。
+- 撤回/恢复/永久删除用 `withdraw`、`library-trash`、`restore`、`purge --confirm`（MCP 同名工具）；永久删除不可恢复，确认目标后再执行。
 
 命令与字段见 [references/commands.md](commands.md) 的「助手和老师一起干活」一节。

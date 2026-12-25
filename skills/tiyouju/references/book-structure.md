@@ -45,4 +45,4 @@ python "<本技能目录>\scripts\book_structure_snapshot.py" --paper <完整资
 
 新资料推荐优先以 `--scan-only`（如 `tiyouju upload <书.pdf> --book --parse-mode mineru --scan-only --wait`）仅扫描版面块后由助手通过 `tiyouju blocks` + `tiyouju pages --grid` 自主切分并通过 `tiyouju cut` 一次按章节 `group_title` 与 `section` 落库。
 
-对已有题卡执行重切时，可用 `tiyouju cut <paper> --file <json> --replace-scope page|group`（按页或按题组替换未核对草稿），并可在需要时用 `tiyouju layout undo <paper>` 整批撤销该次切题布局变更；后端强制跳过任何 `approved=True`、`edited=True` 或存在在用 `PublishedQuestion` 的题卡，绝不覆盖人工成果。若需改已入库题面的正文，仍须走 `tiyouju propose` 提案。执行后核对实际题数、来源范围、既有人工内容和审核／发布状态，区分“候选已生成、范围已应用、文字已核对、已入库”四种结果。
+对已有题卡执行重切时，可用 `tiyouju cut <paper> --file <json> --replace-scope page|group`（按页或按题组替换未核对草稿），并可在需要时用 `tiyouju layout undo <paper>` 整批撤销该次切题布局变更；后端强制跳过任何 `approved=True`、`edited=True` 或存在在用 `PublishedQuestion` 的题卡，绝不覆盖人工成果。若需改已入库题面的正文，可直接走 `tiyouju edit-library <入库UUID> --stem …`（或 MCP `edit_library_question`），也可选用 `tiyouju propose` 交提案后再 `workbench --accept`。执行后核对实际题数、来源范围、既有人工内容和审核／发布状态，区分“候选已生成、范围已应用、文字已核对、已入库”四种结果。

@@ -37,17 +37,18 @@
 - 教材／教辅只要题目、题卡混入讲解、需要按全书重复结构重新提取：读 [教辅结构提取](book-structure.md)。其中的只读快照脚本可导出指定资料详情与原页，供助手归纳章节和题目循环。
 - 先交候选、再按已确认范围替换；当前 CLI/MCP 没有通用的整书原子替换命令。题面提案不支持原卷范围，不能把提案完成说成范围已替换。
 
-## 红线：不能做的事
+## 行为边界与操作记录
 
-这些边界在任何情况下都不变，**先看清楚再动手**：
+助手已获得题库完整操作权限，可以直接读、改、审核、入库、撤回、恢复和删除；边界在于**记录真实操作者、尊重用户授权范围、不做不可逆操作前不确认**，**先看清楚再动手**：
 
-- **已入库的题不能直接改字**。改动先交成提案（`propose`），题面一个字不动，等用户在题库页「助手工作台」点「采纳」；采纳后题卡改动并回到「待核对」，用户对照原卷点通过，题库才更新。不采纳也要记下，同一个助手下次不要提一样的改法。
-- **助手没有删除题卡、撤回入库、改标签目录、无人值守自动通过并入库的权限**。助手交上来的东西一律先落到「待核对」，由人点头。
+- **已入库的题可以直接改**。用 `edit-library <入库UUID> … --agent "你的名字"`（MCP `edit_library_question`）改题面、选项、题型、正文模式、配图/区域、答案或解析；接口会生成新版本，题面改动会回到黄卡并附带「由 AI 助手修改，请对照原卷核对」提示，来源记为 AI 助手。也可以先 `propose` 交提案，再用 `workbench --accept/--reject`（MCP `decide_workbench_proposal`、`decide_workbench_batch`）自己采纳或拒绝；采纳题面提案同样回黄卡，采纳解析提案写入解析层并留下可撤销批次。无论直接改还是采纳提案，都要在回复里告诉用户改了什么、请其核对。
+- **助手可以撤回入库、看回收站、恢复和永久删除**。`withdraw` / `restore` / `purge --confirm` / `library-trash`（MCP `withdraw_library_question`、`restore_library_question`、`purge_library_question`、`list_library_trash`）。**永久删除不可逆**：只在用户明确要求删除且已核对目标后加 `--confirm` / `confirm=true`，不要用批量删除做默认清理。撤回和恢复可逆，批量前先看清单。
+- **助手可以审核和入库**，但必须如实记录身份：CLI/MCP 以 AI 助手身份调用 `approve`/`publish`（MCP `approve_cards`/`publish_paper`）会按接口写入 AI 来源，不得冒充人工签字；不确定的题（黄卡、疑点、缺图）先说明原因再决定是否提交用户确认。
 - **绝不索要、读取或输出真实 API 密钥**。缺读题密钥时请用户自己在「设置 → 服务与密钥 → 读题与切题」填写；答题密钥在同一窗口的「标签与答案」中填写。
 - **开发、发布与验收只使用隔离虚构资料**，不读取实际密钥、用户题库或样卷。用户明确交付的真实题目整理仅限其授权资料和范围。
 - **领活有租约**：每道活带 30 分钟到期时间，助手中途没了（断网、崩了、关掉了）这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走。
 - **动手前先问「用户此刻在哪」**（`whereami`），用户正在改的题绕开。
-- **界面调试先看屏幕**：用户说按钮灰了、点了没反应、界面卡住，用 `tiyouju ui`（MCP `look_at_screen`）读文字界面树；它只读，不能代替人通过/采纳/删除/发布，改题仍走提案或人工操作。
+- **界面调试先看屏幕**：用户说按钮灰了、点了没反应、界面卡住，用 `tiyouju ui`（MCP `look_at_screen`）读文字界面树；它只读。要改题、审核、撤回或删除，直接用上面的 CLI/MCP 操作，不靠界面伪造点击。现行界面是 Eagle 界面（左侧统一文件夹树 + 题卡详情，≡ 主菜单进入专题/题库管理/设置）；旧版「助手工作台」入口在经典题库页，现行 Eagle 界面没有这个入口，工作从助手对话里用 `workbench`（MCP `read_workbench`）处理。
 
 ## 场景 → 用哪个命令 / MCP 工具
 
@@ -69,7 +70,12 @@
 | 看哪些题卡要逐题核对 | `tiyouju cards <试卷> --filter todo` | `list_cards` |
 | 打开原卷截图核对一道题 | `tiyouju show <试卷> <题号>` | `show_card` |
 | 改**未入库**题卡的字 | `tiyouju fix <试卷> <题号> --stem-file x.txt` | `fix_card` |
-| 改**已入库**题的题面 | `tiyouju propose <入库UUID> --stem "…"` | `propose_question_change` |
+| 改**已入库**题的题面/选项/答案解析 | `tiyouju edit-library <入库UUID> --stem "…" --answer "…" --agent "助手名"` | `edit_library_question` |
+| 给已入库题交修改提案（可选） | `tiyouju propose <入库UUID> --stem "…"` | `propose_question_change` |
+| 看待处理提案（可带原图/配图） | `tiyouju workbench --images --json` | `read_workbench(include_images=true)` |
+| 采纳 / 拒绝一条提案 | `tiyouju workbench --accept <提案ID> --agent "助手名"` / `--reject <提案ID> --reason "…"` | `decide_workbench_proposal` |
+| 批量采纳 / 拒绝提案 | `tiyouju workbench --accept-all --agent "助手名"` / `--reject-all`（`--clear` 同义） | `decide_workbench_batch` |
+| 撤回入库 / 查看回收站 / 恢复 / 永久删除 | `tiyouju withdraw <题>` / `library-trash` / `restore <题>` / `purge <题> --confirm --agent "助手名"` | `withdraw_library_question` / `list_library_trash` / `restore_library_question` / `purge_library_question` |
 | 批量导入整本答案书 / 官方解析 | `tiyouju solutions import --file x.json --dry-run` | `import_solutions` |
 | 配图归属 | `tiyouju figures <试卷> <题号> --use 1` | `set_figures` |
 | 核对无误打勾 | `tiyouju approve <试卷> <题号>` | `approve_cards` |
@@ -87,7 +93,7 @@
 
 **最容易用错的几条**：
 
-- 已入库的题**别用 `fix`**，用 `propose` 交提案（`fix` 改的是未入库的草稿，用在已入库题上会绕开用户的审核链）。
+- 已入库的题**别用 `fix`**：`fix` 改的是未入库草稿；改已入库题用 `edit-library`（直接改，生成新版本）或 `propose` + `workbench --accept`（提案流程）。
 - 批量灌整本答案书**别用 `propose` 循环**，用 `solutions import`，并且**先 `--dry-run` 干跑 + 抽样 5–10 题请用户确认**。
 - 一本书里题号会重复，这时用 `#题卡编号`（`cards` 会列出来）。
 - 客观题/填空题的**最终结果要写进 `answer`**，过程写进 `analysis`；全塞进 `analysis` 会变成「只有解析没有答案」。
