@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -200,19 +201,28 @@ def _checksum_for_installer(text: str) -> str:
 
 
 def _backup_database() -> None:
-    """升级安装前对主库做 SQLite 在线备份（合并 WAL 并校验完整性，禁止直接拷贝单文件）。"""
-    from . import sqlite_safety
+    """升级安装前对主库做 SQLite 在线备份（合并 WAL 并校验完整性，禁止直接拷贝单文件）。
+
+    与启动迁移前的备份共用同一套保留上限（见 core.auto_backups），备份前先检查磁盘
+    剩余空间；空间不足时抛出带明确提示的 UpdateError，不把用户磁盘写满。
+    """
+    from . import auto_backups, sqlite_safety
 
     database = Path(settings.DATABASES["default"]["NAME"])
     if not database.is_file():
         return
-    folder = database.parent / "backups"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = auto_backups.backup_folder(database)
+    try:
+        auto_backups.check_backup_space(database, folder, action="更新前备份题库")
+    except auto_backups.BackupSpaceError as exc:
+        raise UpdateError(str(exc)) from exc
     destination = folder / f"before-update-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
-    sqlite_safety.online_sqlite_backup(database, destination)
-    old_snapshots = sorted(folder.glob("before-*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for stale in old_snapshots[3:]:
-        stale.unlink(missing_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        sqlite_safety.online_sqlite_backup(database, destination)
+    except (OSError, sqlite3.Error) as exc:
+        raise UpdateError("备份本地题库失败，更新已取消。请检查磁盘剩余空间后再试。") from exc
+    auto_backups.prune_auto_backups(folder)
 
 
 _START_LOCK = threading.Lock()
@@ -603,7 +613,12 @@ def _install_ready() -> None:
         raise UpdateError("已下载的安装包不存在或已变更，请重新下载。")
     if os.name != "nt":
         raise UpdateError("自动安装只支持 Windows。")
-    _set_progress(status="backing_up", stage_label="正在备份本地题库，请稍候…")
+    from . import auto_backups
+
+    database = Path(settings.DATABASES["default"]["NAME"])
+    backup_size = auto_backups.database_disk_size(database) if database.is_file() else 0
+    size_note = f"（约 {auto_backups.format_size(backup_size)}）" if backup_size > 0 else ""
+    _set_progress(status="backing_up", stage_label=f"正在备份本地题库{size_note}，请稍候…")
     _backup_database()
     _set_progress(status="launching", stage_label="题库已备份，正在启动安装程序…")
     try:

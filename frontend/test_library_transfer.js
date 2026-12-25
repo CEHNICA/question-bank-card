@@ -51,6 +51,8 @@ function boot({ inspect = {}, merge = {}, records = { records: [] }, exportBody 
   restoreInspect = null,
   restoreRun = null,
   restoreDelete = null,
+  upgradeBackups = { items: [], max_keep: 2, total_size: 0, current_db_size: 4 * 1024 * 1024 },
+  upgradeBackupsClean = null,
 } = {}) {
   const dom = makeDom();
   const calls = [];
@@ -73,6 +75,8 @@ function boot({ inspect = {}, merge = {}, records = { records: [] }, exportBody 
       if (url === "/api/backup/restore-points/inspect") return { ok: true, json: async () => (restoreInspect || {}) };
       if (url === "/api/backup/restore-points/restore") return { ok: true, json: async () => (restoreRun || restorePoints) };
       if (url === "/api/backup/restore-points/delete") return { ok: true, json: async () => (restoreDelete || restorePoints) };
+      if (url === "/api/backup/upgrade-backups") return { ok: true, json: async () => upgradeBackups };
+      if (url === "/api/backup/upgrade-backups/clean") return { ok: true, json: async () => (upgradeBackupsClean || upgradeBackups) };
       return { ok: false, json: async () => ({ error: "不该到这里" }) };
     },
     setTimeout, clearTimeout, console,
@@ -361,6 +365,43 @@ assert.match(html, /<script src="\/static\/library-transfer\.js" defer><\/script
   await confirmDel.listeners.click[0]();
   assert.equal(calls.filter((call) => call.url === "/api/backup/restore-points/delete").length, 1);
   assert.match(dom.document.getElementById("transferStatusrestore").textContent, /已删除还原点/);
+}
+
+// 12. 更新与迁移自动备份：展示份数/占用/时间，并能一键清理旧备份（只保留最新 1 份）。
+{
+  const now = new Date();
+  const newer = { name: "pre-migrate-20261223-120000-abcdef12.sqlite3", kind: "migrate", size: 12 * 1024 * 1024, created_at: now.toISOString() };
+  const older = { name: "before-update-20261220-080000.sqlite3", kind: "update", size: 10 * 1024 * 1024, created_at: new Date(now.getTime() - 3 * 86400_000).toISOString() };
+  const upgradeBackups = { items: [newer, older], count: 2, max_keep: 2, total_size: newer.size + older.size, current_db_size: 12 * 1024 * 1024 };
+  const upgradeBackupsClean = { items: [newer], count: 1, max_keep: 2, total_size: newer.size, current_db_size: 12 * 1024 * 1024, cleaned: 1, freed_bytes: older.size };
+  const { dom, calls, window } = boot({ upgradeBackups, upgradeBackupsClean });
+  window.LibraryTransfer.mount(dom.document.getElementById("transferSettingsMount"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const whole = text(dom.document.getElementById("transferSettingsMount"));
+  assert.match(whole, /更新与迁移备份/, "应显示更新与迁移备份区块");
+  const backupBox = dom.document.getElementById("transferUpgradeBackups");
+  const backupText = text(backupBox);
+  assert.match(backupText, /已保留 2 \/ 2 份更新与迁移备份/, "应说明份数与共用上限");
+  assert.match(backupText, /更新前自动备份/);
+  assert.match(backupText, /迁移前自动备份/);
+  assert.match(backupText, /12\.0 MB/);
+  assert.equal(calls.filter((call) => call.url === "/api/backup/upgrade-backups").length, 1);
+  const clean = find(backupBox, "清理旧备份（保留最新 1 份）");
+  assert.ok(clean, "超过 1 份时应能清理旧备份");
+  await clean.listeners.click[0]();
+  const cleanCall = calls.find((call) => call.url === "/api/backup/upgrade-backups/clean");
+  assert.ok(cleanCall, "应调用清理接口");
+  assert.equal(cleanCall.options.method, "POST");
+  assert.equal(cleanCall.options.headers["X-QB-Request"], "1");
+  assert.match(dom.document.getElementById("transferStatusauto").textContent, /已清理 1 份旧备份，释放 10\.0 MB/);
+  assert.equal(find(dom.document.getElementById("transferUpgradeBackups"), "清理旧备份（保留最新 1 份）"), null, "只剩 1 份时不再显示清理按钮");
+}
+{
+  const { dom, window } = boot({ upgradeBackups: { items: [], count: 0, max_keep: 2, total_size: 0, current_db_size: 12 * 1024 * 1024 } });
+  window.LibraryTransfer.mount(dom.document.getElementById("transferSettingsMount"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(text(dom.document.getElementById("transferUpgradeBackups")), /还没有更新或迁移备份/);
+  assert.equal(find(dom.document.getElementById("transferUpgradeBackups"), "清理旧备份（保留最新 1 份）"), null);
 }
 
 console.log("设置 → 数据备份与迁移：所有断言通过");

@@ -349,10 +349,24 @@ def _run_step(args: list[str], label: str) -> None:
         raise RuntimeError(f"{label}失败：\n{result.stdout[-1800:]}")
 
 
+def _auto_backups_module():
+    """按需加载 backend/core/auto_backups（启动脚本在源码模式下不在 backend 目录里运行）。"""
+    if str(BACKEND) not in sys.path:
+        sys.path.insert(0, str(BACKEND))
+    from core import auto_backups
+
+    return auto_backups
+
+
 def _prepare() -> None:
     USER_ROOT.mkdir(parents=True, exist_ok=True)
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     RUNTIME.mkdir(parents=True, exist_ok=True)
+    # 启动时顺手收敛历史库存的更新/迁移自动备份（老版本最多会各留 3 份）。
+    try:
+        _auto_backups_module().prune_auto_backups(BACKUPS)
+    except Exception:
+        pass
     if not FROZEN:
         if not PYTHON.is_file():
             _run_step([sys.executable, "-m", "venv", str(VENV)], "首次建立运行环境")
@@ -558,20 +572,14 @@ def _backup_database_before_migrate(migration_hash: str) -> Path | None:
     database = DATABASE
     if not database.is_file():
         return None
-    BACKUPS.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = BACKUPS / f"pre-migrate-{stamp}-{migration_hash[:8]}.sqlite3"
-    with contextlib.closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)) as source, \
-            contextlib.closing(sqlite3.connect(target)) as output:
-        source.backup(output)
-    with contextlib.closing(sqlite3.connect(target)) as check:
-        if check.execute("PRAGMA quick_check").fetchone() != ("ok",):
-            target.unlink(missing_ok=True)
-            raise RuntimeError("升级前数据库备份校验失败，已停止迁移")
-    old_snapshots = sorted(BACKUPS.glob("pre-migrate-*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for stale in old_snapshots[3:]:
-        stale.unlink(missing_ok=True)
-    print(f"升级前数据库备份：{target}", flush=True)
+    auto_backups = _auto_backups_module()
+    try:
+        # 更新后紧接着的迁移会直接复用刚拍的更新前备份；否则新拍一份并统一滚动保留。
+        target = auto_backups.create_migration_backup(database, BACKUPS, migration_hash)
+    except auto_backups.BackupSpaceError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if target is not None:
+        print(f"升级前数据库备份：{target}", flush=True)
     return target
 
 

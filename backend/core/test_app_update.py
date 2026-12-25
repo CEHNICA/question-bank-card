@@ -2,18 +2,20 @@
 
 import hashlib
 import json
+import os
 import re
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlparse
 
 from django.test import SimpleTestCase, override_settings
 
-from core import app_update
+from core import app_update, auto_backups
 from core.version import APP_VERSION
 
 
@@ -338,6 +340,77 @@ class OfficialUpdateTests(SimpleTestCase):
         self.assertEqual(progress["status"], "failed")
         self.assertIn("软件将保持打开", progress["error"])
         self.assertIn("手动运行", progress["error"])
+
+    def test_update_backup_shares_limit_with_migration_backups(self):
+        folder = self.root / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for offset, name in [
+            (300, "before-update-20261220-080000.sqlite3"),
+            (200, "before-update-20261222-080000.sqlite3"),
+            (100, "pre-migrate-20261221-080000-11111111.sqlite3"),
+        ]:
+            target = folder / name
+            target.write_bytes(b"x" * 1024)
+            os.utime(target, (now - offset, now - offset))
+        manual = folder / "before-1.27.0-20261025-023315.sqlite3"
+        manual.write_bytes(b"manual")
+
+        app_update._backup_database()
+
+        names = sorted(path.name for path in folder.iterdir())
+        self.assertEqual(len([name for name in names if auto_backups.is_auto_backup_name(name)]), 2)
+        self.assertTrue(manual.is_file())
+        self.assertTrue(
+            any(name.startswith("before-update-") and name != "before-update-20261220-080000.sqlite3" for name in names)
+        )
+        self.assertIn("pre-migrate-20261221-080000-11111111.sqlite3", names)
+
+    def test_update_backup_refuses_when_disk_space_is_low(self):
+        with patch.object(
+            auto_backups.shutil, "disk_usage", return_value=SimpleNamespace(total=100, used=99, free=1024 * 1024)
+        ):
+            with self.assertRaises(app_update.UpdateError) as caught:
+                app_update._backup_database()
+        message = str(caught.exception)
+        self.assertIn("磁盘剩余空间不足", message)
+        self.assertIn("更新前备份题库", message)
+        folder = self.root / "backups"
+        self.assertEqual(list(folder.glob("before-update-*.sqlite3")) if folder.exists() else [], [])
+
+    def test_install_ready_reports_backup_size_and_cancels_when_backup_fails(self):
+        exe = self.root / "ready.exe"
+        exe.write_bytes(b"installer")
+        app_update._READY_INSTALLER = (exe, hashlib.sha256(b"installer").hexdigest(), "9.9.9")
+        seen = {}
+
+        def fake_backup():
+            seen.update(app_update.get_install_progress())
+
+        with (
+            patch.object(app_update.os, "name", "nt"),
+            patch.object(app_update, "_backup_database", side_effect=fake_backup),
+            patch.object(app_update, "_launch_detached_installer") as launch,
+        ):
+            app_update._install_ready()
+        launch.assert_called_once()
+        label = seen.get("stage_label", "")
+        self.assertIn("正在备份本地题库（约", label)
+        self.assertIn("请稍候", label)
+
+        app_update._READY_INSTALLER = (exe, hashlib.sha256(b"installer").hexdigest(), "9.9.9")
+        with (
+            patch.object(app_update.os, "name", "nt"),
+            patch.object(
+                app_update,
+                "_backup_database",
+                side_effect=app_update.UpdateError("磁盘剩余空间不足：更新前备份题库至少需要 2.00 GB"),
+            ),
+            patch.object(app_update, "_launch_detached_installer") as launch,
+        ):
+            with self.assertRaises(app_update.UpdateError):
+                app_update._install_ready()
+        launch.assert_not_called()
 
     def wait_for_update(self):
         for _ in range(250):

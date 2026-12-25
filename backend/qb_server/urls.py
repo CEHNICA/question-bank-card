@@ -297,6 +297,8 @@ urlpatterns = [
     path("api/backup/restore-points/inspect", transfer_views.restore_points_inspect_view),
     path("api/backup/restore-points/restore", transfer_views.restore_points_restore_view),
     path("api/backup/restore-points/delete", transfer_views.restore_points_delete_view),
+    path("api/backup/upgrade-backups", transfer_views.upgrade_backups_view),
+    path("api/backup/upgrade-backups/clean", transfer_views.upgrade_backups_clean_view),
     path("api/community/session", transfer_views.community_session_view),
     path("api/community/disconnect", transfer_views.community_disconnect_view),
     path("api/export-preferences/open", export_preferences.open_export_view),
