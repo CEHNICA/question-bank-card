@@ -59,7 +59,7 @@ def source_files():
     required = {"backend/core/version.py", "backend/core/library_tagging.py", "backend/core/tag_catalogue_seed.py",
                 "frontend/library.js", "frontend/library-tag-manager.js", "frontend/library-tag-map.js",
                 "frontend/library-tag-map.css", "backend/core/migrations/0027_librarytagrelation.py",
-                "tiyouju_cli.py", "tiyouju/__init__.py", "tiyouju/core.py", "tiyouju/commands.py"}
+                "tiyouju_cli.py", "tiyouju/__init__.py", "tiyouju/core.py", "tiyouju/commands/__init__.py"}
     if not required.issubset({name for name, _ in selected}):
         raise ValueError("Source snapshot would omit required hierarchy files")
     return selected
