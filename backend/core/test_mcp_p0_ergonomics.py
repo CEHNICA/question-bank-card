@@ -112,6 +112,60 @@ class McpProfileTests(TestCase):
         self.assertNotIn("旧版没有 fast_intake_paper", cli.MCP_INSTRUCTIONS)
         self.assertNotIn("设置 → 常用", cli.MCP_INSTRUCTIONS)
 
+    def test_skill_markdown_links_and_anchors_exist(self):
+        import re
+
+        def slugify(heading: str) -> str:
+            text = heading.strip().lower()
+            text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+            text = re.sub(r"[`*_~]", "", text)
+            text = re.sub(r"[^\w\u4e00-\u9fff\s-]", "", text)
+            return re.sub(r"\s", "-", text)
+
+        skill_root = ROOT / "skills" / "tiyouju"
+        md_files = sorted(skill_root.rglob("*.md"))
+        headings: dict[Path, set[str]] = {}
+        for md_file in md_files:
+            in_fence = False
+            slugs: set[str] = set()
+            for line in md_file.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                match = re.match(r"^#{1,6}\s+(.+?)\s*#*$", line)
+                if match:
+                    slugs.add(slugify(match.group(1)))
+            headings[md_file.resolve()] = slugs
+
+        broken: list[str] = []
+        for md_file in md_files:
+            rel = md_file.relative_to(skill_root).as_posix()
+            text = md_file.read_text(encoding="utf-8")
+            for match in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
+                href = match.group(1).strip()
+                if href.startswith(("http://", "https://", "mailto:")):
+                    continue
+                file_part, sep, anchor = href.partition("#")
+                target = (md_file.parent / file_part).resolve() if file_part else md_file.resolve()
+                if not target.exists():
+                    broken.append(f"{rel} -> {href} (missing file)")
+                elif sep and anchor and target in headings and anchor.lower() not in headings[target]:
+                    broken.append(f"{rel} -> {href} (missing anchor)")
+        self.assertEqual(broken, [], f"skills/tiyouju 存在断链或失效锚点：{broken}")
+
+    def test_hyphenated_primary_cli_names_keep_underscore_aliases(self):
+        parser = cli.build_parser()
+        sub = parser._subparsers._group_actions[0]  # noqa: SLF001
+        primary_help_metavars = [action.dest for action in sub._choices_actions]  # noqa: SLF001
+        self.assertIn("figure-layout", primary_help_metavars)
+        self.assertIn("layout-check", primary_help_metavars)
+        self.assertNotIn("figure_layout", primary_help_metavars)
+        self.assertNotIn("layout_check", primary_help_metavars)
+        self.assertIs(sub.choices["figure-layout"], sub.choices["figure_layout"])
+        self.assertIs(sub.choices["layout-check"], sub.choices["layout_check"])
+
 
 class WaitForStatusTests(TestCase):
     def test_wait_for_includes_remaining_source_image_and_stall_fields(self):

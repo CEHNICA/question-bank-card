@@ -167,10 +167,10 @@ SHOWERS = {
     "figures_export": show_figures_export,
     "figures-apply": show_figures_apply,
     "figures_apply": show_figures_apply,
-    "figure_layout": show_figure_layout,
     "figure-layout": show_figure_layout,
-    "layout_check": show_layout_check,
+    "figure_layout": show_figure_layout,
     "layout-check": show_layout_check,
+    "layout_check": show_layout_check,
     "approve": show_approve,
     "publish": show_publish,
     "unapprove": show_unapprove,
@@ -568,8 +568,8 @@ def build_parser() -> argparse.ArgumentParser:
     fig_apply.add_argument("--apply", action="store_true", help="真正写入题库（会生成题目新版本并保留旧版本）")
 
     fig_layout = sub.add_parser(
-        "figure_layout",
-        aliases=["figure-layout"],
+        "figure-layout",
+        aliases=["figure_layout"],
         parents=[common],
         help="只读查看一道题当前每张配图的版式（宽/排法/对齐/锚点/同行/编号/图注）",
     )
@@ -577,8 +577,8 @@ def build_parser() -> argparse.ArgumentParser:
     fig_layout.add_argument("card")
 
     layout_chk = sub.add_parser(
-        "layout_check",
-        aliases=["layout-check"],
+        "layout-check",
+        aliases=["layout_check"],
         parents=[common],
         help="配图排版自检：检查环绕降级、栏宽占比、剩余文字宽度、跨页风险与 A3 双栏冲突并给出建议",
     )
@@ -1078,10 +1078,10 @@ COMMANDS = {
     "figures_export": cmd_figures_export,
     "figures-apply": cmd_figures_apply,
     "figures_apply": cmd_figures_apply,
-    "figure_layout": cmd_figure_layout,
     "figure-layout": cmd_figure_layout,
-    "layout_check": cmd_layout_check,
+    "figure_layout": cmd_figure_layout,
     "layout-check": cmd_layout_check,
+    "layout_check": cmd_layout_check,
     "approve": cmd_approve,
     "unapprove": cmd_unapprove,
     "reread": cmd_reread,

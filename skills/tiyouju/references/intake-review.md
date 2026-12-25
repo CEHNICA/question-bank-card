@@ -35,7 +35,7 @@
 - **默认不触发云解析**：`upload` 默认本地优先；如果用户只想先把 PDF/Word/扫描件收进原卷档案日后再抽题，直接用 `tiyouju upload <文件> --archive-only`（MCP `upload_paper(archive_only=true)`），跳过切题与识读队列立即就绪。
 - **默认不清稿、不改正式题库**：电子文字卷和干净扫描卷默认保留原图、不主动清稿；草稿批量修正统一用 `tiyouju batch-fix <试卷> --file <json>`（MCP `batch_fix_cards`），自动保护已入库题。
 - **只在真正遇到以下例外时才暂停向用户确认**：
-  1. **脏图/手写污染明显**且当前助手具备修图能力：简短询问是否需要按 [配图清稿](figure-restoration.md) 只对脏图做白底清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，已入库题需用户确认后再写回）。
+  1. **脏图/手写污染明显**且当前助手具备修图能力：简短询问是否需要按 [配图清稿](figure-restoration.md) 只对脏图做白底清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，或用 `edit-library`，均生成新版本并保留旧版本与原图）。
   2. **合订卷/多段编号或 `needs_grouping`**：文字 PDF 检测到多段编号时，`structure.suggested_scopes` 会保留分段边界；若是多份资料需拆分，交给用户在软件中拆分。
   3. **需要云解析但未获本次授权，或缺少必要密钥**：说明缺失项及软件内填写位置（不索要、不代填密钥）。
   4. **涉及覆盖人工已通过题、已入库题或删除/撤回等动作**：助手拥有完整权限，可按用户本次授权直接处理；已入库题改题面/选项/配图/答案解析用 `edit-library`（或 MCP `edit_library_question`）或走 `propose` + `workbench --accept`；批量写入标准答案解析优先 `solutions import --dry-run` 预览；永久删除和批量撤回前先核对目标清单并告知用户。
@@ -64,7 +64,7 @@ tiyouju publish latest
 ```
 
 - 每道题必须实际打开原卷截图核对，绿卡也不例外；不能仅凭识读一致或命令成功就通过。
-- AI 通过与人工通过分开记录。人工通过的题不自行改动或撤销；用户明确授权修改才使用 `--force`。只撤销自己 AI 打的勾。
+- AI 通过与人工通过分开记录。草稿阶段改人工通过题需传 `--force`（`unapprove` 仅撤销 AI 打的勾）；已入库题按授权可直接用 `edit-library` 修改并如实记录 AI 来源。
 - 撤回/恢复/永久删除已入库题可用 `withdraw` / `library-trash` / `restore` / `purge --confirm`（永久删除须确认目标）。截图范围不对可用 `layout regions`（MCP `edit_question_layout`）调整；配图候选或字迹不清时说明题号和原因，不猜答案、不硬选配图。
 - 不索要、不代填密钥。缺读题密钥时请用户自己在“设置 → API 配置 → 切题与读题”填写；答题密钥在同一窗口的“标签与答案”中填写。第三方额度、费用、有效期以当前账户规则为准。
 - 更改读题方式先取得用户选择；`config --reader assistant` 用于助手读题。自动云解析仍需配置服务。
@@ -87,7 +87,7 @@ tiyouju publish latest
    - `tiyouju pages <paper> --pages 0-3 --grid`：导出高清原页 JPG（`--grid` 在副本上叠加 `0–1000` 归一化坐标网格，不污染原页缓存）。
    - `tiyouju blocks <paper> --pages 0-3 --json`：直接获取 MinerU 或本地文字 PDF 的块序号、`type`、`bbox`、文字及 `table_markdown`，结合视觉观察归纳本题集的切题边界（跳过思路/答案/引言区）。
 3. **双轨批量落库（`tiyouju cut` / `cut_questions`）**：
-   - **直录轨（跳过内置 OCR）**：若助手已直接从原页图/块看清题面，传入 `stem`（及可选 `options`/`answer`/`analysis`/`figures`/`section`/`group_title`），题卡直接落库为 `body_mode="text"`、`text_source="assistant"`、`edited=True`、`state="yellow"`（绝不自动打勾或入库），绕过内置读题队列。若原卷已有 MinerU 或本地文字版面块，建议加 `--snap-blocks`（MCP `snap_blocks=true`）：助手只需提供大概坐标框与文字，后端纯本机自动把题框与配图吸附到高精度版面块上（不重调模型改写文字）。
+   - **直录轨（跳过内置 OCR）**：若助手已直接从原页图/块看清题面，传入 `stem`（及可选 `options`/`answer`/`analysis`/`figures`/`section`/`group_title`），题卡直接落库为 `body_mode="text"`、`text_source="assistant"`、`edited=True`、`state="yellow"`（`cut` 本身不自动打勾或入库，核对完成后由助手按需执行 `approve` / `publish`），绕过内置读题队列。若原卷已有 MinerU 或本地文字版面块，建议加 `--snap-blocks`（MCP `snap_blocks=true`）：助手只需提供大概坐标框与文字，后端纯本机自动把题框与配图吸附到高精度版面块上（不重调模型改写文字）。
    - **切图轨（可选回交内置 OCR）**：若只让助手切框、希望交给软件内置模型读文字，不传 `stem` 即可落库为 `body_mode="source_image"`，随后调用 `tiyouju read-cuts <paper>` 提交内置看题队列。
 4. **局部调整、安全重切与撤销**：
    - 局部微调使用 `tiyouju layout <regions|renumber|split|merge|undo>`。

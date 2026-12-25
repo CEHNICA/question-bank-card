@@ -231,10 +231,10 @@ tiyouju workbench --images --json
 tiyouju workbench --accept <提案ID> --agent 豆包 --json
 tiyouju workbench --accept-all --agent 豆包 --json
 tiyouju workbench --reject-all --from-agent 海鸥 --reason "改走批量解析导入" --agent 豆包 --json
-tiyouju withdraw <入库UUID> --agent 豆包 --json
+tiyouju withdraw <入库UUID> --json
 tiyouju library-trash --summary --json
-tiyouju restore <入库UUID> --agent 豆包 --json
-tiyouju purge <入库UUID> --confirm --agent 豆包 --json
+tiyouju restore <入库UUID> --json
+tiyouju purge <入库UUID> --confirm --json
 tiyouju solutions import --file answers.json --dry-run --agent 豆包 --json
 tiyouju solutions import --file answers.json --note "必修第一册" --agent 豆包 --json
 tiyouju solutions batches --json
@@ -246,7 +246,7 @@ tiyouju whereami --json
 - `edit-library` 直接修改已入库题并立即生成新版本生效，可改题面、选项、题型、正文模式、配图/原卷范围（用 `--file` 补丁 JSON）以及 `answer`/`analysis`（写入版本化解析层）。`--agent` 如实记 AI 来源（未改配图时不覆盖原有人工配图审核记录）。
 - `propose` 是**可选**的提案通道：给已入库题交一份**单题**勘误提案，原题不动，等 `workbench --accept` 采纳后生效。采纳纯答案/解析提案时直接写入版本化解析层并留下可撤销批次；采纳题面提案默认直接 AI 审核通过并发布新版本生效（需要仅改草稿时可加 `--no-publish`）。同一个助手重复提一模一样的改法会被拒并带回理由。
 - `workbench` 读待处理提案：返回全库真实待核对总数（不被截断）、按助手/类型汇总、谁在干活、采纳/不采纳次数、用户此刻在哪；`--images` 附带每条提案对应题目的本机原图/配图路径。单条用 `--accept <提案ID>` / `--reject <提案ID>`，批量用 `--accept-all` / `--reject-all`（`--clear` 同义）并可配 `--scope`/`--from-agent`/`--reason`；`--dry-run` 只预览不写入。
-- `withdraw` / `library-trash` / `restore` / `purge` 覆盖撤回、查看回收站、恢复、永久删除；`purge` 必须 `--confirm` 且不可恢复，不要用它做默认清理。
+- `withdraw` / `library-trash` / `restore` / `purge` 覆盖撤回、查看回收站、恢复、永久删除；`purge` 必须 `--confirm` 且不可恢复，不要用它做默认清理（注：当前后端接口暂不记录这三个动作的 `--agent` 操作者字段）。
 - `solutions import` 用于**批量写入整本标准答案书/官方解析**（每次最多 500 条，支持 UUID 或 `Q-xxxxxxxx` 短码）。严禁用 `propose` 循环提交几百条答案提案。务必先加 `--dry-run` 预检并抽样请老师确认：单选/多选/填空/判断题要把最终结果写入 `answer` 字段、过程写入 `analysis` 字段，切勿全塞进 `analysis` 导致“仅解析无答案”。默认 `--overwrite` 关闭以保护已有人工解析；入错可随时用 `solutions undo` 整批撤销（自动跳过老师后续手工改过的题）。
 - 题卡后来改过、还没重新入库，或题库里的版本已经变了，旧提案就作废；用 `edit-library` 或按现在版本重新处理。
 - `whereami` 问一句：用户此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决。**用户正在改的题别去碰（不领活、不覆盖其未保存改动）。**
@@ -332,7 +332,7 @@ tiyouju folders undo --json
 
 ## 配图版式与排版自检闭环（录题 → 挂图定版 → 自检 → 回调 → 提交）
 
-录题时可一次把配图尺寸、排法、对齐、题干锚点、同行分组与图题编号设好，并用 `layout_check` 自检收敛，避免回桌面端逐题手调：
+录题时可一次把配图尺寸、排法、对齐、题干锚点、同行分组与图题编号设好，并用 `layout-check` 自检收敛，避免回桌面端逐题手调：
 
 ```bash
 # 1. 挂图并设版式（宽度支持 mm 或栏宽百分比；--after 须精确命中题干原文，否则报错并返回前 5 条候选）
@@ -348,7 +348,7 @@ tiyouju figure-layout latest 9 --json
 
 # 3. 排版自检（默认 A4 单栏；A3 双栏加 --paper a3 --columns 2；兼容别名 layout_check）
 tiyouju layout-check latest --cards 9 --paper a4 --columns 1 --json
-# 若某图返回 wrap_downgraded=true，按 suggestion 缩小 width 或改 mode=block 后再次 layout_check，直到 ok=true
+# 若某图返回 wrap_downgraded=true，按 suggestion 缩小 width 或改 mode=block 后再次 layout-check，直到 ok=true
 
 # 4. 整卷批量排版与整批撤销（单条非法不影响其余条目，返回 operation_id）
 tiyouju figures latest --from-file layout.json --json
