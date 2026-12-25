@@ -1,6 +1,6 @@
 ---
 name: tiyouju
-description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及在关联 OneNote 写入和排版解答、批改手写步骤；显式要求审代码或介绍项目时先按该要求工作。
+description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及在关联 OneNote 写入和排版解答、批改手写步骤；显式要求审代码或介绍项目时先按该要求工作。Use this skill when 用户提到 题有据、题库、题卡、录题、题面公式、LaTeX 渲染、公式没排出来、方程组写成 LaTeX、视频找题、从课程视频找题、这题在第几秒、题目定位、OneNote 批改。
 ---
 
 ## 按任务读取
@@ -28,5 +28,7 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 - 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表，或让豆包等 Agent 批量处理一个题库文件夹或一道题的配图并替换时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题；模板自带**摆正纠偏**（照片斜拍也能把数学图拉正，斜二测立体图保持原斜视画法）；批量用 `figures-export` 导出 → Agent 处理并放进 `清稿/` → `figure_compare.py` 出对照 → 默认先 `figures-apply` 预览，用户确认后才加 `--apply` 写回题库（单题也可继续用 `figures --replace-figure`）。
 - **豆包端到端成卷（拍照 → 清稿 → 入库 → 组卷 → 直接导出 PDF/Word，无需打开软件界面）：** 见 [豆包成卷流程](references/paper-export.md) 或直接 `tiyouju skill --topic export`。组卷后用 `tiyouju export --draft <草稿ID> --formats pdf docx --out <目录>`（MCP `export_paper`）直接导出；公式由服务端自动排版，`--formats split` 出题目卷+答案卷 ZIP，`--out` 可给目录或单个文件路径。不需要打开预览，也不要在回复里让用户「自己去软件点导出」。
 - 快速结构化试卷（整页直出：块引导单遍 + 规则后处理 + 黄卡局部放大重读，4 页 19 题约 2–4 分钟，返回带疑点的待核对题卡）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。
+- 题面里的公式要按板书还原成 LaTeX（方程组用 `cases`、矩阵用矩阵环境、分式根式上下标照抄结构）时，见 [题面公式](references/latex-math.md)；落库前跑 `scripts\check_latex_stem.py` 校验。用户说「公式没排出来」「题面公式」也按该页处理。
+- 要从课程视频里挑题、定位题目出现的秒数、录某一集时，见 [课程视频找题](references/video-question-mining.md)（六步法 + `scripts\` 下的找题脚本）。
 - 外部助手接管与教辅结构提取见 [教辅结构](references/book-structure.md)。
 - 目录整理、统计查重、组卷和备份见 [题库操作](references/library-operations.md)。参数与 MCP 工具见 [命令手册](references/commands.md)。
