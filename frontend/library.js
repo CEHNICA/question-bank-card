@@ -2601,7 +2601,7 @@
     const parsed = () => (window.QBTextbookToc?.parse(area.value) || { roots: [], count: 0, ignored: 0 });
     const update = () => tocRenderPreview(preview, parsed());
     area.addEventListener("input", update);
-    body.append(node("p", "helper", "认得这几种写法：「第一章 集合」「1.1 集合的含义」「（一）集合的含义」，以及前面的缩进。"),
+    body.append(node("p", "helper", "认得这些写法：「第一章 集合」「1 探索勾股定理」「1.1 集合的含义」「（一）集合的含义」。"),
       area, preview);
     const footer = node("footer", "tag-picker-foot"), status = node("span", "helper", "还没贴目录。"),
       cancel = node("button", "button", "取消"), apply = node("button", "button button-primary", "建好这份目录");

@@ -8,11 +8,15 @@
 // 认得这些写法：
 //   第一章 集合 / 第1章 集合 / 第一节 集合   → 章（一级）
 //   1.1 集合的含义 / 1.1.2 外集              → 按点号数分级（1.1 是二级，1.1.2 是三级）
+//   章下面「1 探索勾股定理」「1、…」         → 节（比上一行深一级，同级编号是兄弟）
 //   一、集合的含义 / （一）集合的含义          → 「（一）」「（二）」是兄弟，各深一级
 (function (root) {
   const CHAPTER = /^\s*第\s*[0-9０-９一二三四五六七八九十百千零〇两]+\s*[章講讲编篇部]/;
   const SECTION = /^\s*第\s*[0-9０-９一二三四五六七八九十百千零〇两]+\s*[节節回]/;
   const DOTTED = /^\s*(\d+(?:[.．]\d+)+)/;
+  // 常见的教材目录写法：「第一章 勾股定理」下面直接写「1 探索勾股定理」「1、…」。
+  // 只认 1–2 位数字，避免把「2024 年…」这类年份行当成节。
+  const PLAIN_NUMBER = /^\s*\d{1,2}\s*(?:[、.．]\s*)?[^\d\s]/;
   const BRACKET = /^\s*[（(]\s*[0-9０-９一二三四五六七八九十]+\s*[)）]/;
   const CHINESE = /^\s*[一二三四五六七八九十]+\s*[、.．]/;
 
@@ -25,6 +29,7 @@
     if (SECTION.test(text)) return { level: 1, family: "chapter" };
     const dotted = DOTTED.exec(text);
     if (dotted) return { level: dotted[1].split(/[.．]/).length - 1, family: "dotted" };
+    if (PLAIN_NUMBER.test(text)) return { level: family === "plain" ? previous : previous + 1, family: "plain" };
     if (BRACKET.test(text)) return { level: family === "bracket" ? previous : previous + 1, family: "bracket" };
     if (CHINESE.test(text)) return { level: family === "chinese" ? previous : previous + 1, family: "chinese" };
     return { level: previous, family };
