@@ -44,19 +44,20 @@ def eol(path: Path) -> str:
 
 def main() -> int:
     risky = []
-    for script in sorted(TOOLS.glob("mutation_check_*.py")):
+    for script in sorted(TOOLS.rglob("mutation_check_*.py")):
+        rel_name = script.relative_to(TOOLS).as_posix()
         text = script.read_text(encoding="utf-8", errors="replace")
         safe_write = "newline=" in text or "write_bytes" in text
         targets = sorted({m for m in PATH_RE.findall(text) if (ROOT / m).is_file()})
         lf_targets = [t for t in targets if eol(ROOT / t) == "LF"]
         state = "安全（按字节写或显式 newline=）" if safe_write else "用 write_text，未指定 newline"
-        print(f"\n{script.name}\n  写法：{state}")
+        print(f"\n{rel_name}\n  写法：{state}")
         for target in targets:
             kind = eol(ROOT / target)
             flag = " ← 会被改成 CRLF" if (not safe_write and kind == "LF") else ""
             print(f"    {kind:6} {target}{flag}")
         if not safe_write and lf_targets:
-            risky.append((script.name, lf_targets))
+            risky.append((rel_name, lf_targets))
 
     print("\n" + "=" * 60)
     if risky:

@@ -108,7 +108,7 @@ for (const page of ["index.html", "library.html"]) {
 // 1.13：「打开文件 / 打开文件夹」原来调的是本文件里根本不存在的 api()，一点就抛
 // ReferenceError，弹出来的是英文的 "api is not defined"，看着像「没反应」。
 // 后端接口是好的、98 个前端测试和 1383 个后端测试也全绿 —— 因为没有一个测试点过它。
-// 静态这一条能挡住「再写一个不存在的函数」，真的点一次靠 tools/check_1127c_stress.py。
+// 静态这一条能挡住「再写一个不存在的函数」，真的点一次靠 tools/archive/probes/check_1127c_stress.py。
 // 剥掉行注释和块注释再扫：不然「为什么不能调 api()」这句解释本身就会把自己判成有罪。
 const libraryJsCode = libraryJs
   .replace(/\/\*[\s\S]*?\*\//g, " ")
