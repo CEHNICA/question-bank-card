@@ -91,6 +91,12 @@ export default [
       "frontend/eagle/workbench-community.js",
       "frontend/eagle/workbench-ai.js",
       "frontend/eagle/workbench-dedup.js",
+      "frontend/eagle/workbench-context-menu.js",
+      "frontend/eagle/workbench-filters.js",
+      "frontend/eagle/workbench-batch.js",
+      "frontend/eagle/workbench-tagging.js",
+      "frontend/eagle/workbench-folder-tree.js",
+      "frontend/eagle/workbench-filter-ui.js",
     ],
     languageOptions: {
       globals: {

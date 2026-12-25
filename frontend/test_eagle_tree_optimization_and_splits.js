@@ -145,6 +145,12 @@ test("Eagle 文件夹树预加载缓存与模块化拆分回归", async (t) => {
       ["workbench-quicklook.js", "openQuickLookModal"],
       ["workbench-export.js", "runBasketExport"],
       ["workbench-recycle.js", "renderRecycleBinPanel"],
+      ["workbench-context-menu.js", "openQuestionTagContextMenu"],
+      ["workbench-filters.js", "computeFilteredQuestions"],
+      ["workbench-batch.js", "toggleSelectAll"],
+      ["workbench-tagging.js", "resetInspectorDifficultyStars"],
+      ["workbench-folder-tree.js", "applyFolderNode"],
+      ["workbench-filter-ui.js", "syncTagLogicButtons"],
     ];
     const wbPos = indexHtml.indexOf('<script src="/eagle/workbench.js"></script>');
     assert.ok(wbPos > 0);

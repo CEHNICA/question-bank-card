@@ -152,6 +152,12 @@ function createFakeDom({ readyState = "loading", throwStorage = false, documentM
     "eagle/workbench-community.js",
     "eagle/workbench-ai.js",
     "eagle/workbench-dedup.js",
+    "eagle/workbench-context-menu.js",
+    "eagle/workbench-filters.js",
+    "eagle/workbench-batch.js",
+    "eagle/workbench-tagging.js",
+    "eagle/workbench-folder-tree.js",
+    "eagle/workbench-filter-ui.js",
     "eagle/workbench.js",
     "tug-home.js",
   ];
@@ -181,6 +187,12 @@ function createFakeDom({ readyState = "loading", throwStorage = false, documentM
     "eagle/workbench-community.js",
     "eagle/workbench-ai.js",
     "eagle/workbench-dedup.js",
+    "eagle/workbench-context-menu.js",
+    "eagle/workbench-filters.js",
+    "eagle/workbench-batch.js",
+    "eagle/workbench-tagging.js",
+    "eagle/workbench-folder-tree.js",
+    "eagle/workbench-filter-ui.js",
     "eagle/workbench.js",
   ];
   for (const rel of scripts) {

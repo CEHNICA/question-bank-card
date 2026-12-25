@@ -24,8 +24,8 @@ function extractFunction(src, name) {
 }
 
 const utilsSrc = fs.readFileSync(path.join(__dirname, "eagle", "workbench-utils.js"), "utf8");
-const workbenchSrc = fs.readFileSync(path.join(__dirname, "eagle", "workbench.js"), "utf8");
 const combinedHtml = eagleSource();
+const workbenchSrc = combinedHtml;
 
 function createRecentTestEnv(initialQuestions, initialLocalStorage = {}) {
   const storage = new Map(Object.entries(initialLocalStorage));

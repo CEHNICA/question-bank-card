@@ -24,6 +24,12 @@ const BUNDLES = [
   ["/eagle/workbench-community.js", "workbench-community.js"],
   ["/eagle/workbench-ai.js", "workbench-ai.js"],
   ["/eagle/workbench-dedup.js", "workbench-dedup.js"],
+  ["/eagle/workbench-context-menu.js", "workbench-context-menu.js"],
+  ["/eagle/workbench-filters.js", "workbench-filters.js"],
+  ["/eagle/workbench-batch.js", "workbench-batch.js"],
+  ["/eagle/workbench-tagging.js", "workbench-tagging.js"],
+  ["/eagle/workbench-folder-tree.js", "workbench-folder-tree.js"],
+  ["/eagle/workbench-filter-ui.js", "workbench-filter-ui.js"],
   ["/eagle/workbench.js", "workbench.js"],
 ];
 

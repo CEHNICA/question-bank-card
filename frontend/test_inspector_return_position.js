@@ -5,11 +5,12 @@ const path = require("node:path");
 
 const root = __dirname;
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+const { eagleSource } = require("./test_eagle_source");
 
 test("左上角「两侧栏」按钮回来：一次收/放左右两侧，收起后换成同一位置的展开入口", () => {
   const html = read("eagle/index.html");
   const css = read("eagle/workbench.css");
-  const js = read("eagle/workbench.js");
+  const js = eagleSource();
   assert.ok(!/inspectorCollapsedRail/.test(html), "竖条已删除，不应再回到 index.html");
   assert.ok(!/eagle-inspector-rail/.test(css), "竖条样式应一并删除");
   assert.ok(

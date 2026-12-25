@@ -2,12 +2,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-const { functionSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
-const js = fs.readFileSync(path.join(__dirname, "eagle/workbench.js"), "utf8");
+const js = eagleSource();
 
 test("关键词搜索只采用服务端命中，不再并回本地题目", () => {
   const ctx = {
