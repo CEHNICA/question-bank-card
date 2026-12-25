@@ -45,11 +45,11 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过已入库题（已入库题请用 `edit-library` 直接改或 `propose` 交提案） |
 | `figures <试卷> <题号>… [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] …` | 配图与版式；**多个题号只能配合 `--none` 一次批量确认无图**（如 `figures 期中 16 8 10 13 17 18 --none`，逐题报告成功/失败），其余动作一次一个题号。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本；**可重复传多个**，如 `--replace-figure 1=A.png --replace-figure 2=B.png`，同一次写完多张），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
 | `figures-export (--folder 文件夹 \| --question 题目编号) [--out 目录]` | 批量导出一个题库文件夹（或一道入库题）的原配图到 `原图/`，生成 `manifest.json`、空的 `清稿/` 与使用说明；只读不改题库。MCP：`export_question_figures` |
-| `figures-apply --manifest 清单.json [--dir 清稿目录] [--only 编号…] [--apply]` | 把处理后的图片批量回填题库：默认只预览，`--apply` 才替换并生成新版本（保留旧版本、原图注/槽位/版式）；未变化自动跳过，导出后题库配图有变会报冲突跳过。MCP：`apply_question_figures` |
-| `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
-| `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（别名 `layout_check`） |
+| `figures-apply --manifest 清单.json [--dir 清稿目录] [--only 编号…] [--apply \| --dry-run]` | 把处理后的图片批量回填题库：默认（或显式 `--dry-run`）只预览，`--apply` 才替换并生成新版本（保留旧版本、原图注/槽位/版式）；未变化自动跳过，导出后题库配图有变会报冲突跳过。MCP：`apply_question_figures` |
+| `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（兼容别名 `figure_layout`） |
+| `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（兼容别名 `layout_check`） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
-| `approve <试卷> --text-only [--apply]` | 只批量通过助手直切的纯文字题（无图、无候选图、无其他疑点）；默认只预览，`--apply` 才记为 AI 通过并入库 |
+| `approve <试卷> --text-only [--apply \| --dry-run]` | 只批量通过助手直切的纯文字题（无图、无候选图、无其他疑点）；默认（或显式 `--dry-run`）只预览，`--apply` 才记为 AI 通过并入库 |
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
 | `reread <试卷> <题号> [--force]` | 让软件的读题模型重读一道题 |
 | `publish <试卷>` | 把通过的题入库，并列出还没通过、没入库的题 |
@@ -61,7 +61,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `annotate <Q-xxxxxxxx \| UUID \| 定位文本> [--name 名称] [--note 备注] [--clear-name] [--clear-note]` | 查看或设置已入库题的名称与备注；不改题面、不生成新版本 |
 | `annotations export <文件>` | 把名称、备注和参考链接导出成轻量 JSON，不搬整库 |
 | `annotations import <文件> [--overwrite] [--dry-run]` | 导入注释；默认只补空，`--overwrite` 覆盖已有名称/备注，`--dry-run` 只预览 |
-| `clear-ai-answers [Q-xxxxxxxx…] [--paper 试卷 \| --group-id N \| --all] [--apply] [--undo 批次]` | 批量清除已入库题的 AI 参考答案；四种范围选一，默认只预览，`--apply` 留撤销批次 |
+| `clear-ai-answers [Q-xxxxxxxx…] [--paper 试卷 \| --group-id N \| --all] [--apply \| --dry-run] [--undo 批次]` | 批量清除已入库题的 AI 参考答案；四种范围选一，默认（或显式 `--dry-run`）只预览，`--apply` 留撤销批次 |
+| `relation <add \| remove \| tree \| import> <主线题或JSON> [子题] [--type guiding\|subproblem\|variant\|prerequisite] [--order N] [--note 说明]` | 添加、移除、导入或查看已入库题目的主线/子问脉络树（对应 MCP `link_questions` / `unlink_questions` / `get_question_tree`） |
 | `regroup <Q-xxxxxxxx…> (--group-id N \| --group-title 标题) [--dry-run] [--undo 批次]` | 把已入库题目挪到另一题组（保留审核状态）；按标题找不到时在该资料新建 |
 | `tags [--kind knowledge\|method]` | 只读查看当前用户的知识点与解题方法标签树（含题目计数） |
 | `dedup scan` | 只读扫描潜在重题簇、相似变式建议与已有变式题组（不自动合并或删题） |
@@ -88,6 +89,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `stage-figure --file <图片> [--question-id ID \| --publication-id UUID] [--action replace\|add] [--figure-index N] [--slot stem] [--caption 图题] [--note 说明]` | 暂存一张清稿图供老师并排对照；采纳前不改动草稿或入库题面 |
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
+| `ui [snapshot \| history \| wait \| status] [--full] [--focus ref] [--since N] [--timeout 秒]` | 只读查看当前软件界面文字树、最近操作/报错或等待界面变化（仅用于调试，见下文「看软件当前界面」） |
 | `folders <list\|create\|rename\|move\|delete\|merge\|intersect\|delete-doc\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、文件夹并集/交集（`merge`/`intersect`）、删除资料文件夹（`delete-doc` 默认只删文件夹保留题）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
 | `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速结构化（整页直出）、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
