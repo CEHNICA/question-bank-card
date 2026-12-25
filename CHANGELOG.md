@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.8.17
+
+- **修复公式乱码 Bug 并新增公式/乱码体检（#153，PR #167）**：修复 `eagle/workbench.js` 的 `normalizeMathUnicodeIn` 在数学环境内（`$...$` / `$$...$$` / `\(...\)` / `\[...\]`）二次包 `$` 导致公式炸成红色源码的问题，改为数学环境内直接替换为 LaTeX 命令（字母前补空格），环境外才包 `$`；`qb-render.js` 进 KaTeX 前同步归一化裸 Unicode 数学符号。新增纯 Python 体检模块 `backend/core/formula_lint.py`（含简单边框 `\begin{array}` 转 Markdown 管道表工具），`library_question_editor` 保存后非阻断返回 `formula_warnings`。
+- **反馈箱层级与批注体验修复（#136，PR #167）**：抬高反馈浮层与标注弹窗 `z-index`（toast `20010` / reminder `20020` / backdrop `20050` / flash `20090`），避免被 Eagle 弹窗遮挡；标注弹窗 `Esc` 改为 capture 阶段拦截防穿透；画框松手（≥12px）弹出可选文字批注浮层并汇总编号到 `caption`；图片加载完成前禁交互、`window blur` 兜底收尾拖拽、`caption` 350ms 防抖并在发送/导出前 flush（保留仅「设置 → 反馈」入口与默认 `Alt+Shift+F`）。
+- **白板与伴学体验升级（#154–#157、#124，PR #167）**：新增 `pen` / `mouse` 输入模式，`pen` 模式悬停图片不再显示 `.is-subtle` 虚线框；直线/箭头端点吸附自动合并共享顶点，支持联动拖拽（单步可撤销）与显式点选 `[分解]`（5px 退让 + 5 秒防回粘冷却）；切至 `#F7F6F2` 暖灰纸感主题与中性石墨灰壳层，接入 5 枚 24×24 动态墨色 SVG 笔尖光标并在落笔时隐去、默认收起常驻 `#wbCurrentPenPill`；工具栏 SVG 统一 `24×24` / `1.75px` 并消除 `pen-1` 与 `pen-3` 重复图标（保留 5 支画笔快捷键兼容）；伴学聊天新增「引用」按钮、`#wbAskQuote` 预览条与可点击高亮引用块，`library_whiteboard.py` 透传 `quoted_tip_id` / `quoted_text`（闭源 Sidecar 提示词需另行对接消费）。
+- **收紧更新与迁移自动备份并支持设置页清理（PR #142）**：新增 `backend/core/auto_backups.py`，`before-update-*` 与 `pre-migrate-*` 共用上限（默认最多 2 份，启动时自动收敛旧版本遗留副本，不碰手动快照）；更新后 30 分钟内迁移复用刚拍的更新前备份；备份前检查磁盘剩余空间并经 `PRAGMA quick_check` 校验后原子替换；更新进度显示数据库大小；设置页「数据备份与迁移 → 更新与迁移备份」支持查看与「清理旧备份（保留最新 1 份）」。
+- **修复与增强合集 `#143–#152`（PR #166）**：保留 MinerU 的 HTML/LaTeX 表格；放大卷 `cut` 上限并补超时防重；兼容 32 位无横线 hex ID；提案列表支持按题过滤；补充锚点回填接口；社区题包支持原地替换（保留包 ID、下载量、收藏与评论）。
+- **Skill 补齐公式规范与课程视频找题脚本（PR #165）**：合入 `references/latex-math.md`、`references/video-question-mining.md` 及 8 个辅助脚本，补齐 `packaging/skill_resources.py` 打包白名单（共 29 个文件）。
+- **CLI / MCP 模块化拆分与 `compact` 精简档位（PR #163、#164）**：`tiyouju/commands.py` 与 `tiyouju/mcp.py` 拆分为 `tiyouju/commands/`、`tiyouju/mcp/` 子包；新增 MCP `compact`（88→30 工具聚合）档位，默认档位平滑过渡并兼容旧工具名与反查。
+- **助手完整题库权限与一致性收口（PR #159–#162）**：开放助手直接修改已入库题（`edit-library` / `edit_library_question`）、处理提案并默认直接发布生效、撤回/恢复/需确认永久删除（如实记录 AI 来源；现行 Eagle 界面无旧「助手工作台」入口）；写操作支持显式 `--dry-run` 预览并加强文档/CLI 防漂移检查。
+
 ## 3.8.16
 
 - **整页直出快速录题（桌面端 + CLI `tiyouju fast-intake` + MCP `fast_intake_paper`）**：每页单遍直出整页题卡，配合 2 并发滑动窗口、24k/32k 截断重试并发池、宽幅双页横拍照片自动拆页、规则后处理与黄卡局部放大重读，只生成待核对题卡、不自动通过或入库。`--parse-mode auto` 默认使用最稳的 `block_guided` 块引导，另提供可选 `--strategy vision_then_snap`（零等待纯视觉 + MinerU 块到后纯本机吸附题框与配图，并支持 MinerU 独立旁证免冗余重读）。
