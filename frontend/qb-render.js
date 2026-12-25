@@ -643,15 +643,42 @@
     return typeof root.katex?.render === "function" || typeof root.katex?.renderToString === "function";
   }
 
+  const MATH_UNICODE_IN_TEX = {
+    "∥": "\\parallel",
+    "⊥": "\\perp",
+    "∠": "\\angle",
+    "≤": "\\leq",
+    "≥": "\\geq",
+    "≠": "\\neq",
+    "≈": "\\approx",
+    "≡": "\\equiv",
+    "≌": "\\cong",
+    "∽": "\\sim",
+    "△": "\\triangle",
+    "∵": "\\because",
+    "∴": "\\therefore",
+  };
+
+  function normalizeUnicodeInsideTex(latex) {
+    const src = String(latex ?? "");
+    if (!/[∥⊥∠≤≥≠≈≡≌∽△∵∴]/.test(src)) return src;
+    return src.replace(/[∥⊥∠≤≥≠≈≡≌∽△∵∴]/g, (ch, offset) => {
+      const cmd = MATH_UNICODE_IN_TEX[ch];
+      const next = src[offset + ch.length] || "";
+      return /^[A-Za-z]$/.test(next) ? `${cmd} ` : cmd;
+    });
+  }
+
   function renderLatex(node, latex, display) {
     if (!katexReady()) return false;
     const isDisplay = Boolean(display);
+    const normalizedLatex = normalizeUnicodeInsideTex(latex);
     if (typeof root.katex?.renderToString === "function") {
       if (katexCacheOwner !== root.katex) {
         katexHtmlCache.clear();
         katexCacheOwner = root.katex;
       }
-      const cacheKey = `${isDisplay ? "D:" : "I:"}${latex}`;
+      const cacheKey = `${isDisplay ? "D:" : "I:"}${normalizedLatex}`;
       const cached = katexHtmlCache.get(cacheKey);
       if (cached !== undefined) {
         katexHtmlCache.delete(cacheKey);
@@ -660,7 +687,7 @@
         return true;
       }
       try {
-        const html = root.katex.renderToString(latex, {
+        const html = root.katex.renderToString(normalizedLatex, {
           displayMode: isDisplay, throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 1000,
           macros: KATEX_MACROS
         });
@@ -676,7 +703,7 @@
       }
     }
     try {
-      root.katex.render(latex, node, {
+      root.katex.render(normalizedLatex, node, {
         displayMode: isDisplay, throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 1000,
         macros: KATEX_MACROS
       });

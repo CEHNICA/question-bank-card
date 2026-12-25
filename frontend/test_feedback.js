@@ -56,3 +56,16 @@ assert.match(feedbackJs, /截取当前设置页/, "设置页反馈面板提供�
 assert.match(feedbackJs, /仅设置页内生效/, "反馈面板说明快捷截图只限设置页");
 assert.doesNotMatch(feedbackJs, /在界面显示快捷截图小按钮|显示低调小相机图标/, "反馈面板不再提供让相机显示到业务页面的开关");
 assert.match(feedbackCss, /tug-fb-card/, "反馈样式保留供设置页使用");
+
+// 4. #136：反馈浮层/标注弹窗层级永远高于 Eagle 弹窗；Esc capture 防穿透；图片加载前禁用交互；blur 兜底；说明防抖保存 + 画框批注输入框
+assert.match(feedbackCss, /\.tug-fb-toast\s*\{[\s\S]*?z-index:\s*20010;/);
+assert.match(feedbackCss, /\.tug-fb-reminder\s*\{[\s\S]*?z-index:\s*20020;/);
+assert.match(feedbackCss, /\.tug-fb-modal-backdrop\s*\{[\s\S]*?z-index:\s*20050;/);
+assert.match(feedbackCss, /\.tug-fb-flash\s*\{[\s\S]*?z-index:\s*20090;/);
+assert.match(feedbackCss, /\.tug-fb-box-note\b/);
+assert.match(feedbackJs, /doc\.addEventListener\("keydown", onEsc, true\)/);
+assert.match(feedbackJs, /ev\.stopPropagation\(\)/);
+assert.match(feedbackJs, /root\.addEventListener\("blur", finishStroke\)/);
+assert.match(feedbackJs, /openRectNotePopover\(/);
+assert.match(feedbackJs, /scheduleCaptionSave\(/);
+assert.match(feedbackJs, /await flushPendingCaptionSaves\(\)/);

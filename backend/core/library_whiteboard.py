@@ -1223,6 +1223,11 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
     initial_stroke_count = int(board.stroke_count or 0)
     try:
         payload = _json_body(request)
+        quoted_tip_id = str(payload.get("quoted_tip_id") or "").strip()[:80]
+        quoted_text = str(payload.get("quoted_text") or "").strip()[:600]
+        if quoted_tip_id or quoted_text:
+            payload["quoted_tip_id"] = quoted_tip_id
+            payload["quoted_text"] = quoted_text
         if payload.get("stream") is True and not str(payload.get("request_id") or "").strip():
             payload["request_id"] = f"req_{uuid.uuid4().hex[:14]}"
         req_id = str(payload.get("request_id") or "").strip()

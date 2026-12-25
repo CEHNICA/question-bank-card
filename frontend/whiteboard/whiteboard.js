@@ -238,6 +238,12 @@
     canvasClipboard: null,
     lastPointerCanvas: null,
     lastPenActivityAt: 0,
+    inputMode: 'mouse',
+    sharedNodes: new Map(),
+    sharedNodeByEndpoint: new Map(),
+    selectedSharedNodeId: null,
+    splitIgnorePairs: new Map(),
+    chatQuote: null,
     sliderPreviewRaf: 0,
     shapeDrag: {
       active: false,
@@ -1568,6 +1574,48 @@
     applyPenCycleSelection(pending.toolKey, { showHud: pending.showHud });
   }
 
+  // #156：5 枚 24×24 极简动态墨色 SVG 笔尖光标（占位色 #1F2933 在运行时替换为当前墨水色）
+  const TOOL_CURSOR_SVGS = {
+    fountain: {
+      hx: 3,
+      hy: 21,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M3 21L6.5 11.5L13.5 4.5L19.5 10.5L12.5 17.5L3 21Z" fill="#FFFFFF" fill-opacity="0.92" stroke="#374151" stroke-width="1.4" stroke-linejoin="round"/><path d="M3 21L9.5 14.5" stroke="#374151" stroke-width="1.2" stroke-linecap="round"/><circle cx="10.5" cy="13.5" r="1.4" fill="#1F2933"/><path d="M3 21L6.2 17.8L4.8 16.4L3 21Z" fill="#1F2933"/></svg>',
+    },
+    brush: {
+      hx: 2,
+      hy: 22,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="none" viewBox="0 0 24 24"><path d="M12.8 11.2L19.6 4.4C20.2 3.8 21.1 3.8 21.6 4.3C22.1 4.8 22.1 5.7 21.5 6.3L14.7 13.1L12.8 11.2Z" fill="#FFFFFF" fill-opacity="0.94" stroke="#374151" stroke-width="1.35" stroke-linejoin="round"/><path d="M10.4 13.6L12.8 11.2L14.7 13.1L12.3 15.5L10.4 13.6Z" fill="#D1D5DB" stroke="#374151" stroke-width="1.2" stroke-linejoin="round"/><path d="M2 22C2.9 18.8 5.2 15.5 8.8 14.2C9.6 13.9 10.1 13.7 10.4 13.6L12.3 15.5C12.2 15.8 12 16.3 11.7 17.1C10.4 20.5 6.2 22 2 22Z" fill="#1F2933" stroke="#FFFFFF" stroke-width="0.9" stroke-linejoin="round"/></svg>',
+    },
+    pencil: {
+      hx: 3,
+      hy: 21,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M16.8 3.6L20.4 7.2L9.2 18.4L3 21L5.6 14.8L16.8 3.6Z" fill="#FFFFFF" fill-opacity="0.94" stroke="#374151" stroke-width="1.35" stroke-linejoin="round"/><path d="M14.2 6.2L17.8 9.8" stroke="#6B7280" stroke-width="1.1"/><path d="M5.6 14.8L9.2 18.4" stroke="#374151" stroke-width="1.2"/><path d="M3 21L4.7 16.9L7.1 19.3L3 21Z" fill="#1F2933"/></svg>',
+    },
+    highlighter: {
+      hx: 4,
+      hy: 20,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M15.4 3.8L20.2 8.6L11.6 17.2L6.8 12.4L15.4 3.8Z" fill="#FFFFFF" fill-opacity="0.92" stroke="#374151" stroke-width="1.35" stroke-linejoin="round"/><path d="M6.8 12.4L11.6 17.2L7.8 19.5L4 20L4.5 16.2L6.8 12.4Z" fill="#1F2933" fill-opacity="0.55" stroke="#374151" stroke-width="1.2" stroke-linejoin="round"/><line x1="4" y1="20" x2="7.8" y2="19.5" stroke="#1F2933" stroke-width="2" stroke-linecap="round"/></svg>',
+    },
+    eraser: {
+      hx: 6,
+      hy: 20,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M14.2 4.2L20.2 10.2C20.9 10.9 20.9 12 20.2 12.7L11.9 21H6.6L3.6 18C2.9 17.3 2.9 16.2 3.6 15.5L11.7 4.2C12.4 3.5 13.5 3.5 14.2 4.2Z" fill="#FFFFFF" fill-opacity="0.95" stroke="#374151" stroke-width="1.4" stroke-linejoin="round"/><path d="M8.6 9.8L14.6 15.8" stroke="#374151" stroke-width="1.2"/><path d="M3.6 15.5L6.6 18L11.9 21H6.6L3.6 18C2.9 17.3 2.9 16.2 3.6 15.5Z" fill="#E5E7EB"/></svg>',
+    },
+  };
+
+  function buildToolCursorUrl(kind, inkHex = '#1F2933') {
+    const tpl = TOOL_CURSOR_SVGS[kind];
+    if (!tpl) return '';
+    const safeInk = /^#[0-9a-fA-F]{3,8}$/.test(String(inkHex || '')) ? String(inkHex) : '#1F2933';
+    const colored = tpl.svg.replaceAll('#1F2933', safeInk);
+    const encoded = encodeURIComponent(colored)
+      .replace(/%20/g, ' ')
+      .replace(/%3D/g, '=')
+      .replace(/%3A/g, ':')
+      .replace(/%2F/g, '/');
+    return `url("data:image/svg+xml,${encoded}") ${tpl.hx} ${tpl.hy}, crosshair`;
+  }
+
   function syncCanvasStageCursorAttr() {
     if (!els.canvasStage) return;
     const toolKey = String(state.activeTool || 'pen-0');
@@ -1575,13 +1623,32 @@
     if (toolKey.startsWith('pen-')) {
       const idx = Number(toolKey.slice(4));
       const cfg = state.penConfigs[idx];
+      const cursorKind = cfg?.isHighlighter
+        ? 'highlighter'
+        : (cfg?.nib === 'brush' || cfg?.shape === 'brush')
+          ? 'brush'
+          : (cfg?.nib === 'pencil' || idx === 2)
+            ? 'pencil'
+            : 'fountain';
       if (cfg) {
         els.canvasStage.dataset.nib = cfg.isHighlighter ? 'highlighter' : (cfg.nib || 'fountain');
       } else {
         delete els.canvasStage.dataset.nib;
       }
+      const cursorUrl = buildToolCursorUrl(cursorKind, cfg?.color || '#1F2933');
+      if (cursorUrl) {
+        els.canvasStage.dataset.toolCursor = cursorKind;
+        els.canvasStage.style.setProperty('--wb-tool-cursor', cursorUrl);
+      }
+    } else if (toolKey === 'eraser') {
+      delete els.canvasStage.dataset.nib;
+      const cursorUrl = buildToolCursorUrl('eraser', '#1F2933');
+      els.canvasStage.dataset.toolCursor = 'eraser';
+      els.canvasStage.style.setProperty('--wb-tool-cursor', cursorUrl);
     } else {
       delete els.canvasStage.dataset.nib;
+      delete els.canvasStage.dataset.toolCursor;
+      els.canvasStage.style.removeProperty('--wb-tool-cursor');
     }
   }
 
@@ -1998,6 +2065,242 @@
     return out;
   }
 
+  function setInputMode(mode) {
+    const next = mode === 'pen' ? 'pen' : 'mouse';
+    if (state.inputMode === next) return;
+    state.inputMode = next;
+    if (els.canvasStage) els.canvasStage.dataset.inputMode = next;
+    if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = next;
+    if (next === 'pen' && state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
+      clearCanvasImageOverlay();
+    }
+  }
+
+  // #155：端点吸附自动合并为共享顶点，联动拖拽与显式 [分解]
+  function sharedEndpointKey(elementId, handleId) {
+    return `${elementId}:${handleId}`;
+  }
+
+  function sharedPairKey(a, b) {
+    return a < b ? `${a}|${b}` : `${b}|${a}`;
+  }
+
+  function isSharedPairIgnored(keyA, keyB) {
+    const now = Date.now();
+    const key = sharedPairKey(keyA, keyB);
+    const until = state.splitIgnorePairs.get(key);
+    if (!until) return false;
+    if (until <= now) {
+      state.splitIgnorePairs.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  function rebuildLineEntryGeometry(entry, nextShape) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.element || !nextShape || !editor?.viewport || !jd || !engine) return null;
+    const subpaths = engine.buildShapeSubpaths(nextShape, {
+      dashLen: entry.dashLen || 12,
+      gapLen: entry.gapLen || 8,
+    });
+    const rebuilt = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+      color: entry.color,
+      widthCanvas: entry.widthCanvas,
+      isScreenSpace: false,
+    });
+    if (!rebuilt) return null;
+    attachParametricMetadata(rebuilt, nextShape);
+    return rebuilt;
+  }
+
+  function pruneStaleSharedNodes() {
+    const liveIds = new Set(Array.from(state.snappedShapeMap.keys()));
+    for (const [nodeId, node] of state.sharedNodes.entries()) {
+      node.members = node.members.filter((m) => liveIds.has(m.elementId));
+      if (node.members.length < 2) {
+        node.members.forEach((m) => {
+          state.sharedNodeByEndpoint.delete(sharedEndpointKey(m.elementId, m.handleId));
+        });
+        state.sharedNodes.delete(nodeId);
+        if (state.selectedSharedNodeId === nodeId) {
+          state.selectedSharedNodeId = null;
+          hideSharedNodeSplitPill();
+        }
+      }
+    }
+  }
+
+  function mergeLineEndpointsIntoSharedNodes(entry) {
+    const elId = entry?.element?.getId?.();
+    const shape = entry?.shapeScreen;
+    if (!elId || !shape || (shape.kind !== 'line' && shape.kind !== 'arrow')) return;
+    if (!shape.start || !shape.end) return;
+    pruneStaleSharedNodes();
+    const TOL = 10;
+    const vp = state.editor?.viewport;
+    const jd = window.jsdraw;
+    let mergedAny = false;
+    for (const handleId of ['start', 'end']) {
+      const pt = shape[handleId];
+      const selfKey = sharedEndpointKey(elId, handleId);
+      if (state.sharedNodeByEndpoint.has(selfKey)) continue;
+      let targetNode = null;
+      let bestDist = TOL;
+      for (const other of state.snappedShapeMap.values()) {
+        const otherId = other?.element?.getId?.();
+        const os = other?.shapeScreen;
+        if (!otherId || otherId === elId || !os || (os.kind !== 'line' && os.kind !== 'arrow')) continue;
+        if (!os.start || !os.end) continue;
+        for (const otherHandle of ['start', 'end']) {
+          const otherKey = sharedEndpointKey(otherId, otherHandle);
+          if (isSharedPairIgnored(selfKey, otherKey)) continue;
+          const opt = os[otherHandle];
+          const d = Math.hypot(pt.x - opt.x, pt.y - opt.y);
+          if (d <= bestDist) {
+            bestDist = d;
+            const existingNodeId = state.sharedNodeByEndpoint.get(otherKey);
+            if (existingNodeId && state.sharedNodes.has(existingNodeId)) {
+              targetNode = state.sharedNodes.get(existingNodeId);
+            } else {
+              const newId = `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+              targetNode = {
+                id: newId,
+                x: opt.x,
+                y: opt.y,
+                members: [{ elementId: otherId, handleId: otherHandle }],
+              };
+              state.sharedNodes.set(newId, targetNode);
+              state.sharedNodeByEndpoint.set(otherKey, newId);
+            }
+          }
+        }
+      }
+      if (targetNode) {
+        if (!targetNode.members.some((m) => m.elementId === elId && m.handleId === handleId)) {
+          targetNode.members.push({ elementId: elId, handleId });
+        }
+        state.sharedNodeByEndpoint.set(selfKey, targetNode.id);
+        shape[handleId] = { x: targetNode.x, y: targetNode.y };
+        mergedAny = true;
+        if (vp && jd?.Vec2) {
+          const sp = vp.canvasToScreen(jd.Vec2.of(targetNode.x, targetNode.y));
+          showActiveSnapRing({ x: sp.x, y: sp.y });
+          triggerFxRipple(sp.x, sp.y, '#374151');
+        }
+      }
+    }
+    if (mergedAny && typeof entry.element === 'object' && state.editor?.image) {
+      if (Array.isArray(shape.anchors)) state.shapeAnchorMap.set(elId, shape.anchors);
+    }
+  }
+
+  function hideSharedNodeSplitPill() {
+    const pill = els.canvasStage?.querySelector?.('.wb-shared-node-pill');
+    if (pill) pill.remove();
+  }
+
+  function showSharedNodeSplitPill(nodeId) {
+    hideSharedNodeSplitPill();
+    const node = state.sharedNodes.get(nodeId);
+    const vp = state.editor?.viewport;
+    const jd = window.jsdraw;
+    if (!node || !els.canvasStage || !vp || !jd?.Vec2) return;
+    const sp = vp.canvasToScreen(jd.Vec2.of(node.x, node.y));
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'wb-shared-node-pill';
+    pill.textContent = '分解';
+    pill.style.left = `${Math.max(12, sp.x)}px`;
+    pill.style.top = `${Math.max(16, sp.y - 26)}px`;
+    pill.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      splitSharedNode(nodeId);
+    });
+    els.canvasStage.appendChild(pill);
+  }
+
+  function splitSharedNode(nodeId) {
+    const node = state.sharedNodes.get(nodeId);
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!node || !editor?.image || !jd || !engine) return;
+    const expiresAt = Date.now() + 5000;
+    const memberKeys = node.members.map((m) => sharedEndpointKey(m.elementId, m.handleId));
+    for (let i = 0; i < memberKeys.length; i += 1) {
+      for (let j = i + 1; j < memberKeys.length; j += 1) {
+        state.splitIgnorePairs.set(sharedPairKey(memberKeys[i], memberKeys[j]), expiresAt);
+      }
+    }
+    const cmds = [];
+    const replacements = [];
+    node.members.forEach((m) => {
+      state.sharedNodeByEndpoint.delete(sharedEndpointKey(m.elementId, m.handleId));
+      const entry = state.snappedShapeMap.get(m.elementId);
+      if (!entry?.element || !entry.shapeScreen) return;
+      const nextShape = engine.cloneShape(entry.shapeScreen);
+      const other = m.handleId === 'start' ? nextShape.end : nextShape.start;
+      const cur = nextShape[m.handleId];
+      if (!other || !cur) return;
+      const dx = other.x - cur.x;
+      const dy = other.y - cur.y;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      nextShape[m.handleId] = { x: cur.x + (dx / len) * 5, y: cur.y + (dy / len) * 5 };
+      const rebuilt = rebuildLineEntryGeometry(entry, nextShape);
+      if (!rebuilt) return;
+      cmds.push(new jd.Erase([entry.element]));
+      cmds.push(jd.EditorImage.addComponent(rebuilt, true));
+      replacements.push({ oldId: m.elementId, entry, rebuilt, nextShape });
+    });
+    state.sharedNodes.delete(nodeId);
+    state.selectedSharedNodeId = null;
+    hideSharedNodeSplitPill();
+    if (cmds.length) {
+      editor.dispatch(jd.uniteCommands(cmds));
+      replacements.forEach(({ oldId, entry, rebuilt, nextShape }) => {
+        state.shapeAnchorMap.delete(oldId);
+        state.snappedShapeMap.delete(oldId);
+        const nextEntry = {
+          ...entry,
+          element: rebuilt,
+          shapeScreen: nextShape,
+          lastBBox: snapshotElementBBox(rebuilt),
+          createdAt: Date.now(),
+        };
+        const newId = rebuilt.getId?.();
+        if (newId) {
+          state.snappedShapeMap.set(newId, nextEntry);
+          if (Array.isArray(nextShape.anchors)) state.shapeAnchorMap.set(newId, nextShape.anchors);
+        }
+      });
+    }
+    showToast('已分解共享顶点（5 秒内不自动回粘）', 'info', 2000);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function hitSharedNodeAtClient(clientX, clientY) {
+    const vp = state.editor?.viewport;
+    const jd = window.jsdraw;
+    if (!vp || !jd?.Vec2 || !state.sharedNodes.size) return null;
+    const screenPt = getCanvasHitPointFromClient(clientX, clientY);
+    if (!screenPt) return null;
+    let best = null;
+    let bestDist = 14;
+    for (const node of state.sharedNodes.values()) {
+      const sp = vp.canvasToScreen(jd.Vec2.of(node.x, node.y));
+      const d = Math.hypot(sp.x - screenPt.x, sp.y - screenPt.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = node;
+      }
+    }
+    return best;
+  }
+
   function showActiveSnapRing(screenPt) {
     state.activeSnapRing = screenPt ? { x: screenPt.x, y: screenPt.y, at: performance.now() } : null;
     if (screenPt) ensureLaserLoop();
@@ -2163,6 +2466,9 @@
         if (state.snappedShapeMap.size <= 180) break;
         if (!liveSet.has(item.element)) state.snappedShapeMap.delete(key);
       }
+    }
+    if (typeof mergeLineEndpointsIntoSharedNodes === 'function') {
+      mergeLineEndpointsIntoSharedNodes(entry);
     }
     return entry;
   }
@@ -2362,26 +2668,75 @@
     });
     if (!rebuilt) return;
     attachParametricMetadata(rebuilt, previewShape);
-    const cmd = jd.uniteCommands([
+    const oldId = entry.element.getId?.();
+    const sharedNodeId = oldId ? state.sharedNodeByEndpoint.get(sharedEndpointKey(oldId, drag.handleId)) : null;
+    const sharedNode = sharedNodeId ? state.sharedNodes.get(sharedNodeId) : null;
+    const cmds = [
       new jd.Erase([entry.element]),
       jd.EditorImage.addComponent(rebuilt, true),
-    ]);
+    ];
+    const linkedUpdates = [];
+    if (sharedNode && previewShape[drag.handleId]) {
+      const targetPt = previewShape[drag.handleId];
+      sharedNode.x = targetPt.x;
+      sharedNode.y = targetPt.y;
+      sharedNode.members.forEach((m) => {
+        if (m.elementId === oldId && m.handleId === drag.handleId) return;
+        const linked = state.snappedShapeMap.get(m.elementId);
+        if (!linked?.element || !linked.shapeScreen) return;
+        const linkedNext = engine.cloneShape(linked.shapeScreen);
+        linkedNext[m.handleId] = { x: targetPt.x, y: targetPt.y };
+        const linkedRebuilt = rebuildLineEntryGeometry(linked, linkedNext);
+        if (!linkedRebuilt) return;
+        cmds.push(new jd.Erase([linked.element]));
+        cmds.push(jd.EditorImage.addComponent(linkedRebuilt, true));
+        linkedUpdates.push({ member: m, oldId: m.elementId, entry: linked, rebuilt: linkedRebuilt, shape: linkedNext });
+      });
+    }
+    const cmd = jd.uniteCommands(cmds);
     editor.dispatch(cmd);
-    const oldId = entry.element.getId?.();
     if (oldId) {
       state.shapeAnchorMap.delete(oldId);
       state.snappedShapeMap.delete(oldId);
     }
-    const nextEntry = registerSnappedShape({
+    const nextEntry = {
       ...entry,
       element: rebuilt,
       shapeScreen: previewShape,
       lastBBox: snapshotElementBBox(rebuilt),
       createdAt: Date.now(),
-    });
-    if (nextEntry && Array.isArray(previewShape.anchors)) {
-      state.shapeAnchorMap.set(rebuilt.getId(), previewShape.anchors);
+    };
+    const newId = rebuilt.getId?.();
+    if (newId) {
+      state.snappedShapeMap.set(newId, nextEntry);
+      if (Array.isArray(previewShape.anchors)) {
+        state.shapeAnchorMap.set(newId, previewShape.anchors);
+      }
+      if (sharedNode) {
+        state.sharedNodeByEndpoint.delete(sharedEndpointKey(oldId, drag.handleId));
+        const selfMember = sharedNode.members.find((m) => m.elementId === oldId && m.handleId === drag.handleId);
+        if (selfMember) selfMember.elementId = newId;
+        state.sharedNodeByEndpoint.set(sharedEndpointKey(newId, drag.handleId), sharedNode.id);
+      }
     }
+    linkedUpdates.forEach(({ member, oldId: lOldId, entry: lEntry, rebuilt: lRebuilt, shape: lShape }) => {
+      state.shapeAnchorMap.delete(lOldId);
+      state.snappedShapeMap.delete(lOldId);
+      const lNewId = lRebuilt.getId?.();
+      if (lNewId) {
+        state.snappedShapeMap.set(lNewId, {
+          ...lEntry,
+          element: lRebuilt,
+          shapeScreen: lShape,
+          lastBBox: snapshotElementBBox(lRebuilt),
+          createdAt: Date.now(),
+        });
+        if (Array.isArray(lShape.anchors)) state.shapeAnchorMap.set(lNewId, lShape.anchors);
+        state.sharedNodeByEndpoint.delete(sharedEndpointKey(lOldId, member.handleId));
+        member.elementId = lNewId;
+        state.sharedNodeByEndpoint.set(sharedEndpointKey(lNewId, member.handleId), sharedNode.id);
+      }
+    });
     state.activeParamShapeEntry = nextEntry;
     if (hint) showToast(`${hint}（Ctrl+Z 可撤销）`, 'info', 1800);
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
@@ -5047,6 +5402,24 @@
           }
           ctx.restore();
         }
+      }
+      if (state.selectedSharedNodeId && state.sharedNodes.has(state.selectedSharedNodeId)) {
+        const sn = state.sharedNodes.get(state.selectedSharedNodeId);
+        const sp = toStageP({ x: sn.x, y: sn.y });
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 10, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(55, 65, 81, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#1f2933';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -13158,6 +13531,14 @@
       if (tip.user_message || tip.user_image_url) {
         const userBubble = document.createElement('div');
         userBubble.className = `wb-msg-user${tip.user_image_url ? ' has-image' : ''}`;
+        if (tip.quoted_text) {
+          const qBtn = document.createElement('button');
+          qBtn.type = 'button';
+          qBtn.className = 'wb-msg-quote';
+          qBtn.textContent = `引用：${String(tip.quoted_text).slice(0, 80)}`;
+          qBtn.addEventListener('click', () => scrollToQuotedTip(tip.quoted_tip_id));
+          userBubble.appendChild(qBtn);
+        }
         if (tip.user_image_url) {
           const uImg = document.createElement('img');
           uImg.className = 'wb-msg-user-img';
@@ -13352,6 +13733,16 @@
           showToast('已停止生成', 'info', 2000);
         });
         actions.appendChild(stopStreamBtn);
+      } else if (msgText && !tip.isLocalSystem) {
+        const quoteBtn = document.createElement('button');
+        quoteBtn.type = 'button';
+        quoteBtn.className = 'wb-inline-chip is-quiet wb-tip-quote-btn';
+        quoteBtn.textContent = '引用';
+        quoteBtn.addEventListener('click', () => {
+          setChatQuote(tip);
+          els.askInput?.focus?.();
+        });
+        actions.appendChild(quoteBtn);
       }
       card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
@@ -13855,12 +14246,48 @@
     };
   }
 
+  function setChatQuote(tip) {
+    if (!tip) return;
+    const raw = String(tip.suggestion || tip.headline || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return;
+    state.chatQuote = { tipId: String(tip.id || ''), text: raw.slice(0, 600) };
+    renderChatQuoteUI();
+  }
+
+  function clearChatQuote() {
+    state.chatQuote = null;
+    renderChatQuoteUI();
+  }
+
+  function renderChatQuoteUI() {
+    if (!els.askQuote || !els.askQuoteText) return;
+    const q = state.chatQuote;
+    if (!q || !q.text) {
+      els.askQuote.hidden = true;
+      els.askQuoteText.textContent = '';
+      return;
+    }
+    els.askQuoteText.textContent = `引用：${q.text.slice(0, 120)}`;
+    els.askQuote.hidden = false;
+  }
+
+  function scrollToQuotedTip(tipId) {
+    if (!tipId || !els.companionFeed) return;
+    const target = els.companionFeed.querySelector(`.wb-tip-card[data-tip-id="${tipId}"]`);
+    if (!target) return;
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    target.classList.add('is-quote-highlight');
+    setTimeout(() => target.classList.remove('is-quote-highlight'), 1800);
+  }
+
   async function requestCompanionCheck({
     detailed = false,
     trigger = 'manual_check',
     hintLevel = 1,
     userMessage = '',
     userImageDataUrl = '',
+    quotedTipId = '',
+    quotedText = '',
     teachSticker = false,
     blankPrompt = false,
     gesture = null,
@@ -14049,6 +14476,8 @@
           user_message: userMessage || (detailed ? '请展开讲上一条回答。' : ''),
           deep_focus: detailed ? explanation : '',
           user_image_data_url: userImageDataUrl,
+          quoted_tip_id: quotedTipId || '',
+          quoted_text: quotedText || '',
           teach_sticker: Boolean(isCompanionStickersEnabled() && teachSticker),
           gesture: payloadGesture,
           snapshot_data_url: snapshot,
@@ -14128,6 +14557,8 @@
                 next_hint_level: Math.min(4, hintLevel + 1),
                 user_message: userMessage,
                 user_image_url: userImageDataUrl,
+                quoted_tip_id: quotedTipId || '',
+                quoted_text: quotedText || '',
                 collapsed: false,
                 dismissed: false,
               };
@@ -14309,6 +14740,8 @@
             next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
             user_message: userMessage,
             user_image_url: (isCompanionStickersEnabled() ? res.learned_sticker?.url : '') || userImageDataUrl,
+            quoted_tip_id: quotedTipId || '',
+            quoted_text: quotedText || '',
             collapsed: finalCollapsed,
             dismissed: false,
           };
@@ -15445,8 +15878,10 @@
     els.canvasHost.addEventListener('pointerdown', (evt) => {
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
-      } else if (evt.pointerType === 'mouse' && Date.now() - (state.lastPenActivityAt || 0) < 320) {
-        return;
+        setInputMode('pen');
+      } else if (evt.pointerType === 'mouse') {
+        if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
+        setInputMode('mouse');
       }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
         const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
@@ -15495,6 +15930,14 @@
       } else {
         rightClickDownPt = null;
         if (evt.button === 0) {
+          const hitNode = hitSharedNodeAtClient(evt.clientX, evt.clientY);
+          if (hitNode && evt.pointerType !== 'pen') {
+            state.selectedSharedNodeId = hitNode.id;
+            showSharedNodeSplitPill(hitNode.id);
+          } else if (state.selectedSharedNodeId) {
+            state.selectedSharedNodeId = null;
+            hideSharedNodeSplitPill();
+          }
           const paramHit = hitParametricHandleAtClient(evt.clientX, evt.clientY);
           if (paramHit) {
             evt.stopPropagation();
@@ -15629,8 +16072,10 @@
     els.canvasHost.addEventListener('pointermove', (evt) => {
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
-      } else if (evt.pointerType === 'mouse' && Date.now() - (state.lastPenActivityAt || 0) < 320) {
-        return;
+        setInputMode('pen');
+      } else if (evt.pointerType === 'mouse') {
+        if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
+        setInputMode('mouse');
       }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
         const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
@@ -15641,26 +16086,33 @@
       }
       if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
       if (evt.buttons === 0) {
-        const paramHover = Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
+        const isPenHover = evt.pointerType === 'pen' || state.inputMode === 'pen';
+        const paramHover = !isPenHover && Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
         els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
         const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         const movable = getActiveMovableShapeEntry();
         let moveHover = false;
-        if (movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
+        if (!isPenHover && movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
           moveHover = true;
         }
         if (state.activeTool !== 'select' && screenPt) {
-          const hitImg = findStandaloneImageAtScreenPoint(screenPt);
-          if (state.activeImageOverlay?.armedMove && hitImg === state.activeImageOverlay.element) {
-            moveHover = true;
-          }
-          if (!state.activeImageOverlay || !state.activeImageOverlay.showPill) {
-            if (hitImg) {
-              if (!state.activeImageOverlay || state.activeImageOverlay.element !== hitImg) {
-                selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
-              }
-            } else if (state.activeImageOverlay?.subtle) {
+          if (isPenHover) {
+            if (state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
               clearCanvasImageOverlay();
+            }
+          } else {
+            const hitImg = findStandaloneImageAtScreenPoint(screenPt);
+            if (state.activeImageOverlay?.armedMove && hitImg === state.activeImageOverlay.element) {
+              moveHover = true;
+            }
+            if (!state.activeImageOverlay || !state.activeImageOverlay.showPill) {
+              if (hitImg) {
+                if (!state.activeImageOverlay || state.activeImageOverlay.element !== hitImg) {
+                  selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
+                }
+              } else if (state.activeImageOverlay?.subtle) {
+                clearCanvasImageOverlay();
+              }
             }
           }
         }
@@ -16421,6 +16873,8 @@
       }
       els.askInput.value = '';
       autoGrowAskInput();
+      const q = state.chatQuote;
+      clearChatQuote();
       clearChatAttachment();
       const wantsTeach = Boolean(
         isCompanionStickersEnabled() &&
@@ -16432,6 +16886,8 @@
         hintLevel: 2,
         userMessage: text, detailed,
         userImageDataUrl: att ? att.dataUrl : '',
+        quotedTipId: q?.tipId || '',
+        quotedText: q?.text || '',
         teachSticker: wantsTeach,
       });
     };
@@ -16520,6 +16976,13 @@
         return;
       }
       if (evt.key === 'Escape') {
+        if (state.chatQuote) {
+          clearChatQuote();
+        }
+        if (state.selectedSharedNodeId) {
+          state.selectedSharedNodeId = null;
+          hideSharedNodeSplitPill();
+        }
         if (document.activeElement === els.askInput) {
           els.askInput.blur();
         }
@@ -16991,6 +17454,12 @@
     els.companionFeed = $('wbCompanionFeed');
     els.revealSolutionBtn = $('wbRevealSolutionBtn');
     els.composerBox = $('wbComposerBox');
+    els.askQuote = $('wbAskQuote');
+    els.askQuoteText = $('wbAskQuoteText');
+    els.askQuoteClearBtn = $('wbAskQuoteClearBtn');
+    if (els.askQuoteClearBtn) {
+      els.askQuoteClearBtn.addEventListener('click', clearChatQuote);
+    }
     els.askAttachment = $('wbAskAttachment');
     els.askAttachPreview = $('wbAskAttachPreview');
     els.askAttachTeachBtn = $('wbAskAttachTeachBtn');

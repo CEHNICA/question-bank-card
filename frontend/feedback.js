@@ -612,6 +612,43 @@
     }, 350);
   }
 
+  const pendingCaptionTimers = new Map();
+  const pendingCaptionValues = new Map();
+
+  function scheduleCaptionSave(itemId, caption) {
+    if (!itemId) return;
+    pendingCaptionValues.set(itemId, String(caption || ""));
+    if (pendingCaptionTimers.has(itemId)) root.clearTimeout(pendingCaptionTimers.get(itemId));
+    const timer = root.setTimeout(() => {
+      pendingCaptionTimers.delete(itemId);
+      const val = pendingCaptionValues.get(itemId);
+      pendingCaptionValues.delete(itemId);
+      if (val === undefined) return;
+      void requestJson(`/api/feedback/items/${encodeURIComponent(itemId)}`, {
+        method: "PATCH",
+        body: { caption: val },
+      }).catch(() => {});
+    }, 350);
+    pendingCaptionTimers.set(itemId, timer);
+  }
+
+  async function flushPendingCaptionSaves() {
+    const entries = Array.from(pendingCaptionValues.entries());
+    for (const timer of pendingCaptionTimers.values()) {
+      root.clearTimeout(timer);
+    }
+    pendingCaptionTimers.clear();
+    pendingCaptionValues.clear();
+    await Promise.all(
+      entries.map(([itemId, val]) =>
+        requestJson(`/api/feedback/items/${encodeURIComponent(itemId)}`, {
+          method: "PATCH",
+          body: { caption: val },
+        }).catch(() => {}),
+      ),
+    );
+  }
+
   // ---------- Canvas 图片标注 / 打码弹窗 ----------
   function openAnnotator(item) {
     const doc = root.document;
@@ -631,10 +668,14 @@
     let activeTool = "rect";
     const undoStack = [];
     const MAX_UNDO = 25;
+    const rectNotes = [];
     let drawing = false;
+    let imageLoaded = false;
     let startPt = null;
+    let lastRect = null;
     let snapshotBeforeDrag = null;
     let resetRequested = false;
+    let activeNoteEl = null;
 
     const toolButtons = {};
     const toolDefs = [
@@ -672,11 +713,12 @@
 
     const stage = el(doc, "div", "tug-fb-annotator-stage");
     const canvas = doc.createElement("canvas");
+    canvas.classList.add("is-loading");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     stage.appendChild(canvas);
 
     const foot = el(doc, "div", "tug-fb-annotator-foot");
-    foot.appendChild(el(doc, "span", "", "提示：用「红框」标出问题位置，用「马赛克」遮住学生姓名、考号等隐私信息。"));
+    foot.appendChild(el(doc, "span", "", "提示：用「红框」标出问题位置（松手可顺手写说明，可留空），用「马赛克」遮住隐私信息。"));
     const sizeInfo = el(doc, "span", "", `${item.width || 0} × ${item.height || 0}`);
     foot.appendChild(sizeInfo);
 
@@ -684,6 +726,84 @@
     backdrop.appendChild(modal);
     doc.body.appendChild(backdrop);
     state.dom.annotator = backdrop;
+
+    function closeRectNote() {
+      if (!activeNoteEl) return;
+      activeNoteEl.remove();
+      activeNoteEl = null;
+    }
+
+    function drawBoxBadge(box, num) {
+      const r = Math.max(12, Math.round(strokeLineWidth() * 2.4));
+      const bx = Math.max(r + 2, Math.min(canvas.width - r - 2, box.x + r * 0.4));
+      const by = Math.max(r + 2, Math.min(canvas.height - r - 2, box.y + r * 0.4));
+      ctx.save();
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = Math.max(2, Math.round(r * 0.16));
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `700 ${Math.round(r * 1.15)}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(num), bx, by + 1);
+      ctx.restore();
+    }
+
+    function openRectNotePopover(box) {
+      closeRectNote();
+      const stageRect = stage.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+      const scaleX = canvasRect.width / Math.max(1, canvas.width);
+      const scaleY = canvasRect.height / Math.max(1, canvas.height);
+      const rawLeft = canvasRect.left - stageRect.left + stage.scrollLeft + (box.x + box.w) * scaleX - 240;
+      const rawTop = canvasRect.top - stageRect.top + stage.scrollTop + (box.y + box.h) * scaleY + 8;
+      const maxLeft = Math.max(8, stage.scrollLeft + stageRect.width - 292);
+      const maxTop = Math.max(8, stage.scrollTop + stageRect.height - 52);
+
+      const pop = el(doc, "div", "tug-fb-box-note");
+      pop.style.left = `${Math.max(8, Math.min(maxLeft, rawLeft))}px`;
+      pop.style.top = `${Math.max(8, Math.min(maxTop, rawTop))}px`;
+      const input = doc.createElement("input");
+      input.type = "text";
+      input.className = "tug-fb-box-note-input";
+      input.maxLength = 120;
+      input.placeholder = "这处有什么问题？（可选，Enter 确认）";
+      const okBtn = el(doc, "button", "tug-fb-box-note-ok", "确定");
+      okBtn.type = "button";
+
+      const commitNote = () => {
+        const text = String(input.value || "").trim();
+        closeRectNote();
+        if (!text) return;
+        const num = rectNotes.length + 1;
+        rectNotes.push({ num, text });
+        drawBoxBadge(box, num);
+      };
+
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          commitNote();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation?.();
+          closeRectNote();
+        }
+      });
+      okBtn.addEventListener("click", commitNote);
+      pop.append(input, okBtn);
+      stage.appendChild(pop);
+      activeNoteEl = pop;
+      root.setTimeout(() => {
+        if (input.isConnected) input.focus({ preventScroll: true });
+      }, 0);
+    }
 
     function pushUndo() {
       if (!canvas.width || !canvas.height) return;
@@ -693,6 +813,8 @@
     }
 
     function loadImageUrl(url) {
+      imageLoaded = false;
+      canvas.classList.add("is-loading");
       const img = new root.Image();
       img.onload = () => {
         canvas.width = img.naturalWidth || img.width;
@@ -700,6 +822,11 @@
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0);
         sizeInfo.textContent = `${canvas.width} × ${canvas.height}`;
+        imageLoaded = true;
+        canvas.classList.remove("is-loading");
+      };
+      img.onerror = () => {
+        sizeInfo.textContent = "图片加载失败";
       };
       img.src = url;
     }
@@ -749,12 +876,14 @@
     }
 
     canvas.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || !imageLoaded) return;
       ev.preventDefault();
+      closeRectNote();
       canvas.setPointerCapture?.(ev.pointerId);
       resetRequested = false;
       pushUndo();
       drawing = true;
+      lastRect = null;
       startPt = pointOf(ev);
       if (activeTool === "rect") {
         snapshotBeforeDrag = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -780,6 +909,7 @@
         const ry = Math.min(startPt.y, pt.y);
         const rw = Math.abs(pt.x - startPt.x);
         const rh = Math.abs(pt.y - startPt.y);
+        lastRect = { x: rx, y: ry, w: rw, h: rh };
         const lw = strokeLineWidth();
         ctx.save();
         ctx.strokeStyle = "rgba(255,255,255,0.88)";
@@ -799,16 +929,23 @@
 
     function finishStroke() {
       if (!drawing) return;
+      const doneRect = activeTool === "rect" ? lastRect : null;
       if (activeTool === "pen") ctx.restore();
       drawing = false;
       startPt = null;
+      lastRect = null;
       snapshotBeforeDrag = null;
+      if (doneRect && doneRect.w >= 12 && doneRect.h >= 12) {
+        openRectNotePopover(doneRect);
+      }
     }
 
     canvas.addEventListener("pointerup", finishStroke);
     canvas.addEventListener("pointercancel", finishStroke);
+    root.addEventListener("blur", finishStroke);
 
     const applyFeedbackUndo = () => {
+      closeRectNote();
       const prev = undoStack.pop();
       if (prev) ctx.putImageData(prev, 0, 0);
       undoBtn.disabled = undoStack.length === 0;
@@ -821,6 +958,8 @@
     });
 
     resetBtn.addEventListener("click", () => {
+      closeRectNote();
+      rectNotes.length = 0;
       undoStack.length = 0;
       undoBtn.disabled = true;
       window.Undo?.notify?.("feedback-annotate");
@@ -847,12 +986,20 @@
     const onEsc = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
+        if (activeNoteEl) {
+          closeRectNote();
+          return;
+        }
         closeAnnotator();
       }
     };
-    doc.addEventListener("keydown", onEsc);
+    doc.addEventListener("keydown", onEsc, true);
     backdrop._cleanup = () => {
-      doc.removeEventListener("keydown", onEsc);
+      closeRectNote();
+      doc.removeEventListener("keydown", onEsc, true);
+      root.removeEventListener("blur", finishStroke);
       if (window.Undo && typeof window.Undo.scope === "function") {
         window.Undo.popActiveScope("feedback-annotate");
         window.Undo.scope("feedback-annotate").unregisterAdapter();
@@ -865,12 +1012,27 @@
     });
 
     saveBtn.addEventListener("click", async () => {
+      if (activeNoteEl) {
+        const input = activeNoteEl.querySelector("input");
+        const pendingText = String(input?.value || "").trim();
+        if (pendingText && lastRect) {
+          const num = rectNotes.length + 1;
+          rectNotes.push({ num, text: pendingText });
+          drawBoxBadge(lastRect, num);
+        }
+        closeRectNote();
+      }
       saveBtn.disabled = true;
       saveBtn.textContent = "保存中…";
       try {
         const body = resetRequested
           ? { reset_image: true }
           : { image_data_url: canvas.toDataURL("image/png") };
+        if (!resetRequested && rectNotes.length) {
+          const noteSummary = rectNotes.map((n) => `[${n.num}] ${n.text}`).join("；");
+          const existing = String(item.caption || "").trim();
+          body.caption = (existing ? `${existing}；${noteSummary}` : noteSummary).slice(0, 300);
+        }
         const res = await requestJson(`/api/feedback/items/${encodeURIComponent(item.id)}`, {
           method: "PATCH",
           body,
@@ -911,6 +1073,7 @@
     state.sending = true;
     setPanelStatus("正在发送给作者…", "");
     try {
+      await flushPendingCaptionSaves();
       const res = await requestJson("/api/feedback/send", {
         method: "POST",
         body: {
@@ -945,6 +1108,7 @@
     state.exporting = true;
     setPanelStatus("正在打包反馈包 (.zip)…", "");
     try {
+      await flushPendingCaptionSaves();
       const resp = await root.fetch("/api/feedback/export", {
         method: "POST",
         headers: {
@@ -1166,8 +1330,14 @@
         captionInput.dataset.fbFocusKey = `caption:${item.id}`;
         captionInput.addEventListener("input", () => {
           item.caption = captionInput.value;
+          scheduleCaptionSave(item.id, captionInput.value);
         });
         captionInput.addEventListener("blur", () => {
+          if (pendingCaptionTimers.has(item.id)) {
+            root.clearTimeout(pendingCaptionTimers.get(item.id));
+            pendingCaptionTimers.delete(item.id);
+          }
+          pendingCaptionValues.delete(item.id);
           void requestJson(`/api/feedback/items/${encodeURIComponent(item.id)}`, {
             method: "PATCH",
             body: { caption: captionInput.value },

@@ -1598,14 +1598,86 @@
       '∴': '\\therefore'
     };
 
+    const MATH_UNICODE_RE = /[∥⊥∠≤≥≠≈≡≌∽△∵∴]/g;
+
+    function isEscapedAt(text, idx) {
+      let slashes = 0;
+      for (let pos = idx - 1; pos >= 0 && text[pos] === '\\'; pos -= 1) slashes += 1;
+      return (slashes % 2) === 1;
+    }
+
+    function replaceMathUnicodeInsideMath(expr) {
+      return expr.replace(MATH_UNICODE_RE, (ch, offset) => {
+        const cmd = MATH_UNICODE_TO_LATEX[ch];
+        const next = expr[offset + ch.length] || '';
+        return /^[A-Za-z]$/.test(next) ? `${cmd} ` : cmd;
+      });
+    }
+
     /**
-     * 把裸 Unicode 数学符号包进 KaTeX 数学模式，再交给 KaTeX 渲染。
-     *
-     * 为什么需要：正文里常见「AB ∥ CD」这种裸字符，不在 $...$ 里，KaTeX 不会碰它。
-     * U+2225 于是用正文字体显示 —— 字形是两条直竖线，看着像「平行被写成竖杠」，
-     * 还和题干里 $AB\parallel DC$ 渲染出来的样子对不上。
-     * 统一包成 $\parallel$ 之后，题干、选项、解析、AI 结果里的平行符号才长得一样。
+     * 把裸 Unicode 数学符号按所处环境归一化，再交给 KaTeX auto-render 渲染：
+     * - 数学环境外（普通正文）：包成 $\parallel$，避免正文字体把 ∥ 显示成两条竖杠；
+     * - 数学环境内（$...$ / $$...$$ / \(...\) / \[...\]）：直接换成 \perp 等命令，
+     *   不再二次包 $，彻底避免嵌套 $ 造成公式炸成红色源码（#153）。
      */
+    function normalizeMathUnicodeText(value) {
+      if (!value || !/[∥⊥∠≤≥≠≈≡≌∽△∵∴]/.test(value)) return value;
+      const out = [];
+      let plainStart = 0;
+      let i = 0;
+      const n = value.length;
+      const flushPlain = (end) => {
+        if (end <= plainStart) return;
+        out.push(value.slice(plainStart, end).replace(MATH_UNICODE_RE, (ch) => `$${MATH_UNICODE_TO_LATEX[ch]}$`));
+      };
+      while (i < n) {
+        const ch = value[i];
+        if (ch === '$' && !isEscapedAt(value, i)) {
+          const isDouble = i + 1 < n && value[i + 1] === '$';
+          const openLen = isDouble ? 2 : 1;
+          let found = -1;
+          for (let j = i + openLen; j <= n - openLen; j += 1) {
+            const match = isDouble ? (value[j] === '$' && value[j + 1] === '$') : (value[j] === '$');
+            if (match && !isEscapedAt(value, j)) {
+              found = j;
+              break;
+            }
+          }
+          if (found !== -1) {
+            flushPlain(i);
+            const delim = isDouble ? '$$' : '$';
+            out.push(delim + replaceMathUnicodeInsideMath(value.slice(i + openLen, found)) + delim);
+            i = found + openLen;
+            plainStart = i;
+            continue;
+          }
+          i += openLen;
+          continue;
+        }
+        if (ch === '\\' && !isEscapedAt(value, i) && i + 1 < n && (value[i + 1] === '[' || value[i + 1] === '(')) {
+          const open = value[i + 1] === '[' ? '\\[' : '\\(';
+          const close = value[i + 1] === '[' ? '\\]' : '\\)';
+          let found = -1;
+          for (let j = i + 2; j <= n - 2; j += 1) {
+            if (value[j] === close[0] && value[j + 1] === close[1] && !isEscapedAt(value, j)) {
+              found = j;
+              break;
+            }
+          }
+          if (found !== -1) {
+            flushPlain(i);
+            out.push(open + replaceMathUnicodeInsideMath(value.slice(i + 2, found)) + close);
+            i = found + 2;
+            plainStart = i;
+            continue;
+          }
+        }
+        i += 1;
+      }
+      flushPlain(n);
+      return out.join('');
+    }
+
     function normalizeMathUnicodeIn(root) {
       if (!root || typeof root.querySelectorAll !== 'function') return;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -1625,10 +1697,7 @@
           nextValue = window.QBRender.normalizeArcInMathText(nextValue);
         }
         if (hasUnicode) {
-          nextValue = nextValue.replace(
-            /[∥⊥∠≤≥≠≈≡≌∽△∵∴]/g,
-            (ch) => `$${MATH_UNICODE_TO_LATEX[ch]}$`
-          );
+          nextValue = normalizeMathUnicodeText(nextValue);
         }
         if (nextValue !== value) textNode.nodeValue = nextValue;
       });
