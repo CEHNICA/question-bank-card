@@ -85,6 +85,29 @@ urlpatterns = [
     path(
         "eagle/workbench-dedup.js", views._frontend("eagle/workbench-dedup.js", "application/javascript; charset=utf-8")
     ),
+    path(
+        "eagle/workbench-context-menu.js",
+        views._frontend("eagle/workbench-context-menu.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-filters.js",
+        views._frontend("eagle/workbench-filters.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-batch.js", views._frontend("eagle/workbench-batch.js", "application/javascript; charset=utf-8")
+    ),
+    path(
+        "eagle/workbench-tagging.js",
+        views._frontend("eagle/workbench-tagging.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-folder-tree.js",
+        views._frontend("eagle/workbench-folder-tree.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-filter-ui.js",
+        views._frontend("eagle/workbench-filter-ui.js", "application/javascript; charset=utf-8"),
+    ),
     path("eagle/workbench.js", views._frontend("eagle/workbench.js", "application/javascript; charset=utf-8")),
     # 试题篮的 A4 预览页：独立文档 + iframe 隔离（library.css 带 body 级全局样式）。
     # 必须走 _page 注入 ?v= 指纹：styles.css / exam-layout.js 等是一周长缓存，

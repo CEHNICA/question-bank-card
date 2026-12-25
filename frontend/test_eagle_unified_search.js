@@ -5,11 +5,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { functionSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const eagle = path.join(__dirname, "eagle");
 const html = fs.readFileSync(path.join(eagle, "index.html"), "utf8");
-const js = fs.readFileSync(path.join(eagle, "workbench.js"), "utf8");
+const js = eagleSource();
 
 assert.match(html, /id="globalSearchInput"[\s\S]{0,120}aria-label="搜索题目、答案、解析、标签"/, "顶栏搜索框读屏名称写明搜索范围");
 assert.match(html, /id="globalSearchInput"[\s\S]{0,200}title="搜索题目、答案、解析、标签，按 \/ 聚焦"/, "悬停提示写明搜索范围");

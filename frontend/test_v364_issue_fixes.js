@@ -61,7 +61,8 @@ test("#119 renderAdaptiveOptionsHtml filters empty option keys so cols and rows 
 });
 
 test("#120 home panel and question list stay strictly mutually exclusive", () => {
-  const workbenchJs = read("eagle/workbench.js");
+  const { eagleSource } = require("./test_eagle_source");
+  const workbenchJs = eagleSource();
   const homeJs = read("tug-home.js");
   const themeCss = read("tug-theme.css");
 
