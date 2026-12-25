@@ -66,8 +66,8 @@ from .core import (
     type_blocked,
     user_root,
 )
-from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .fast_intake import cmd_fast_intake, show_fast_intake
+from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     approval_label,
@@ -137,6 +137,11 @@ from .library import (
 )
 from .mcp import (
     CARD,
+    COMPACT_INSTRUCTIONS,
+    COMPACT_TOOL_MAPPING,
+    LEGACY_TO_COMPACT,
+    MCP_COMPACT_TOOL_NAMES,
+    MCP_COMPACT_TOOLS,
     MCP_CORE_TOOL_NAMES,
     MCP_INSTRUCTIONS,
     MCP_PROFILES,
@@ -195,6 +200,8 @@ __all__ = [
     "CARD",
     "CHECKERS",
     "COMMANDS",
+    "COMPACT_INSTRUCTIONS",
+    "COMPACT_TOOL_MAPPING",
     "CliError",
     "Client",
     "DECIDED_TYPES",
@@ -209,6 +216,9 @@ __all__ = [
     "FIGURE_BLOCKS",
     "FILTERS",
     "GUIDE_FILES",
+    "LEGACY_TO_COMPACT",
+    "MCP_COMPACT_TOOL_NAMES",
+    "MCP_COMPACT_TOOLS",
     "MCP_CORE_TOOL_NAMES",
     "MCP_INSTRUCTIONS",
     "MCP_PROFILES",

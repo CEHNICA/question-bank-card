@@ -10,7 +10,7 @@ from ..core import Client
 
 McpHandler = Callable[[Client, dict[str, Any], str | None], tuple[dict | list, list[str]]]
 
-MCP_PROFILES = ("core", "full")
+MCP_PROFILES = ("compact", "core", "full")
 MCP_CORE_TOOL_NAMES = frozenset(
     {
         "capabilities",
@@ -131,13 +131,7 @@ class McpRegistry:
         self.tools: list[tuple[str, str, dict]] = []
         self.handlers: dict[str, McpHandler] = {}
 
-    def add(
-        self,
-        name: str,
-        description: str,
-        schema: dict,
-        handler: McpHandler,
-    ) -> None:
+    def add(self, name: str, description: str, schema: dict, handler: McpHandler) -> None:
         if name in self.handlers:
             raise ValueError(f"重复注册 MCP 工具：{name}")
         self.tools.append((name, description, schema))
