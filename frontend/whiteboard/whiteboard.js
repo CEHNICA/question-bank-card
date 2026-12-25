@@ -1610,6 +1610,11 @@
       hy: 21,
       svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M16.8 3.6L20.4 7.2L9.2 18.4L3 21L5.6 14.8L16.8 3.6Z" fill="#FFFFFF" fill-opacity="0.94" stroke="#374151" stroke-width="1.35" stroke-linejoin="round"/><path d="M14.2 6.2L17.8 9.8" stroke="#6B7280" stroke-width="1.1"/><path d="M5.6 14.8L9.2 18.4" stroke="#374151" stroke-width="1.2"/><path d="M3 21L4.7 16.9L7.1 19.3L3 21Z" fill="#1F2933"/></svg>',
     },
+    fineliner: {
+      hx: 3,
+      hy: 21,
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M17.2 3.8L20.2 6.8L10.6 16.4L7.6 13.4L17.2 3.8Z" fill="#FFFFFF" fill-opacity="0.94" stroke="#374151" stroke-width="1.35" stroke-linejoin="round"/><path d="M7.6 13.4L5.2 17.8L6.2 18.8L10.6 16.4Z" fill="#E5E7EB" stroke="#374151" stroke-width="1.2" stroke-linejoin="round"/><path d="M5.2 17.8L3 21" stroke="#1F2933" stroke-width="1.8" stroke-linecap="round"/><path d="M14.2 6.8L17.2 9.8" stroke="#1F2933" stroke-width="1.35"/></svg>',
+    },
     highlighter: {
       hx: 4,
       hy: 20,
@@ -1635,20 +1640,30 @@
     return `url("data:image/svg+xml,${encoded}") ${tpl.hx} ${tpl.hy}, crosshair`;
   }
 
+  // 工具栏图标 ↔ 画布动态笔尖光标 1:1 映射（均 45° 朝左下，与设计稿完全一致）
+  function resolveToolCursorKind(toolKey, penConfigs = state.penConfigs) {
+    const key = String(toolKey || 'pen-0');
+    if (key === 'eraser') return 'eraser';
+    if (!key.startsWith('pen-')) return '';
+    const idx = Number(key.slice(4));
+    const cfg = Array.isArray(penConfigs) ? penConfigs[idx] : null;
+    if (cfg?.isHighlighter || cfg?.nib === 'highlighter') return 'highlighter';
+    if (cfg?.nib === 'brush' || cfg?.shape === 'brush' || cfg?.nib === 'marker') return 'brush';
+    if (cfg?.nib === 'pencil') return 'pencil';
+    if (idx === 1) return 'pencil';
+    if (idx === 2) return 'fineliner';
+    if (idx === 3) return 'brush';
+    return 'fountain';
+  }
+
   function syncCanvasStageCursorAttr() {
     if (!els.canvasStage) return;
     const toolKey = String(state.activeTool || 'pen-0');
     els.canvasStage.dataset.tool = toolKey;
-    if (toolKey.startsWith('pen-')) {
+    const cursorKind = resolveToolCursorKind(toolKey, state.penConfigs);
+    if (toolKey.startsWith('pen-') && cursorKind) {
       const idx = Number(toolKey.slice(4));
       const cfg = state.penConfigs[idx];
-      const cursorKind = cfg?.isHighlighter
-        ? 'highlighter'
-        : (cfg?.nib === 'brush' || cfg?.shape === 'brush')
-          ? 'brush'
-          : (cfg?.nib === 'pencil' || idx === 2)
-            ? 'pencil'
-            : 'fountain';
       if (cfg) {
         els.canvasStage.dataset.nib = cfg.isHighlighter ? 'highlighter' : (cfg.nib || 'fountain');
       } else {
@@ -1659,7 +1674,7 @@
         els.canvasStage.dataset.toolCursor = cursorKind;
         els.canvasStage.style.setProperty('--wb-tool-cursor', cursorUrl);
       }
-    } else if (toolKey === 'eraser') {
+    } else if (cursorKind === 'eraser') {
       delete els.canvasStage.dataset.nib;
       const cursorUrl = buildToolCursorUrl('eraser', '#1F2933');
       els.canvasStage.dataset.toolCursor = 'eraser';
@@ -1923,6 +1938,23 @@
     }
   }
 
+  function closeAidsMenu() {
+    if (!els.aidsPopover || els.aidsPopover.hidden) return;
+    els.aidsPopover.hidden = true;
+    if (els.aidsMenuBtn) els.aidsMenuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function syncAidsMenuIndicator() {
+    const active = Boolean(
+      state.activeTool === 'laser'
+      || state.activeTool === 'space'
+      || state.ruler?.visible
+      || state.curtain?.visible,
+    );
+    if (els.aidsMenuBtn) els.aidsMenuBtn.classList.toggle('has-active-aid', active);
+    if (els.aidsActiveDot) els.aidsActiveDot.hidden = !active;
+  }
+
   function openToolPopover(toolKey, anchorBtn) {
     if (!els.toolPopover || !els.canvasStage) return;
     const supported = ['pen-0', 'pen-1', 'pen-2', 'pen-3', 'pen-4', 'laser', 'space', 'eraser', 'select', 'text'];
@@ -1930,6 +1962,10 @@
       closeToolPopover();
       return;
     }
+    const effectiveAnchor = (anchorBtn && els.aidsPopover && els.aidsPopover.contains(anchorBtn))
+      ? (els.aidsMenuBtn || anchorBtn)
+      : anchorBtn;
+    closeAidsMenu();
     state.openPopoverTool = toolKey;
     syncPopoverContents(toolKey);
     els.toolPopover.hidden = false;
@@ -1937,7 +1973,7 @@
 
     // 紧贴点击图标的正下方对齐，且指向箭头精确对准按钮中心
     const stageRect = els.canvasStage.getBoundingClientRect();
-    const btnRect = anchorBtn ? anchorBtn.getBoundingClientRect() : null;
+    const btnRect = effectiveAnchor ? effectiveAnchor.getBoundingClientRect() : null;
     const popW = els.toolPopover.offsetWidth || 256;
     const anchorCenterX = btnRect
       ? (btnRect.left - stageRect.left) + (btnRect.width / 2)
@@ -1960,6 +1996,7 @@
     }
     syncCanvasStageCursorAttr();
     syncCurrentPenUI();
+    syncAidsMenuIndicator();
     if (announce) announceToolChange(toolKey);
     if (els.toolDock) {
       els.toolDock.querySelectorAll('button[data-tool]').forEach((btn) => {
@@ -5980,6 +6017,7 @@
       els.rulerBtn.classList.toggle('is-active', next);
       els.rulerBtn.setAttribute('aria-pressed', String(next));
     }
+    syncAidsMenuIndicator();
     if (next) updateRulerTransform();
   }
 
@@ -6082,6 +6120,7 @@
       els.curtainBtn.classList.toggle('is-active', next);
       els.curtainBtn.setAttribute('aria-pressed', String(next));
     }
+    syncAidsMenuIndicator();
     if (next) renderCurtainPosition();
   }
 
@@ -15778,8 +15817,24 @@
       evt.stopPropagation();
       const btn = evt.target.closest('button[data-tool]');
       if (!btn) return;
+      const fromAids = Boolean(els.aidsPopover && els.aidsPopover.contains(btn));
       selectTool(btn.dataset.tool, { togglePopover: true, anchorBtn: btn });
+      if (fromAids) closeAidsMenu();
     });
+    if (els.aidsMenuBtn && els.aidsPopover) {
+      els.aidsMenuBtn.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        closeToolPopover();
+        if (els.exportMenu && !els.exportMenu.hidden) {
+          els.exportMenu.hidden = true;
+          els.exportMenuBtn?.setAttribute('aria-expanded', 'false');
+          els.exportMenuBtn?.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
+        }
+        const willOpen = els.aidsPopover.hidden;
+        els.aidsPopover.hidden = !willOpen;
+        els.aidsMenuBtn.setAttribute('aria-expanded', String(willOpen));
+      });
+    }
     els.toolDock.addEventListener('contextmenu', (evt) => {
       const btn = evt.target.closest('button[data-tool]');
       if (!btn) return;
@@ -15793,6 +15848,7 @@
     if (els.cyclePenBtn) {
       els.cyclePenBtn.addEventListener('click', (evt) => {
         evt.stopPropagation();
+        closeAidsMenu();
         cyclePenTool(1, { showHud: true });
       });
     }
@@ -16002,6 +16058,7 @@
       els.rulerBtn.addEventListener('click', (evt) => {
         evt.stopPropagation();
         closeToolPopover();
+        closeAidsMenu();
         toggleRuler();
       });
     }
@@ -16009,6 +16066,7 @@
       els.curtainBtn.addEventListener('click', (evt) => {
         evt.stopPropagation();
         closeToolPopover();
+        closeAidsMenu();
         toggleCurtain();
       });
     }
@@ -16137,6 +16195,7 @@
     els.insertImageBtn.addEventListener('click', (evt) => {
       evt.stopPropagation();
       closeToolPopover();
+      closeAidsMenu();
       els.insertImageInput.click();
     });
     els.insertImageInput.addEventListener('change', () => {
@@ -16644,6 +16703,7 @@
     els.exportMenuBtn.addEventListener('click', (evt) => {
       evt.stopPropagation();
       closeToolPopover();
+      closeAidsMenu();
       toggleToolsPopover(false);
       const willOpen = els.exportMenu.hidden;
       els.exportMenu.hidden = !willOpen;
@@ -16652,6 +16712,9 @@
     });
     document.addEventListener('click', (evt) => {
       closeToolPopover();
+      if (!els.aidsMenuWrap || !(evt.target instanceof Node) || !els.aidsMenuWrap.contains(evt.target)) {
+        closeAidsMenu();
+      }
       const inCanvas = Boolean(els.canvasHost && evt.target instanceof Node && els.canvasHost.contains(evt.target));
       hideSnapPill({ keepArmedMove: inCanvas });
       if (!els.axesPrompt || !(evt.target instanceof Node) || !els.axesPrompt.contains(evt.target)) {
@@ -17278,6 +17341,7 @@
         clearCanvasImageOverlay();
         hideAxesPrompt();
         hideSnapPill();
+        closeAidsMenu();
         toggleAvatarPopover(false);
         toggleBrainDrawer(false);
         const toolsWasOpen = Boolean(els.toolsPopover && !els.toolsPopover.hidden);
@@ -17297,6 +17361,7 @@
         if (els.shortcutsModal && !els.shortcutsModal.hidden) return true;
         if (els.toolsPopover && !els.toolsPopover.hidden) return true;
         if (els.toolPopover && !els.toolPopover.hidden) return true;
+        if (els.aidsPopover && !els.aidsPopover.hidden) return true;
         if (els.avatarPopover && !els.avatarPopover.hidden) return true;
         if (els.brainPopover && !els.brainPopover.hidden) return true;
         if (els.exportMenu && !els.exportMenu.hidden) return true;
@@ -17556,6 +17621,10 @@
 
   async function init() {
     els.toolDock = $('wbToolDock');
+    els.aidsMenuWrap = $('wbAidsMenuWrap');
+    els.aidsMenuBtn = $('wbAidsMenuBtn');
+    els.aidsPopover = $('wbAidsPopover');
+    els.aidsActiveDot = $('wbAidsActiveDot');
     els.undoBtn = $('wbUndoBtn');
     els.redoBtn = $('wbRedoBtn');
     els.insertImageBtn = $('wbInsertImageBtn');
