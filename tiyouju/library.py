@@ -218,7 +218,10 @@ def cmd_clear_ai_answers(client: Client, args) -> dict:
     undo = getattr(args, "undo", None)
     if undo:
         return client.post("/api/library/metadata/undo", {"batch_id": undo})
-    body: dict = {"dry_run": not bool(getattr(args, "apply", False)), "agent": client.agent}
+    apply_flag = bool(getattr(args, "apply", False))
+    if apply_flag and bool(getattr(args, "dry_run", False)):
+        raise CliError("--apply 和 --dry-run 不能同时使用")
+    body: dict = {"dry_run": not apply_flag, "agent": client.agent}
     refs = list(getattr(args, "questions", None) or [])
     paper = getattr(args, "paper", None)
     group_id = getattr(args, "group_id", None)

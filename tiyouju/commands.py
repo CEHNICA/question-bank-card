@@ -167,10 +167,10 @@ SHOWERS = {
     "figures_export": show_figures_export,
     "figures-apply": show_figures_apply,
     "figures_apply": show_figures_apply,
-    "figure_layout": show_figure_layout,
     "figure-layout": show_figure_layout,
-    "layout_check": show_layout_check,
+    "figure_layout": show_figure_layout,
     "layout-check": show_layout_check,
+    "layout_check": show_layout_check,
     "approve": show_approve,
     "publish": show_publish,
     "unapprove": show_unapprove,
@@ -566,10 +566,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--only", action="append", metavar="编号", help="只处理指定配图标号（如 Q-xxxxxxxx-1）或题目编号，可传多次"
     )
     fig_apply.add_argument("--apply", action="store_true", help="真正写入题库（会生成题目新版本并保留旧版本）")
+    fig_apply.add_argument("--dry-run", action="store_true", help="明确只预览不写入（默认即预览，不可与 --apply 同用）")
 
     fig_layout = sub.add_parser(
-        "figure_layout",
-        aliases=["figure-layout"],
+        "figure-layout",
+        aliases=["figure_layout"],
         parents=[common],
         help="只读查看一道题当前每张配图的版式（宽/排法/对齐/锚点/同行/编号/图注）",
     )
@@ -577,8 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     fig_layout.add_argument("card")
 
     layout_chk = sub.add_parser(
-        "layout_check",
-        aliases=["layout-check"],
+        "layout-check",
+        aliases=["layout_check"],
         parents=[common],
         help="配图排版自检：检查环绕降级、栏宽占比、剩余文字宽度、跨页风险与 A3 双栏冲突并给出建议",
     )
@@ -594,6 +595,9 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--green", action="store_true", help="一起通过已逐题对照原卷核对的绿卡")
     approve.add_argument("--text-only", action="store_true", help="只批量通过纯文字直切题（助手切题并直接录入文字）")
     approve.add_argument("--apply", action="store_true", help="配合 --text-only：真正通过并入库；默认只预览")
+    approve.add_argument(
+        "--dry-run", action="store_true", help="配合 --text-only：明确只预览不写入（默认即预览，不可与 --apply 同用）"
+    )
 
     unapprove = sub.add_parser("unapprove", parents=[common], help="撤销 AI 打的勾")
     unapprove.add_argument("paper")
@@ -691,6 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
     clear_p.add_argument("--group-id", type=int, help="按题组编号清除")
     clear_p.add_argument("--all", action="store_true", help="清除全库（先 --dry-run 看清数量）")
     clear_p.add_argument("--apply", action="store_true", help="真正清除；默认只预览")
+    clear_p.add_argument("--dry-run", action="store_true", help="明确只预览不清除（默认即预览，不可与 --apply 同用）")
     clear_p.add_argument("--undo", metavar="批次", help="按批次号撤销一次清除")
     relation = sub.add_parser("relation", parents=[common], help="添加、移除或查看问题脉络")
     relation.add_argument("action", choices=["add", "remove", "tree", "import"])
@@ -1078,10 +1083,10 @@ COMMANDS = {
     "figures_export": cmd_figures_export,
     "figures-apply": cmd_figures_apply,
     "figures_apply": cmd_figures_apply,
-    "figure_layout": cmd_figure_layout,
     "figure-layout": cmd_figure_layout,
-    "layout_check": cmd_layout_check,
+    "figure_layout": cmd_figure_layout,
     "layout-check": cmd_layout_check,
+    "layout_check": cmd_layout_check,
     "approve": cmd_approve,
     "unapprove": cmd_unapprove,
     "reread": cmd_reread,

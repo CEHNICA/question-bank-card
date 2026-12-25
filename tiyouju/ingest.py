@@ -1590,9 +1590,12 @@ def cmd_approve(client: Client, args) -> dict:
     if getattr(args, "text_only", False):
         if args.green or args.cards:
             raise CliError("--text-only 只按整卷批量处理，不能再写题号或和 --green 一起用")
+        apply_flag = bool(getattr(args, "apply", False))
+        if apply_flag and bool(getattr(args, "dry_run", False)):
+            raise CliError("--apply 和 --dry-run 不能同时使用")
         result = client.post(
             f"/api/papers/{paper['id']}/approve-text-direct",
-            {"dry_run": not bool(getattr(args, "apply", False)), **tag},
+            {"dry_run": not apply_flag, **tag},
         )
         return {
             "text_only": True,
@@ -1606,6 +1609,8 @@ def cmd_approve(client: Client, args) -> dict:
         }
     if getattr(args, "apply", False):
         raise CliError("--apply 只和 --text-only 一起用")
+    if getattr(args, "dry_run", False):
+        raise CliError("--dry-run 只和 --text-only 一起用")
     if args.green:
         result = client.post(f"/api/papers/{paper['id']}/approve-green", tag)
         return {"paper": paper_summary(result["paper"]), "approved": result.get("approved", 0), "results": []}

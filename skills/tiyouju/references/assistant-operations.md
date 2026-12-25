@@ -75,7 +75,7 @@
 | 看待处理提案（可带原图/配图） | `tiyouju workbench --images --json` | `read_workbench(include_images=true)` |
 | 采纳 / 拒绝一条提案 | `tiyouju workbench --accept <提案ID> --agent "助手名"` / `--reject <提案ID> --reason "…"` | `decide_workbench_proposal` |
 | 批量采纳 / 拒绝提案 | `tiyouju workbench --accept-all --agent "助手名"` / `--reject-all`（`--clear` 同义） | `decide_workbench_batch` |
-| 撤回入库 / 查看回收站 / 恢复 / 永久删除 | `tiyouju withdraw <题>` / `library-trash` / `restore <题>` / `purge <题> --confirm --agent "助手名"` | `withdraw_library_question` / `list_library_trash` / `restore_library_question` / `purge_library_question` |
+| 撤回入库 / 查看回收站 / 恢复 / 永久删除 | `tiyouju withdraw <题>` / `library-trash` / `restore <题>` / `purge <题> --confirm` | `withdraw_library_question` / `list_library_trash` / `restore_library_question` / `purge_library_question` |
 | 批量导入整本答案书 / 官方解析 | `tiyouju solutions import --file x.json --dry-run` | `import_solutions` |
 | 配图归属 | `tiyouju figures <试卷> <题号> --use 1` | `set_figures` |
 | 核对无误打勾 | `tiyouju approve <试卷> <题号>` | `approve_cards` |

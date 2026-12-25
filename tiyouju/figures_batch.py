@@ -474,6 +474,8 @@ def cmd_figures_apply(client, args) -> dict:
     only = list(getattr(args, "only", None) or [])
     items = _prepare_items(payload, manifest_dir, from_dir, only)
     apply_flag = bool(getattr(args, "apply", False))
+    if apply_flag and bool(getattr(args, "dry_run", False)):
+        raise CliError("--apply 和 --dry-run 不能同时使用")
     result: dict = {
         "mode": "apply" if apply_flag else "preview",
         "applied": False,
