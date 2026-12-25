@@ -156,6 +156,9 @@ def _guard(request, *, json_body: bool = True):
     return None
 
 
+AGENT_CUT_BODY_LIMIT = 2_000_000
+
+
 def _body(request, limit: int = 200_000) -> dict | None:
     if len(request.body) > limit:
         return None
@@ -164,6 +167,28 @@ def _body(request, limit: int = 200_000) -> dict | None:
     except (ValueError, TypeError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _body_checked(request, limit: int = 200_000) -> tuple[dict | None, JsonResponse | None]:
+    raw_len = len(request.body)
+    if raw_len > limit:
+        limit_kb = limit // 1024
+        return None, JsonResponse(
+            {
+                "error": f"请求体超过 {limit_kb}KB 上限（当前 {raw_len} 字节，上限 {limit} 字节）；请减少单次提交数量并分批调用。",
+                "code": "payload_too_large",
+                "actual_bytes": raw_len,
+                "limit_bytes": limit,
+            },
+            status=413,
+        )
+    try:
+        payload = json.loads(request.body or b"{}")
+    except (ValueError, TypeError):
+        return None, _error("请求内容不正确（不是有效的 JSON 对象）")
+    if not isinstance(payload, dict):
+        return None, _error("请求内容不正确（不是有效的 JSON 对象）")
+    return payload, None
 
 
 def _valid_bbox(value) -> list[float] | None:
@@ -2966,6 +2991,8 @@ def paper_blocks(request, paper_id):
         if block.html:
             item["html"] = block.html
             item["table_markdown"] = tables.to_text(block.html)
+            item["table_latex"] = tables.to_latex(block.html)
+            item["has_merged_cells"] = tables.has_merged_cells(block.html)
         blocks.append(item)
     return JsonResponse(
         {"paper": paper_json(paper), "pages": paper.pages, "structure": paper.structure, "blocks": blocks}
@@ -3979,10 +4006,11 @@ def paper_agent_cut(request, paper_id):
     if rejected:
         return rejected
     paper = get_object_or_404(Paper, pk=paper_id)
+    payload, body_error = _body_checked(request, limit=AGENT_CUT_BODY_LIMIT)
+    if body_error is not None:
+        return body_error
     try:
-        operation, repeated, created_ids, replaced_ids, skipped_protected = agent_cutting.apply_cuts(
-            paper.pk, _body(request)
-        )
+        operation, repeated, created_ids, replaced_ids, skipped_protected = agent_cutting.apply_cuts(paper.pk, payload)
     except question_layout.LayoutError as error:
         return _layout_error(error, paper.pk)
     invalidate_paper_detail_cache(paper.pk)
@@ -3991,6 +4019,28 @@ def paper_agent_cut(request, paper_id):
     response["replaced_ids"] = replaced_ids
     response["skipped_protected"] = skipped_protected
     return JsonResponse(response)
+
+
+@csrf_exempt
+def paper_backfill_anchors(request, paper_id):
+    """为指定资料里缺失 source_anchor_seq 的历史题卡补齐原卷阅读锚点。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    paper = get_object_or_404(Paper, pk=paper_id)
+    payload, body_error = _body_checked(request)
+    if body_error is not None:
+        return body_error
+    assert payload is not None
+    try:
+        result = agent_cutting.backfill_anchors(paper.pk, force=bool(payload.get("force")))
+    except question_layout.LayoutError as error:
+        return _error(str(error), error.status)
+    if result.get("updated"):
+        invalidate_paper_detail_cache(paper.pk)
+    return JsonResponse(result)
 
 
 # ---------------------------------------------------------------- 题卡
@@ -4535,7 +4585,10 @@ def question_action(request, question_id, action: str):
             if value and figure_jobs.has_active_job(question.pk):
                 return _error("配图还在后台处理中，请稍候；也可先手动框图或确认无图。")
             if value and blocks_approval(review):
-                return _error(f"这道题暂时不能通过：{blocking_message(review)}。请先补配图，或确认本题确实无图")
+                return _error(
+                    f"这道题暂时不能通过：{blocking_message(review)}。"
+                    f"请先补配图，或确认本题确实无图（CLI 可先运行 tiyouju figures {question.paper_id} #{question.pk} --none）"
+                )
             if value and library.type_blocks_approval(question):
                 return _error(f"这道题暂时不能通过：{qtypes.BLOCK_MESSAGE}（单选、多选、填空、判断或解答）")
             if value:
@@ -6809,6 +6862,7 @@ from .workbench_views import (  # noqa: F401
     library_assistant_handoff,
     library_assistant_prepare,
     library_assistant_proposal_decide,
+    library_assistant_proposals,
     library_assistant_proposals_batch_decide,
     library_assistant_propose,
     library_assistant_release,

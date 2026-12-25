@@ -154,6 +154,25 @@ class Client:
                     str(message) if message else f"题有据返回错误 {error.code}", error_code=error_code, details=details
                 ) from None
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
+                is_timeout = isinstance(error, TimeoutError) or (
+                    isinstance(error, urllib.error.URLError)
+                    and isinstance(getattr(error, "reason", None), TimeoutError)
+                )
+                if is_timeout:
+                    method = (request.get_method() or "GET").upper()
+                    req_path = urllib.parse.urlsplit(request.full_url).path or "/"
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                        raise CliError(
+                            f"等待题有据响应超时（超过 {timeout:g} 秒，{method} {req_path}）："
+                            "服务端可能仍在处理或已提交成功！请先查询确认结果，切勿盲目重试以免造成重复写入。",
+                            EXIT_ERROR,
+                            error_code="read_timeout",
+                        ) from error
+                    raise CliError(
+                        f"读取题有据超时（超过 {timeout:g} 秒，{method} {req_path}），软件可能正忙于处理批量任务，请稍后重试。",
+                        EXIT_ERROR,
+                        error_code="read_timeout",
+                    ) from error
                 raise CliError(
                     f"连不上题有据（{self.url}）。软件没有打开的话，运行 `tiyouju start`。", EXIT_NOT_RUNNING
                 ) from error
@@ -168,7 +187,7 @@ class Client:
         with self._open(urllib.request.Request(self.url + path), timeout) as response:
             return response.read()
 
-    def post(self, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+    def post(self, path: str, body: dict | None = None, timeout: float = 180) -> dict:
         data = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self.url + path, data=data, method="POST", headers={"Content-Type": "application/json", "X-QB-Request": "1"}
@@ -186,7 +205,7 @@ class Client:
             headers = {key.lower(): value for key, value in response.headers.items()}
             return response.read(), headers
 
-    def put(self, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+    def put(self, path: str, body: dict | None = None, timeout: float = 180) -> dict:
         data = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self.url + path, data=data, method="PUT", headers={"Content-Type": "application/json", "X-QB-Request": "1"}
@@ -194,7 +213,7 @@ class Client:
         with self._open(request, timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def patch(self, path: str, body: dict | None = None, timeout: float = 60) -> dict:
+    def patch(self, path: str, body: dict | None = None, timeout: float = 180) -> dict:
         data = json.dumps(body or {}, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self.url + path,

@@ -14,21 +14,185 @@
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from copy import deepcopy
+from datetime import timedelta
 from typing import Any
 
 from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
 
-from . import figure_policy, intake_fast, library, prose, qtypes, question_layout
-from .models import Paper, PublishedQuestion, Question, QuestionDeletionBatch, QuestionGroup, QuestionLayoutOperation
+from . import figure_policy, intake_fast, library, prose, qtypes, question_layout, tables
+from .models import (
+    Block,
+    Paper,
+    PublishedQuestion,
+    Question,
+    QuestionDeletionBatch,
+    QuestionGroup,
+    QuestionLayoutOperation,
+)
 from .pipeline import candidates_in
 from .textnorm import fix_symbols
 
 REPLACE_SCOPES = {"none", "page", "group", "paper", "question_ids"}
 SLOTS = {"stem", *library.OPTION_KEYS}
 TYPES = set(qtypes.TYPES)
+DUPLICATE_RETRY_WINDOW_MINUTES = 15
+MISSING_TABLE_FLAG = "原卷范围内有表格，但当前题干未包含表格且未绑定配图，请核对是否漏表"
+
+
+def _box_overlap_ratio(inner: Any, outer: Any) -> float:
+    if not isinstance(inner, list) or len(inner) != 4 or not isinstance(outer, list) or len(outer) != 4:
+        return 0.0
+    try:
+        ax0, ay0, ax1, ay1 = (float(v) for v in inner)
+        bx0, by0, bx1, by1 = (float(v) for v in outer)
+    except (TypeError, ValueError):
+        return 0.0
+    area = max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
+    if area <= 0:
+        return 0.0
+    inter = max(0.0, min(ax1, bx1) - max(ax0, bx0)) * max(0.0, min(ay1, by1) - max(ay0, by0))
+    return inter / area
+
+
+def resolve_anchor_seq(
+    blocks_by_page: dict[int, list[dict]], regions: list[dict] | None, number: int | None
+) -> int | None:
+    """根据题目首段原卷范围与同页版面块确定阅读顺位锚点 ``source_anchor_seq``。
+
+    优先匹配带题号文字的版面块（与 0011 迁移口径一致）；对教材里的“探究 / 思考 /
+    信息技术应用 / 例题”等无显式阿拉伯数字题号的段落，回退取首个重叠版面块的 ``seq``，
+    确保按原卷顺序排序时不会因 ``source_anchor_seq=NULL`` 被甩到末尾。
+    """
+    if not regions:
+        return None
+    first = next(
+        (
+            region
+            for region in regions
+            if isinstance(region, dict)
+            and type(region.get("page_idx")) is int
+            and isinstance(region.get("bbox"), list)
+            and len(region["bbox"]) == 4
+        ),
+        None,
+    )
+    if first is None:
+        return None
+    page_blocks = blocks_by_page.get(first["page_idx"]) or []
+    if not page_blocks:
+        return None
+    try:
+        rx0, rtop, rx1, rbot = (float(v) for v in first["bbox"])
+    except (TypeError, ValueError):
+        return None
+
+    number_re = (
+        re.compile(rf"(?<!\d){int(number)}\s*[.．、:：)）]?") if number is not None and int(number) >= 1 else None
+    )
+    numbered_candidates: list[tuple[float, int]] = []
+    overlapping_seqs: list[int] = []
+
+    for block in page_blocks:
+        bbox = block.get("bbox")
+        seq = block.get("seq")
+        if not isinstance(bbox, list) or len(bbox) != 4 or type(seq) is not int:
+            continue
+        try:
+            bx0, by0, bx1, by1 = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            continue
+        cx = (bx0 + bx1) / 2.0
+        cy = (by0 + by1) / 2.0
+        horiz_ok = (rx0 - 30.0 <= cx <= rx1 + 30.0) or (min(rx1, bx1) - max(rx0, bx0) > 0)
+        if number_re is not None and rtop - 25.0 <= cy <= rbot + 10.0 and horiz_ok:
+            if number_re.search(str(block.get("text") or "")):
+                numbered_candidates.append((abs(by0 - (rtop + 9.0)), seq))
+        if (rx0 - 20.0 <= cx <= rx1 + 20.0 and rtop - 15.0 <= cy <= rbot + 15.0) or _box_overlap_ratio(
+            bbox, first["bbox"]
+        ) >= 0.3:
+            overlapping_seqs.append(seq)
+
+    if numbered_candidates:
+        return min(numbered_candidates)[1]
+    if overlapping_seqs:
+        return min(overlapping_seqs)
+    return None
+
+
+def _has_uncovered_table_block(blocks_by_page: dict[int, list[dict]], regions: list[dict], figures: list[dict]) -> bool:
+    """检查题目范围是否覆盖了 MinerU HTML 表格块，且没有绑定覆盖该表的配图。"""
+    if not regions:
+        return False
+    for region in regions:
+        if not isinstance(region, dict) or type(region.get("page_idx")) is not int:
+            continue
+        page_idx = region["page_idx"]
+        rbox = region.get("bbox")
+        if not isinstance(rbox, list) or len(rbox) != 4:
+            continue
+        for block in blocks_by_page.get(page_idx) or []:
+            if block.get("type") != "table" or not str(block.get("html") or "").strip():
+                continue
+            tbox = block.get("bbox")
+            if _box_overlap_ratio(tbox, rbox) < 0.5:
+                continue
+            covered_by_figure = any(
+                isinstance(fig, dict)
+                and fig.get("page_idx") == page_idx
+                and _box_overlap_ratio(tbox, fig.get("bbox") or []) >= 0.4
+                for fig in (figures or [])
+            )
+            if not covered_by_figure:
+                return True
+    return False
+
+
+def backfill_anchors(paper_id: Any, *, force: bool = False) -> dict[str, Any]:
+    """为指定资料里缺失 ``source_anchor_seq`` 的题卡补齐原卷阅读锚点。"""
+    paper = Paper.objects.filter(pk=paper_id).first()
+    if paper is None:
+        raise question_layout.LayoutError("资料不存在。", 404)
+    blocks_by_page: dict[int, list[dict]] = {}
+    for row in (
+        Block.objects.filter(paper=paper).order_by("seq").values("seq", "page_idx", "type", "text", "bbox", "html")
+    ):
+        blocks_by_page.setdefault(row["page_idx"], []).append(row)
+    qs = Question.objects.filter(paper=paper).order_by("id")
+    if not force:
+        qs = qs.filter(source_anchor_seq__isnull=True)
+    updated_rows: list[Question] = []
+    for question in qs:
+        anchor = resolve_anchor_seq(blocks_by_page, question.regions, question.number)
+        if anchor is not None and anchor != question.source_anchor_seq:
+            question.source_anchor_seq = anchor
+            updated_rows.append(question)
+    if updated_rows:
+        Question.objects.bulk_update(updated_rows, ["source_anchor_seq"], batch_size=500)
+    return {
+        "ok": True,
+        "paper_id": str(paper.pk),
+        "updated": len(updated_rows),
+        "question_ids": [row.pk for row in updated_rows],
+    }
+
+
+def _find_recent_duplicate_operation(paper_id: Any, batch_hash: str) -> QuestionLayoutOperation | None:
+    """CLI 读超时后未带同一 client_request_id 直接重试时，按近期内容指纹防重复落库。"""
+    cutoff = timezone.now() - timedelta(minutes=DUPLICATE_RETRY_WINDOW_MINUTES)
+    recent = QuestionLayoutOperation.objects.filter(
+        paper_id=paper_id, kind="agent_cut", created_at__gte=cutoff
+    ).order_by("-created_at")[:25]
+    for op in recent:
+        if (op.after_snapshot or {}).get("batch_hash") != batch_hash:
+            continue
+        target_ids = list(op.target_ids or [])
+        if target_ids and Question.objects.filter(pk__in=target_ids).count() == len(target_ids):
+            return op
+    return None
 
 
 def _valid_bbox(value: Any) -> list[float] | None:
@@ -304,9 +468,13 @@ def apply_cuts(
     if not isinstance(payload, dict):
         raise question_layout.LayoutError("请求内容不正确。")
     normalized_payload = dict(payload)
-    if not normalized_payload.get("client_request_id"):
+    explicit_request_id = bool(normalized_payload.get("client_request_id"))
+    if not explicit_request_id:
         normalized_payload["client_request_id"] = str(uuid.uuid4())
     identity, request_hash = question_layout._request(normalized_payload)
+    batch_hash = question_layout.digest(
+        {key: val for key, val in normalized_payload.items() if key not in {"client_request_id", "allow_duplicate"}}
+    )
     existing = question_layout._existing(paper_id, identity, request_hash)
     if existing:
         return (
@@ -316,6 +484,21 @@ def apply_cuts(
             list(existing.source_ids or []),
             list((existing.after_snapshot or {}).get("skipped_protected") or []),
         )
+    allow_duplicate = bool(normalized_payload.get("allow_duplicate"))
+    if (
+        not explicit_request_id
+        and not allow_duplicate
+        and (normalized_payload.get("replace_scope") or "none") == "none"
+    ):
+        dup_op = _find_recent_duplicate_operation(paper_id, batch_hash)
+        if dup_op is not None:
+            return (
+                dup_op,
+                True,
+                list(dup_op.target_ids or []),
+                list(dup_op.source_ids or []),
+                list((dup_op.after_snapshot or {}).get("skipped_protected") or []),
+            )
 
     raw_items = normalized_payload.get("questions")
     if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= 500:
@@ -359,6 +542,20 @@ def apply_cuts(
                     list(existing.source_ids or []),
                     list((existing.after_snapshot or {}).get("skipped_protected") or []),
                 )
+            if (
+                not explicit_request_id
+                and not allow_duplicate
+                and (normalized_payload.get("replace_scope") or "none") == "none"
+            ):
+                dup_op = _find_recent_duplicate_operation(paper_id, batch_hash)
+                if dup_op is not None:
+                    return (
+                        dup_op,
+                        True,
+                        list(dup_op.target_ids or []),
+                        list(dup_op.source_ids or []),
+                        list((dup_op.after_snapshot or {}).get("skipped_protected") or []),
+                    )
 
             # 1. 先校验全部待建题卡参数，任一题校验失败即整批回滚
             groups_cache = list(QuestionGroup.objects.filter(paper=paper).order_by("sequence", "id"))
@@ -408,14 +605,18 @@ def apply_cuts(
                     }
                 )
 
-            # 1.5 可选本地版面块吸附：助手看图直录时给粗框，利用已有 MinerU/本地版面块收紧题框与配图，不调用模型
-            snapped_questions = 0
-            if snap_blocks and incoming_pages:
-                blocks_by_page: dict[int, list[dict]] = {}
-                for row in paper.blocks.filter(page_idx__in=incoming_pages).values(
-                    "seq", "page_idx", "type", "text", "bbox", "html"
+            # 1.5 加载同页版面块：用于可选本地吸附、自动补 source_anchor_seq 及表格缺失核查
+            blocks_by_page: dict[int, list[dict]] = {}
+            if incoming_pages:
+                for row in (
+                    paper.blocks.filter(page_idx__in=incoming_pages)
+                    .order_by("seq")
+                    .values("seq", "page_idx", "type", "text", "bbox", "html")
                 ):
                     blocks_by_page.setdefault(row["page_idx"], []).append(row)
+
+            snapped_questions = 0
+            if snap_blocks and blocks_by_page:
                 for page_idx in sorted(incoming_pages):
                     page_blocks = blocks_by_page.get(page_idx)
                     if not page_blocks:
@@ -547,6 +748,14 @@ def apply_cuts(
 
                 text_fields = spec["text_fields"]
                 is_direct_text = text_fields is not None
+                anchor_seq = resolve_anchor_seq(blocks_by_page, spec["regions"], number)
+                missing_table_flags = (
+                    [MISSING_TABLE_FLAG]
+                    if is_direct_text
+                    and not tables.has_table(text_fields["stem"])
+                    and _has_uncovered_table_block(blocks_by_page, spec["regions"], spec["figures"])
+                    else []
+                )
                 question = Question.objects.create(
                     paper=paper,
                     group=group,
@@ -560,6 +769,7 @@ def apply_cuts(
                     figure_review=figure_review,
                     start_source="assistant",
                     source_kind=spec["source_kind"],
+                    source_anchor_seq=anchor_seq,
                     processing_mode="manual",
                     body_mode="text" if is_direct_text else "source_image",
                     stem=text_fields["stem"] if is_direct_text else "",
@@ -583,6 +793,7 @@ def apply_cuts(
                                     if is_direct_text
                                     else ["原图题范围已由助手切分保存，请对照原卷核对；如需识读可提交识读队列。"]
                                 ),
+                                *missing_table_flags,
                                 *(spec.get("snap_flags") or []),
                             ]
                         )
@@ -601,6 +812,7 @@ def apply_cuts(
                 "questions": [question_layout.snapshot(row) for row in changed_rows],
                 "skipped_protected": skipped_protected,
                 "snapped_questions": snapped_questions,
+                "batch_hash": batch_hash,
                 "no_change": False,
             }
             operation.after_fingerprints = {str(row.pk): question_layout.fingerprint(row) for row in changed_rows}

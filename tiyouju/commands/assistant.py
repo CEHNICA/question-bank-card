@@ -33,10 +33,7 @@ def register(reg: CommandRegistry) -> None:
     feature_parser.add_argument("--disable", nargs="+", choices=ENRICH_FEATURES)
 
     enrich = reg.add(
-        "enrich",
-        cmd_enrich,
-        use_common=False,
-        help="当前助手自己补标签/参考答案，再写回本机题库；不需要豆包API",
+        "enrich", cmd_enrich, use_common=False, help="当前助手自己补标签/参考答案，再写回本机题库；不需要豆包API"
     )
     enrichment = enrich.add_subparsers(dest="enrich_command", required=True, metavar="步骤")
     tasks = enrichment.add_parser("tasks", parents=[common], help="只读查看待助手任务")
@@ -95,14 +92,22 @@ def register(reg: CommandRegistry) -> None:
     propose.add_argument("--analysis", help="要改的参考解析")
     propose.add_argument("--origin", help="要改的题源")
 
-    wb = reg.add("workbench", cmd_workbench, show_workbench, help="读待处理提案，或采纳/拒绝单条与批量提案（含题面改动）")
+    wb = reg.add(
+        "workbench", cmd_workbench, show_workbench, help="读待处理提案，或采纳/拒绝单条与批量提案（含题面改动）"
+    )
     wb.add_argument("--limit", type=int, default=50, help="返回待核对提案条数上限（1–200，不影响真实总数统计）")
     wb.add_argument("--from-agent", help="按来源助手名称过滤（如 海鸥）")
+    wb.add_argument("--question-id", type=int, help="按源题卡整数 ID 过滤提案")
+    wb.add_argument("--publication-id", help="按已入库题目 UUID / 32位hex / Q-短码过滤提案")
     wb.add_argument(
         "--scope", choices=["all", "solution_only", "face"], default="all", help="筛选类型：all / solution_only / face"
     )
-    wb.add_argument("--accept", dest="accept_ids", action="append", metavar="PROPOSAL_ID", help="采纳一条提案（可多次）")
-    wb.add_argument("--reject", dest="reject_ids", action="append", metavar="PROPOSAL_ID", help="拒绝一条提案（可多次）")
+    wb.add_argument(
+        "--accept", dest="accept_ids", action="append", metavar="PROPOSAL_ID", help="采纳一条提案（可多次）"
+    )
+    wb.add_argument(
+        "--reject", dest="reject_ids", action="append", metavar="PROPOSAL_ID", help="拒绝一条提案（可多次）"
+    )
     wb.add_argument("--accept-all", action="store_true", help="批量采纳匹配的待核对提案（含题面改动）")
     wb.add_argument("--reject-all", action="store_true", help="批量拒绝匹配的待核对提案")
     wb.add_argument("--clear", action="store_true", help="同 --reject-all：批量拒绝并清空匹配的待核对提案")
@@ -111,7 +116,9 @@ def register(reg: CommandRegistry) -> None:
     wb.add_argument("--dry-run", action="store_true", help="只预览将处理的提案，不写入")
     wb.add_argument("--reason", help="拒绝理由/批量处理备注")
 
-    sf = reg.add("stage-figure", cmd_stage_figure, show_stage_figure, help="暂存清稿图供老师并排对照（采纳前不改动原图）")
+    sf = reg.add(
+        "stage-figure", cmd_stage_figure, show_stage_figure, help="暂存清稿图供老师并排对照（采纳前不改动原图）"
+    )
     sf.add_argument("--file", required=True, help="暂存清稿图文件路径")
     sf.add_argument("--question-id", type=int, help="草稿题卡 ID")
     sf.add_argument("--publication-id", help="已入库题目 UUID")
@@ -122,7 +129,9 @@ def register(reg: CommandRegistry) -> None:
     sf.add_argument("--note", help="可选说明")
     sf.add_argument("--source-asset", help="可选原图标识")
 
-    ho = reg.add("handoff", cmd_handoff, show_handoff, help="查看资料级交接单（待审草稿、存疑项、暂存清稿图与提案汇总）")
+    ho = reg.add(
+        "handoff", cmd_handoff, show_handoff, help="查看资料级交接单（待审草稿、存疑项、暂存清稿图与提案汇总）"
+    )
     ho.add_argument("--paper-id", required=True, help="资料/试卷 UUID")
 
     sol_p = reg.add(

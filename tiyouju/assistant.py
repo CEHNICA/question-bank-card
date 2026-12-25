@@ -342,11 +342,7 @@ def cmd_workbench(client: Client, args) -> dict:
         raise CliError("--accept-all 和 --clear/--reject-all 不能同时使用")
     if accept_all or reject_all:
         action = "accept" if accept_all else "reject"
-        payload = {
-            "action": action,
-            "scope": getattr(args, "scope", None) or "all",
-            "by": by,
-        }
+        payload = {"action": action, "scope": getattr(args, "scope", None) or "all", "by": by}
         if action == "accept":
             payload["publish"] = publish
         if getattr(args, "from_agent", None):
@@ -380,6 +376,10 @@ def cmd_workbench(client: Client, args) -> dict:
         query["scope"] = args.scope
     if getattr(args, "images", False):
         query["images"] = "1"
+    if getattr(args, "question_id", None) is not None:
+        query["question_id"] = str(args.question_id)
+    if getattr(args, "publication_id", None):
+        query["publication_id"] = str(args.publication_id).strip()
     return client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
 
 
