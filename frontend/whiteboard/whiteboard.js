@@ -43,6 +43,7 @@
     stylusLowLatencyMigrated: 'tiyouju_wb_stylus_low_latency_v1',
     cardFigureWidth: 'tiyouju_wb_card_figure_width_v1',
     activePenTool: 'tiyouju_wb_active_pen_v1',
+    gridSnap: 'tiyouju_wb_grid_snap_v1',
   };
 
   const CARD_LABEL_PREFIX = 'tiyouju-question-card';
@@ -310,6 +311,7 @@
     },
     keyHold: {
       shift: false,
+      alt: false,
       tempTool: null,
       prevTool: null,
       holdKey: null,
@@ -322,6 +324,7 @@
     board: null,
     siblings: [],
     paperStyle: 'blank',
+    gridSnap: false,
     palmReject: false,
     dirty: false,
     saving: false,
@@ -1242,7 +1245,10 @@
   function resolveStrokeFactory(shape, pressure, cfg) {
     const jd = window.jsdraw;
     if (!jd) return null;
-    const useCustomDirect = ['line', 'arrow', 'rect', 'circle', 'triangle', 'axes', 'check', 'cross'].includes(shape);
+    const useCustomDirect = [
+      'line', 'arrow', 'rect', 'circle', 'triangle', 'axes', 'check', 'cross',
+      'cuboid', 'cylinder', 'cone', 'pyramid',
+    ].includes(shape);
     if (useCustomDirect && window.WhiteboardInkEngine) {
       return createDirectShapeStrokeFactory(shape, cfg);
     }
@@ -1261,6 +1267,18 @@
     return pressure ? jd.makePressureSensitiveFreehandLineBuilder : jd.makeFreehandLineBuilder;
   }
 
+  function getGridSnapStepPx() {
+    if (!state.gridSnap) return 0;
+    return state.paperStyle === 'grid' ? 28 : 24;
+  }
+
+  function getGridSnapStepCanvas(viewport) {
+    const px = getGridSnapStepPx();
+    if (!px || !viewport) return 0;
+    const scale = Math.max(0.05, viewport.getScaleFactor ? viewport.getScaleFactor() : 1);
+    return px / scale;
+  }
+
   function createDirectShapeStrokeFactory(shapeType, cfg) {
     return (startPoint, viewport) => {
       const jd = window.jsdraw;
@@ -1272,8 +1290,9 @@
         if (!jd || !engine || !viewport) return null;
         const p0 = viewport.canvasToScreen(startPoint.pos);
         const p1 = viewport.canvasToScreen(endPoint.pos);
-        const s0 = { x: p0.x, y: p0.y };
-        let s1 = { x: p1.x, y: p1.y };
+        const gridStepPx = (!state.keyHold.alt && typeof getGridSnapStepPx === 'function') ? getGridSnapStepPx() : 0;
+        const s0 = gridStepPx > 1 && engine.snapPointToGrid ? engine.snapPointToGrid({ x: p0.x, y: p0.y }, gridStepPx) : { x: p0.x, y: p0.y };
+        let s1 = gridStepPx > 1 && engine.snapPointToGrid ? engine.snapPointToGrid({ x: p1.x, y: p1.y }, gridStepPx) : { x: p1.x, y: p1.y };
         const scale = Math.max(0.05, viewport.getScaleFactor ? viewport.getScaleFactor() : 1);
         const widthCanvas = Math.max(0.8, (cfg?.thickness || 3) / scale);
         const dashLen = Math.max(9, (cfg?.thickness || 3) * 3.1);
@@ -1282,8 +1301,8 @@
         const shiftHeld = Boolean(state.keyHold.shift);
 
         let shape = null;
-        if (shapeType === 'triangle' || shapeType === 'axes' || shapeType === 'check' || shapeType === 'cross') {
-          shape = engine.buildDirectShape(shapeType, s0, s1, { dashed: isDashed, shiftHeld });
+        if (['triangle', 'axes', 'check', 'cross', 'cuboid', 'cylinder', 'cone', 'pyramid'].includes(shapeType)) {
+          shape = engine.buildDirectShape(shapeType, s0, s1, { dashed: isDashed, shiftHeld, gridStep: gridStepPx });
         } else if (shapeType === 'line' || shapeType === 'arrow') {
           if (engine.dist(s0, s1) < 2) return null;
           const snapped = engine.snapSegmentAngle(s0, s1, {
@@ -1832,10 +1851,16 @@
       els.popShapes.querySelectorAll('button[data-shape]').forEach((btn) => {
         btn.classList.toggle('is-active', btn.dataset.shape === cfg.shape);
       });
+      if (els.popSolidShapes) {
+        els.popSolidShapes.querySelectorAll('button[data-shape]').forEach((btn) => {
+          btn.classList.toggle('is-active', btn.dataset.shape === cfg.shape);
+        });
+      }
       if (els.popStabBtn) els.popStabBtn.setAttribute('aria-pressed', String(Boolean(cfg.stabilization)));
       if (els.popAutoShapeBtn) els.popAutoShapeBtn.setAttribute('aria-pressed', String(Boolean(cfg.autocorrect)));
       if (els.popScratchBtn) els.popScratchBtn.setAttribute('aria-pressed', String(Boolean(cfg.scratchErase)));
       if (els.popSnapBtn) els.popSnapBtn.setAttribute('aria-pressed', String(Boolean(cfg.snapAnchors)));
+      if (els.popGridSnapBtn) els.popGridSnapBtn.setAttribute('aria-pressed', String(Boolean(state.gridSnap)));
       if (els.popPressureBtn) els.popPressureBtn.setAttribute('aria-pressed', String(Boolean(cfg.pressure)));
       if (els.popVelocityPressureBtn) {
         els.popVelocityPressureBtn.hidden = Boolean(cfg.isHighlighter);
@@ -2354,7 +2379,17 @@
     if (shape.end) shape.end = shiftPt(shape.end);
     if (typeof shape.cx === 'number') shape.cx += dx;
     if (typeof shape.cy === 'number') shape.cy += dy;
+    if (typeof shape.x === 'number') shape.x += dx;
+    if (typeof shape.y === 'number') shape.y += dy;
     if (shape.center) shape.center = shiftPt(shape.center);
+    if (shape.apex) shape.apex = shiftPt(shape.apex);
+    if (shape.lastCircle) {
+      shape.lastCircle = { ...shape.lastCircle, cx: shape.lastCircle.cx + dx, cy: shape.lastCircle.cy + dy };
+    }
+    if (shape.rightAngleMark && shape.rightAngleMark.vertex) {
+      shape.rightAngleMark = { ...shape.rightAngleMark, vertex: shiftPt(shape.rightAngleMark.vertex) };
+    }
+    if (Array.isArray(shape.base)) shape.base = shape.base.map(shiftPt);
     if (Array.isArray(shape.vertices)) shape.vertices = shape.vertices.map(shiftPt);
     if (Array.isArray(shape.segments)) shape.segments = shape.segments.map((seg) => seg.map(shiftPt));
     if (Array.isArray(shape.anchors)) shape.anchors = shape.anchors.map(shiftPt);
@@ -2625,11 +2660,16 @@
       drag.entry.shapeScreen,
       drag.handleId,
       { x: canvasVec.x, y: canvasVec.y },
-      { shiftKey: Boolean(evt.shiftKey || state.keyHold.shift) },
+      {
+        shiftKey: Boolean(evt.shiftKey || state.keyHold.shift),
+        altKey: Boolean(evt.altKey || state.keyHold.alt),
+        gridStep: getGridSnapStepCanvas(editor.viewport),
+      },
     );
     drag.previewShape = res.shape;
     drag.hint = res.hint || '';
     drag.degenerate = Boolean(res.degenerate);
+    drag.detached = Boolean(res.detached);
     drag.moved = true;
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
@@ -2650,7 +2690,7 @@
     const jd = window.jsdraw;
     const engine = window.WhiteboardInkEngine;
     if (!drag?.active) return;
-    const { entry, previewShape, hint, degenerate, moved } = drag;
+    const { entry, previewShape, hint, degenerate, detached, moved } = drag;
     cancelParametricHandleDrag();
     if (!moved || !entry?.element || !previewShape || !editor?.image || !jd || !engine) return;
     if (degenerate) {
@@ -2738,7 +2778,11 @@
       }
     });
     state.activeParamShapeEntry = nextEntry;
-    if (hint) showToast(`${hint}（Ctrl+Z 可撤销）`, 'info', 1800);
+    if (detached) {
+      showToast(`已脱离圆约束，转为自由${previewShape.label || '多边形'}（Ctrl+Z 可撤销）`, 'info', 2200);
+    } else if (hint) {
+      showToast(`${hint}（Ctrl+Z 可撤销）`, 'info', 1800);
+    }
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
@@ -3310,7 +3354,26 @@
     if (typeof copy.ry === 'number') copy.ry *= factor;
     if (typeof copy.r === 'number') copy.r *= factor;
     if (typeof copy.headSize === 'number') copy.headSize *= factor;
+    if (typeof copy.x === 'number') copy.x *= factor;
+    if (typeof copy.y === 'number') copy.y *= factor;
+    if (typeof copy.w === 'number') copy.w *= factor;
+    if (typeof copy.h === 'number') copy.h *= factor;
+    if (typeof copy.depthX === 'number') copy.depthX *= factor;
+    if (typeof copy.depthY === 'number') copy.depthY *= factor;
+    if (typeof copy.height === 'number') copy.height *= factor;
     if (copy.center) copy.center = sc(copy.center);
+    if (copy.apex) copy.apex = sc(copy.apex);
+    if (copy.lastCircle) {
+      copy.lastCircle = { cx: copy.lastCircle.cx * factor, cy: copy.lastCircle.cy * factor, r: copy.lastCircle.r * factor };
+    }
+    if (copy.rightAngleMark && copy.rightAngleMark.vertex) {
+      copy.rightAngleMark = {
+        ...copy.rightAngleMark,
+        vertex: sc(copy.rightAngleMark.vertex),
+        size: (Number(copy.rightAngleMark.size) || 10) * factor,
+      };
+    }
+    if (Array.isArray(copy.base)) copy.base = copy.base.map(sc);
     if (Array.isArray(copy.vertices)) copy.vertices = copy.vertices.map(sc);
     if (Array.isArray(copy.segments)) copy.segments = copy.segments.map((seg) => seg.map(sc));
     if (Array.isArray(copy.alternatives)) copy.alternatives = copy.alternatives.map((alt) => scaleShapeCoordinates(alt, factor, engine));
@@ -3766,7 +3829,16 @@
     const arrowBtn = els.snapPill.querySelector('[data-snap-action="arrow"]');
     const altBtn = els.snapPill.querySelector('[data-snap-action="alt"]');
     const backDashBtn = els.snapPill.querySelector('[data-snap-action="back-dash"]');
+    const solidAxisBtn = els.snapPill.querySelector('[data-snap-action="solid-axis"]');
     const labelsBtn = els.snapPill.querySelector('[data-snap-action="labels"]');
+    const unbindBtn = els.snapPill.querySelector('[data-snap-action="unbind"]');
+    const rebindBtn = els.snapPill.querySelector('[data-snap-action="rebind"]');
+    const perpBisectorBtn = els.snapPill.querySelector('[data-snap-action="perp-bisector"]');
+    const altitudeBtn = els.snapPill.querySelector('[data-snap-action="altitude"]');
+    const angleBisectorBtn = els.snapPill.querySelector('[data-snap-action="angle-bisector"]');
+    const medianBtn = els.snapPill.querySelector('[data-snap-action="median"]');
+    const circumcircleBtn = els.snapPill.querySelector('[data-snap-action="circumcircle"]');
+    const tangentBtn = els.snapPill.querySelector('[data-snap-action="tangent"]');
     const revertBtn = els.snapPill.querySelector('[data-snap-action="revert"]');
     if (moveBtn) {
       moveBtn.hidden = false;
@@ -3810,12 +3882,39 @@
       backDashBtn.hidden = !(kind === 'ellipse' || kind === 'circle');
       backDashBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.dashedBackHalf));
     }
+    if (solidAxisBtn) {
+      const isSolidWithAxis = kind === 'cylinder' || kind === 'cone' || kind === 'pyramid';
+      solidAxisBtn.hidden = !isSolidWithAxis;
+      solidAxisBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.showAxis));
+      solidAxisBtn.textContent = entry.shapeScreen?.showAxis ? '隐藏高线' : '显示高线';
+    }
     if (labelsBtn) {
-      const hasVerts = kind === 'inscribedPolygon' || (!entry.shapeScreen?.open && kind !== 'check' && Array.isArray(entry.shapeScreen?.vertices) && entry.shapeScreen.vertices.length >= 3);
+      const hasVerts = kind === 'inscribedPolygon'
+        || kind === 'cuboid'
+        || kind === 'pyramid'
+        || (!entry.shapeScreen?.open && kind !== 'check' && Array.isArray(entry.shapeScreen?.vertices) && entry.shapeScreen.vertices.length >= 3);
       labelsBtn.hidden = !hasVerts;
       labelsBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.showLabels));
       labelsBtn.textContent = entry.shapeScreen?.showLabels ? '隐藏字母' : '标字母';
     }
+    const isTri = (kind === 'triangle' && Array.isArray(entry.shapeScreen?.vertices) && entry.shapeScreen.vertices.length === 3)
+      || (kind === 'inscribedPolygon' && Array.isArray(entry.shapeScreen?.angles) && entry.shapeScreen.angles.length === 3);
+    const isFreePoly = !entry.shapeScreen?.open
+      && kind !== 'inscribedPolygon'
+      && kind !== 'check'
+      && kind !== 'cuboid'
+      && kind !== 'pyramid'
+      && Array.isArray(entry.shapeScreen?.vertices)
+      && entry.shapeScreen.vertices.length >= 3;
+    const hasRebindCircle = isFreePoly && Boolean(findNearestLiveCircleForShape(entry.shapeScreen));
+    if (unbindBtn) unbindBtn.hidden = kind !== 'inscribedPolygon';
+    if (rebindBtn) rebindBtn.hidden = !hasRebindCircle;
+    if (perpBisectorBtn) perpBisectorBtn.hidden = !(kind === 'line' || kind === 'arrow');
+    if (altitudeBtn) altitudeBtn.hidden = !isTri;
+    if (angleBisectorBtn) angleBisectorBtn.hidden = !isTri;
+    if (medianBtn) medianBtn.hidden = !isTri;
+    if (circumcircleBtn) circumcircleBtn.hidden = !isTri;
+    if (tangentBtn) tangentBtn.hidden = kind !== 'circle';
     if (revertBtn) {
       revertBtn.hidden = !entry.rawStroke && !(Array.isArray(entry.rawElements) && entry.rawElements.length);
     }
@@ -3825,6 +3924,66 @@
       setShapeMoveHover(true);
     }
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function findNearestLiveCircleForShape(polyShape) {
+    if (!polyShape) return null;
+    const liveSet = new Set(state.editor?.image?.getAllElements?.() || []);
+    const verts = Array.isArray(polyShape.vertices) ? polyShape.vertices : [];
+    const cx = verts.length ? verts.reduce((s, p) => s + p.x, 0) / verts.length : 0;
+    const cy = verts.length ? verts.reduce((s, p) => s + p.y, 0) / verts.length : 0;
+    let bestCircle = null;
+    let bestDist = Infinity;
+    for (const item of state.snappedShapeMap.values()) {
+      if (!item?.element || !liveSet.has(item.element) || item.shapeScreen?.kind !== 'circle') continue;
+      syncSnappedEntryGeometry(item);
+      const c = item.shapeScreen;
+      const d = Math.hypot((c.cx || 0) - cx, (c.cy || 0) - cy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestCircle = c;
+      }
+    }
+    if (bestCircle) return bestCircle;
+    if (polyShape.lastCircle && Number.isFinite(polyShape.lastCircle.cx) && Number.isFinite(polyShape.lastCircle.r)) {
+      return { kind: 'circle', cx: polyShape.lastCircle.cx, cy: polyShape.lastCircle.cy, rx: polyShape.lastCircle.r, ry: polyShape.lastCircle.r, r: polyShape.lastCircle.r };
+    }
+    return null;
+  }
+
+  function commitConstructedShape(shapeCanvas, sourceEntry, toastText) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!shapeCanvas || !editor || !jd || !engine) return null;
+    const subpaths = engine.buildShapeSubpaths(shapeCanvas, {
+      dashLen: sourceEntry?.dashLen || 12,
+      gapLen: sourceEntry?.gapLen || 8,
+    });
+    const stroke = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+      color: sourceEntry?.color || hexToColor4('#157a5e', 1),
+      widthCanvas: Math.max(0.8, (sourceEntry?.widthCanvas || 2.4) * 0.9),
+      isScreenSpace: false,
+    });
+    if (!stroke) return null;
+    attachParametricMetadata(stroke, shapeCanvas);
+    editor.dispatch(jd.EditorImage.addComponent(stroke, true));
+    const entry = registerSnappedShape({
+      element: stroke,
+      rawStroke: null,
+      shapeScreen: shapeCanvas,
+      color: sourceEntry?.color || hexToColor4('#157a5e', 1),
+      widthCanvas: Math.max(0.8, (sourceEntry?.widthCanvas || 2.4) * 0.9),
+      dashLen: sourceEntry?.dashLen || 12,
+      gapLen: sourceEntry?.gapLen || 8,
+    });
+    if (entry && Array.isArray(shapeCanvas.anchors)) {
+      state.shapeAnchorMap.set(stroke.getId(), shapeCanvas.anchors);
+    }
+    state.activeParamShapeEntry = entry;
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    if (toastText) showToast(toastText, 'info', 2000);
+    return entry;
   }
 
   function applySnapPillAction(action) {
@@ -3860,6 +4019,47 @@
       hideSnapPill();
       if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
       showToast(entry.shapeScreen.showLabels ? '已开启顶点字母标注（A/B/C…）' : '已隐藏顶点字母标注', 'info', 1600);
+      return;
+    }
+
+    if (['perp-bisector', 'altitude', 'angle-bisector', 'median', 'circumcircle', 'tangent'].includes(action)) {
+      let constructed = null;
+      let toast = '';
+      if (action === 'perp-bisector' && typeof engine.buildPerpendicularBisector === 'function') {
+        constructed = engine.buildPerpendicularBisector(entry.shapeScreen);
+        toast = '已构造线段中垂线（含直角记号 · Ctrl+Z 可撤销）';
+      } else if (action === 'altitude' && typeof engine.buildTriangleAltitude === 'function') {
+        const idx = Number(entry._altVertexIdx || 0) % 3;
+        entry._altVertexIdx = (idx + 1) % 3;
+        constructed = engine.buildTriangleAltitude(entry.shapeScreen, idx);
+        toast = `已从顶点 ${'ABC'[idx]} 向对边作高（再点切换下一顶点 · Ctrl+Z 可撤销）`;
+      } else if (action === 'angle-bisector' && typeof engine.buildTriangleAngleBisector === 'function') {
+        const idx = Number(entry._bisVertexIdx || 0) % 3;
+        entry._bisVertexIdx = (idx + 1) % 3;
+        constructed = engine.buildTriangleAngleBisector(entry.shapeScreen, idx);
+        toast = `已作 ∠${'ABC'[idx]} 的角平分线（再点切换下一顶点 · Ctrl+Z 可撤销）`;
+      } else if (action === 'median' && typeof engine.buildTriangleMedian === 'function') {
+        const idx = Number(entry._medVertexIdx || 0) % 3;
+        entry._medVertexIdx = (idx + 1) % 3;
+        constructed = engine.buildTriangleMedian(entry.shapeScreen, idx);
+        toast = `已作顶点 ${'ABC'[idx]} 的中线（再点切换下一顶点 · Ctrl+Z 可撤销）`;
+      } else if (action === 'circumcircle' && typeof engine.buildTriangleCircumcircle === 'function') {
+        constructed = engine.buildTriangleCircumcircle(entry.shapeScreen);
+        toast = '已构造三角形外接圆（Ctrl+Z 可撤销）';
+      } else if (action === 'tangent' && typeof engine.buildCircleTangent === 'function') {
+        const anchor = state.snapPillAnchorCanvas;
+        const ang = anchor
+          ? Math.atan2(anchor.y - entry.shapeScreen.cy, anchor.x - entry.shapeScreen.cx)
+          : -Math.PI / 4;
+        constructed = engine.buildCircleTangent(entry.shapeScreen, ang);
+        toast = '已过右键点附近构造圆的切线（含直角记号 · Ctrl+Z 可撤销）';
+      }
+      hideSnapPill();
+      if (constructed) {
+        commitConstructedShape(constructed, entry, toast);
+      } else {
+        showToast('当前图形无法完成该几何构造', 'info', 1800);
+      }
       return;
     }
 
@@ -3945,6 +4145,24 @@
     } else if (action === 'back-dash') {
       nextShape.dashedBackHalf = !nextShape.dashedBackHalf;
       if (nextShape.dashedBackHalf) nextShape.dashed = false;
+    } else if (action === 'solid-axis') {
+      nextShape.showAxis = !nextShape.showAxis;
+    } else if (action === 'unbind' && typeof engine.unbindInscribedPolygon === 'function') {
+      const unbound = engine.unbindInscribedPolygon(entry.shapeScreen);
+      if (!unbound) {
+        hideSnapPill();
+        return;
+      }
+      nextShape = unbound;
+    } else if (action === 'rebind' && typeof engine.rebindPolygonToCircle === 'function') {
+      const targetCircle = findNearestLiveCircleForShape(entry.shapeScreen);
+      const rebound = targetCircle ? engine.rebindPolygonToCircle(entry.shapeScreen, targetCircle) : null;
+      if (!rebound) {
+        hideSnapPill();
+        showToast('未能找到可吸附的目标圆或顶点重合', 'info', 1800);
+        return;
+      }
+      nextShape = rebound;
     }
 
     const subpaths = engine.buildShapeSubpaths(nextShape, {
@@ -4321,7 +4539,30 @@
     if (typeof out.ry === 'number') out.ry /= scale;
     if (typeof out.r === 'number') out.r /= scale;
     if (typeof out.headSize === 'number') out.headSize /= scale;
+    if (typeof out.x === 'number' && typeof out.y === 'number') {
+      const topLeft = toC({ x: out.x, y: out.y });
+      out.x = topLeft.x;
+      out.y = topLeft.y;
+    }
+    if (typeof out.w === 'number') out.w /= scale;
+    if (typeof out.h === 'number') out.h /= scale;
+    if (typeof out.depthX === 'number') out.depthX /= scale;
+    if (typeof out.depthY === 'number') out.depthY /= scale;
+    if (typeof out.height === 'number') out.height /= scale;
     if (out.center) out.center = toC(out.center);
+    if (out.apex) out.apex = toC(out.apex);
+    if (out.lastCircle) {
+      const lc = toC({ x: out.lastCircle.cx, y: out.lastCircle.cy });
+      out.lastCircle = { cx: lc.x, cy: lc.y, r: out.lastCircle.r / scale };
+    }
+    if (out.rightAngleMark && out.rightAngleMark.vertex) {
+      out.rightAngleMark = {
+        ...out.rightAngleMark,
+        vertex: toC(out.rightAngleMark.vertex),
+        size: (Number(out.rightAngleMark.size) || 10) / scale,
+      };
+    }
+    if (Array.isArray(out.base)) out.base = out.base.map(toC);
     if (Array.isArray(out.vertices)) out.vertices = out.vertices.map(toC);
     if (Array.isArray(out.segments)) out.segments = out.segments.map((seg) => seg.map(toC));
     if (Array.isArray(out.alternatives)) {
@@ -5324,10 +5565,12 @@
           const len = Math.max(1, Math.hypot(vx, vy));
           const lx = sv.x + (vx / len) * 16;
           const ly = sv.y + (vy / len) * 16;
-          const ch = letters[idx % letters.length];
+          const ch = (Array.isArray(sh.vertexLabels) && sh.vertexLabels[idx])
+            ? sh.vertexLabels[idx]
+            : letters[idx % letters.length];
           ctx.fillStyle = 'rgba(255,255,255,0.88)';
           ctx.beginPath();
-          ctx.arc(lx, ly, 9, 0, Math.PI * 2);
+          ctx.arc(lx, ly, ch.length > 1 ? 10 : 9, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = '#0f172a';
           ctx.fillText(ch, lx, ly + 0.5);
@@ -5369,18 +5612,43 @@
             const sp = toStageP(h);
             const isDraggingThis = state.paramHandleDrag?.active && state.paramHandleDrag.handleId === h.id;
             const r = isDraggingThis ? 7 : 5.5;
-            ctx.beginPath();
-            ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
-            ctx.fillStyle = h.role === 'center' ? '#ecfdf5' : '#ffffff';
-            ctx.fill();
-            ctx.lineWidth = isDraggingThis ? 2.4 : 2;
-            ctx.strokeStyle = (state.paramHandleDrag?.degenerate && isDraggingThis) ? '#dc2626' : '#157a5e';
-            ctx.stroke();
-            if (h.role === 'inscribed-vertex' || h.role === 'center') {
+            const strokeCol = (state.paramHandleDrag?.degenerate && isDraggingThis) ? '#dc2626' : '#157a5e';
+            if (h.role === 'inscribed-vertex') {
+              // 受圆约束的半自由顶点（glider）：外细环 + 实心松绿圆点
               ctx.beginPath();
-              ctx.arc(sp.x, sp.y, 2, 0, Math.PI * 2);
-              ctx.fillStyle = '#157a5e';
+              ctx.arc(sp.x, sp.y, r + 2.5, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(21, 122, 94, 0.45)';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, r - 0.5, 0, Math.PI * 2);
+              ctx.fillStyle = strokeCol;
               ctx.fill();
+              ctx.lineWidth = 1.8;
+              ctx.strokeStyle = '#ffffff';
+              ctx.stroke();
+            } else if (h.role === 'vertex') {
+              // 自由顶点：空心方块 + 绿框（与受约束顶点一目了然区分）
+              const side = r * 1.85;
+              ctx.fillStyle = '#ffffff';
+              ctx.strokeStyle = strokeCol;
+              ctx.lineWidth = isDraggingThis ? 2.4 : 2;
+              ctx.fillRect(sp.x - side / 2, sp.y - side / 2, side, side);
+              ctx.strokeRect(sp.x - side / 2, sp.y - side / 2, side, side);
+            } else {
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+              ctx.fillStyle = h.role === 'center' ? '#ecfdf5' : '#ffffff';
+              ctx.fill();
+              ctx.lineWidth = isDraggingThis ? 2.4 : 2;
+              ctx.strokeStyle = strokeCol;
+              ctx.stroke();
+              if (h.role === 'center') {
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 2, 0, Math.PI * 2);
+                ctx.fillStyle = '#157a5e';
+                ctx.fill();
+              }
             }
           });
           if (state.paramHandleDrag?.active && (state.paramHandleDrag.hint || state.paramHandleDrag.degenerate)) {
@@ -15620,7 +15888,7 @@
         syncPopoverContents(state.openPopoverTool);
       });
     }
-    els.popShapes.addEventListener('click', (evt) => {
+    const handlePopShapeClick = (evt) => {
       const btn = evt.target.closest('button[data-shape]');
       if (!btn || !state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
       const idx = Number(state.openPopoverTool.slice(4));
@@ -15629,7 +15897,11 @@
       cfg.shape = btn.dataset.shape;
       applyPenConfig(idx);
       syncPopoverContents(state.openPopoverTool);
-    });
+    };
+    els.popShapes.addEventListener('click', handlePopShapeClick);
+    if (els.popSolidShapes) {
+      els.popSolidShapes.addEventListener('click', handlePopShapeClick);
+    }
     els.popStabBtn.addEventListener('click', () => {
       if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
       const idx = Number(state.openPopoverTool.slice(4));
@@ -15668,6 +15940,14 @@
         cfg.snapAnchors = !cfg.snapAnchors;
         applyPenConfig(idx, { persist: true });
         syncPopoverContents(state.openPopoverTool);
+      });
+    }
+    if (els.popGridSnapBtn) {
+      els.popGridSnapBtn.addEventListener('click', () => {
+        state.gridSnap = !state.gridSnap;
+        writePref(STORAGE_KEYS.gridSnap, state.gridSnap ? '1' : '0');
+        if (state.openPopoverTool) syncPopoverContents(state.openPopoverTool);
+        showToast(state.gridSnap ? '已开启格点吸附（按住 Alt 可临时跳过）' : '已关闭格点吸附', 'info', 1600);
       });
     }
     els.popPressureBtn.addEventListener('click', () => {
@@ -16969,6 +17249,7 @@
     document.addEventListener('keydown', (evt) => {
       if (evt.isComposing || evt.keyCode === 229) return;
       if (evt.key === 'Shift') state.keyHold.shift = true;
+      if (evt.key === 'Alt') state.keyHold.alt = true;
       if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 's') {
         evt.preventDefault();
         evt.stopPropagation();
@@ -17199,6 +17480,7 @@
 
     document.addEventListener('keyup', (evt) => {
       if (evt.key === 'Shift') state.keyHold.shift = false;
+      if (evt.key === 'Alt') state.keyHold.alt = false;
       const lower = evt.key === ' ' ? ' ' : evt.key.toLowerCase();
       if (state.keyHold.holdKey && lower === state.keyHold.holdKey) {
         releaseTempHoldTool({ force: false });
@@ -17207,6 +17489,7 @@
 
     window.addEventListener('blur', () => {
       state.keyHold.shift = false;
+      state.keyHold.alt = false;
       state.isStrokeActive = false;
       els.canvasStage?.classList.remove('is-ink-drawing');
       if (state.pendingPenSwitch) flushPendingPenCycle();
@@ -17295,6 +17578,7 @@
     els.popSizeSlider = $('wbPopSizeSlider');
     els.popSizeValue = $('wbPopSizeValue');
     els.popShapes = $('wbPopShapes');
+    els.popSolidShapes = $('wbPopSolidShapes');
     els.popNibRow = $('wbPopNibRow');
     els.popNib = $('wbPopNib');
     els.popLineStyle = $('wbPopLineStyle');
@@ -17302,6 +17586,7 @@
     els.popAutoShapeBtn = $('wbPopAutoShapeBtn');
     els.popScratchBtn = $('wbPopScratchBtn');
     els.popSnapBtn = $('wbPopSnapBtn');
+    els.popGridSnapBtn = $('wbPopGridSnapBtn');
     els.popPressureBtn = $('wbPopPressureBtn');
     els.popVelocityPressureBtn = $('wbPopVelocityPressureBtn');
     els.popPressureCurveRow = $('wbPopPressureCurveRow');
@@ -17475,6 +17760,7 @@
     state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
     state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
+    state.gridSnap = readPref(STORAGE_KEYS.gridSnap, '0') === '1';
     const savedCardFigW = Number(readPref(STORAGE_KEYS.cardFigureWidth, String(CARD_FIGURE_WIDTH_DEFAULT)));
     if (Number.isFinite(savedCardFigW) && savedCardFigW >= CARD_FIGURE_WIDTH_MIN && savedCardFigW <= CARD_FIGURE_WIDTH_MAX) {
       state.cardFigureWidth = Math.round(savedCardFigW);

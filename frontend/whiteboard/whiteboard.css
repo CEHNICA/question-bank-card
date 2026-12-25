@@ -4404,6 +4404,18 @@ body {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
 }
+.wb-shape-grid.is-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+.wb-shape-grid.is-four button {
+  height: auto;
+  padding: 5px 2px 4px;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1.1;
+}
 .wb-shape-grid.is-seven button,
 .wb-shape-grid.is-nine button {
   height: 26px;
@@ -4643,6 +4655,8 @@ body {
   transform: translate(-50%, -100%);
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: min(92vw, 560px);
   gap: 4px;
   padding: 4px 7px;
   border-radius: 999px;
