@@ -124,7 +124,7 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
 .tug-fb-flash {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: 20090;
   pointer-events: none;
   border: 3px solid rgba(16, 185, 129, 0.72);
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.7);
@@ -141,7 +141,7 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
   position: fixed;
   right: 20px;
   bottom: 22px;
-  z-index: 9850;
+  z-index: 20010;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -199,7 +199,7 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
   position: fixed;
   right: 20px;
   bottom: 72px;
-  z-index: 9860;
+  z-index: 20020;
   width: min(370px, calc(100vw - 32px));
   padding: 14px 16px;
   border-radius: 14px;
@@ -710,7 +710,7 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
 .tug-fb-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 9920;
+  z-index: 20050;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -772,6 +772,7 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
 }
 
 .tug-fb-annotator-stage {
+  position: relative;
   flex: 1;
   min-height: 240px;
   overflow: auto;
@@ -792,6 +793,53 @@ body.tug-fb-capturing-clean .tug-fb-corner-dock {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
   cursor: crosshair;
   touch-action: none;
+}
+
+.tug-fb-annotator-stage canvas.is-loading {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.tug-fb-box-note {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+
+.tug-fb-box-note-input {
+  width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  outline: none;
+}
+
+.tug-fb-box-note-input:focus {
+  border-color: #34d399;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.25);
+}
+
+.tug-fb-box-note-ok {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: #059669;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .tug-fb-annotator-foot {

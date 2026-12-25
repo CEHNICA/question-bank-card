@@ -1,0 +1,77 @@
+"use strict";
+
+// 回归守卫：#154 笔/鼠输入模式、#155 共享顶点联动与分解、#156 暖灰纸感主题与动态笔尖光标、
+// #157 统一 24x24 / 1.75px 工具栏 SVG 规范、#124 伴学聊天引用追问。
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const WB_DIR = path.join(__dirname, "whiteboard");
+const html = fs.readFileSync(path.join(WB_DIR, "index.html"), "utf8");
+const css = fs.readFileSync(path.join(WB_DIR, "whiteboard.css"), "utf8");
+const js = fs.readFileSync(path.join(WB_DIR, "whiteboard.js"), "utf8");
+
+test("#154: inputMode distinguishes pen and mouse and hides subtle image hover frame in pen mode", () => {
+  assert.match(js, /inputMode:\s*'mouse'/);
+  assert.match(js, /function setInputMode\(mode\)/);
+  assert.match(js, /setInputMode\('pen'\)/);
+  assert.match(js, /setInputMode\('mouse'\)/);
+  assert.match(js, /const isPenHover = evt\.pointerType === 'pen' \|\| state\.inputMode === 'pen'/);
+  assert.match(css, /\.wb-canvas-stage\[data-input-mode="pen"\] \.wb-image-frame\.is-subtle\s*\{[\s\S]*?opacity:\s*0\s*!important/);
+});
+
+test("#155: shared node merging, linked parametric drag, dual-ring highlight, and split cooldown are wired", () => {
+  assert.match(js, /sharedNodes:\s*new Map\(\)/);
+  assert.match(js, /function mergeLineEndpointsIntoSharedNodes\(entry\)/);
+  assert.match(js, /function splitSharedNode\(nodeId\)/);
+  assert.match(js, /state\.splitIgnorePairs\.set\(/);
+  assert.match(js, /function showSharedNodeSplitPill\(nodeId\)/);
+  assert.match(js, /pill\.textContent = '分解'/);
+  assert.match(css, /\.wb-shared-node-pill\b/);
+});
+
+test("#156: warm gray paper theme, 5 dynamic SVG tool cursors, drawing hide, and collapsed current pen pill", () => {
+  assert.match(css, /--wb-paper:\s*#f7f6f2;/i);
+  assert.match(css, /\.wb-canvas-stage\.is-ink-drawing\s*\{[\s\S]*?cursor:\s*none\s*!important;/);
+  assert.match(css, /\.wb-canvas-stage\[data-tool-cursor\]\s*\{[\s\S]*?cursor:\s*var\(--wb-tool-cursor/);
+  assert.match(html, /<button id="wbCurrentPenPill"[^>]*\bhidden\b/);
+  for (const kind of ["fountain", "brush", "pencil", "highlighter", "eraser"]) {
+    assert.match(js, new RegExp(`\\b${kind}:\\s*\\{\\s*hx:\\s*\\d+`), `缺少 ${kind} 光标模板`);
+  }
+  assert.match(js, /function buildToolCursorUrl\(kind, inkHex = '#1F2933'\)/);
+});
+
+test("#157: toolbar SVGs share 24x24 / 1.75px spec and pen-1 vs pen-3 no longer share identical paths", () => {
+  const dockStart = html.indexOf('id="wbToolDock"');
+  const dockEnd = html.indexOf('id="wbPenHud"', dockStart);
+  assert.ok(dockStart > 0 && dockEnd > dockStart);
+  const dock = html.slice(dockStart, dockEnd);
+  const svgs = dock.match(/<svg[\s\S]*?<\/svg>/g) || [];
+  assert.ok(svgs.length >= 15, `期望工具栏包含 >=15 个 SVG，实际 ${svgs.length}`);
+  for (const svg of svgs) {
+    assert.match(svg, /viewBox="0 0 24 24"/, `工具栏 SVG 需统一 24x24: ${svg.slice(0, 80)}`);
+    assert.match(svg, /stroke-width="1\.75"/, `工具栏 SVG 需统一 stroke-width=1.75: ${svg.slice(0, 80)}`);
+  }
+  const penPaths = [];
+  for (let i = 0; i <= 4; i += 1) {
+    const m = dock.match(new RegExp(`data-tool="pen-${i}"[\\s\\S]*?(<svg[\\s\\S]*?<\\/svg>)`));
+    assert.ok(m, `缺少 pen-${i} 图标`);
+    penPaths.push(m[1].replace(/\s+/g, " ").trim());
+  }
+  assert.equal(new Set(penPaths).size, 5, "5 支画笔的 SVG 图标应互不重复");
+});
+
+test("#124: companion quote UI, Esc clear, payload passthrough, and scroll-to-highlight are wired", () => {
+  assert.match(html, /id="wbAskQuote"/);
+  assert.match(html, /id="wbAskQuoteText"/);
+  assert.match(html, /id="wbAskQuoteClearBtn"/);
+  assert.match(css, /\.wb-composer-quote\b/);
+  assert.match(css, /\.wb-msg-quote\b/);
+  assert.match(css, /\.wb-tip-card\.is-quote-highlight\b/);
+  assert.match(js, /function setChatQuote\(tip\)/);
+  assert.match(js, /function scrollToQuotedTip\(tipId\)/);
+  assert.match(js, /quoted_tip_id:\s*quotedTipId \|\| ''/);
+  assert.match(js, /quoted_text:\s*quotedText \|\| ''/);
+  assert.match(js, /quoteBtn\.textContent = '引用'/);
+});

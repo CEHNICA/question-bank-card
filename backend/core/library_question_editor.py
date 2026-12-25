@@ -482,16 +482,24 @@ def question_editor(request, publication_id):
         if request.method == "GET":
             return JsonResponse(editor_data(publication))
         publication, created, revision = save(publication, _body(request))
-        return JsonResponse(
-            {
-                "ok": True,
-                "created": created,
-                "publication": library.publication_json(publication),
-                "revision": revision,
-                "content_hash": publication.content_hash,
-            },
-            status=201 if created else 200,
+        from . import formula_lint
+
+        content = publication.content if isinstance(publication.content, dict) else {}
+        formula_warnings = formula_lint.lint_question_fields(
+            stem=str(content.get("stem") or ""),
+            options=content.get("options") if isinstance(content.get("options"), dict) else {},
+            body_mode=str(content.get("body_mode") or "text"),
         )
+        body = {
+            "ok": True,
+            "created": created,
+            "publication": library.publication_json(publication),
+            "revision": revision,
+            "content_hash": publication.content_hash,
+        }
+        if formula_warnings:
+            body["formula_warnings"] = formula_warnings
+        return JsonResponse(body, status=201 if created else 200)
     except EditorError as error:
         return JsonResponse({"error": str(error)}, status=error.status)
     except (OSError, ValueError, OperationalError):
