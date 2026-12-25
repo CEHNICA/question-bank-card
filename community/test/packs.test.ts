@@ -642,3 +642,122 @@ test("admin streaming upload bypasses MAX_PACK_MB up to ADMIN_MAX_PACK_MB", asyn
   assert.equal(me.data.user.is_admin, true);
   assert.equal(me.data.user.unlimited_uploads, true);
 });
+
+test("#150 in-place multipart replace keeps pack ID, downloads, bookmarks, comments and swaps R2 atomically", async () => {
+  const { env, author, admin, visitor } = await setup();
+  const zipV1 = makePackZip({ cover: true });
+  const up = await author.json("POST", "/api/packs", packForm(zipV1, { title: "（虚构）原位更新题包" }));
+  assert.equal(up.status, 201);
+  const id = up.data.id;
+  await admin.json("POST", `/api/admin/packs/${id}/review`, { action: "approve" });
+
+  // 建立收藏、留言、下载记录，替换后必须全部保留
+  assert.equal((await visitor.json("POST", `/api/packs/${id}/bookmark`, {})).status, 200);
+  assert.equal((await visitor.json("POST", `/api/packs/${id}/comments`, { body: "题目质量很高！" })).status, 201);
+  const dlV1 = await visitor.json("POST", `/api/packs/${id}/download`, {});
+  assert.equal((await visitor.request("GET", dlV1.data.url)).status, 200);
+
+  const oldRow = env.DB.db.prepare("SELECT r2_key, cover_key FROM packs WHERE id = ?").get(id) as {
+    r2_key: string;
+    cover_key: string;
+  };
+  assert.ok(env.PACKS.objects.has(oldRow.r2_key));
+
+  // 非作者无权替换
+  const zipV2 = makePackZip({
+    cover: true,
+    preview: {
+      format: 1,
+      counts: { papers: 1, questions: 5, tags: 2 },
+      question_types: { free_response: 5 },
+      tags: [{ name: "（虚构）导数", kind: "knowledge", questions: 5 }],
+      samples: [{ number: 1, question_type: "free_response", stem: "（虚构）第二版更新题干", options: [], figures: 0 }],
+      papers: [{ title: "（虚构）第二版", questions: 5 }],
+    },
+  });
+  const formV2 = new FormData();
+  formV2.set("file", new File([zipV2], "pack-v2.zip", { type: "application/zip" }));
+  assert.equal((await visitor.json("POST", `/api/packs/${id}/replace`, formV2)).status, 404);
+
+  // 作者原地替换（普通作者回到待审队列，旧 R2 清理，原 ID 不变）
+  const repForm = new FormData();
+  repForm.set("file", new File([zipV2], "pack-v2.zip", { type: "application/zip" }));
+  const replaced = await author.json("POST", `/api/packs/${id}/replace`, repForm);
+  assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
+  assert.equal(replaced.data.id, id);
+  assert.equal(replaced.data.status, "pending");
+  assert.equal(replaced.data.replaced, true);
+  assert.equal(env.PACKS.objects.has(oldRow.r2_key), false, "旧版本 R2 对象应自动清理");
+
+  // 审核通过后，新下载拿到 V2 内容，且原收藏/留言/下载数与 ID 全部保留
+  await admin.json("POST", `/api/admin/packs/${id}/review`, { action: "approve" });
+  const detail = await visitor.json("GET", `/api/packs/${id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.pack.id, id);
+  assert.equal(detail.data.pack.downloads, 1);
+  assert.equal(detail.data.pack.bookmark_count, 1);
+  assert.equal(detail.data.comments.length, 1);
+  assert.equal(detail.data.pack.question_count, 5);
+  assert.equal(detail.data.preview.samples[0].stem, "（虚构）第二版更新题干");
+
+  const dlV2 = await visitor.json("POST", `/api/packs/${id}/download`, {});
+  const bytesV2 = new Uint8Array(await (await visitor.request("GET", dlV2.data.url)).arrayBuffer());
+  assert.deepEqual(bytesV2, zipV2);
+});
+
+test("#150 streaming two-step replace preserves pack ID, supports trusted author auto-approve and rejects replay", async () => {
+  const { env, author, admin, visitor } = await setup();
+  env.DB.db.prepare("UPDATE users SET trusted_author = 1 WHERE username = 'author1'").run();
+
+  const zipV1 = makePackZip();
+  const up = await author.json("POST", "/api/packs", packForm(zipV1, { title: "（虚构）流式原地替换" }));
+  assert.equal(up.status, 201);
+  const id = up.data.id;
+  assert.equal(up.data.status, "approved");
+
+  const zipV2 = makePackZip({
+    preview: {
+      format: 1,
+      counts: { papers: 2, questions: 8, tags: 3 },
+      question_types: { single_choice: 8 },
+      tags: [{ name: "（虚构）函数", kind: "knowledge", questions: 8 }],
+      samples: [{ number: 1, question_type: "single_choice", stem: "（虚构）流式第二版", options: [], figures: 0 }],
+      papers: [{ title: "（虚构）流式第二版", questions: 8 }],
+    },
+  });
+  const extracted = unzipSync(zipV2);
+  const manifest = JSON.parse(new TextDecoder().decode(extracted["题有据备份.json"]));
+  const preview = JSON.parse(new TextDecoder().decode(extracted["community-preview.json"]));
+
+  const init = await author.json("POST", `/api/packs/${id}/replace/init`, {
+    file_size: zipV2.byteLength,
+    manifest,
+    preview,
+  });
+  assert.equal(init.status, 200, JSON.stringify(init.data));
+  assert.equal(init.data.id, id);
+  assert.match(init.data.upload_url, /replace_token=/);
+
+  const put = await author.json("PUT", init.data.upload_url, zipV2);
+  assert.equal(put.status, 200, JSON.stringify(put.data));
+  assert.equal(put.data.id, id);
+  assert.equal(put.data.status, "approved", "可信作者无原卷替换应免审直发");
+
+  // 同一替换 token 不能重放
+  const replay = await author.json("PUT", init.data.upload_url, zipV2);
+  assert.equal(replay.status, 409);
+
+  // 下载拿到最新 zip
+  const dl = await visitor.json("POST", `/api/packs/${id}/download`, {});
+  const got = new Uint8Array(await (await visitor.request("GET", dl.data.url)).arrayBuffer());
+  assert.deepEqual(got, zipV2);
+
+  // 管理员下架后普通作者不能替换
+  await admin.json("POST", `/api/admin/packs/${id}/review`, { action: "takedown", note: "测试下架" });
+  const blocked = await author.json("POST", `/api/packs/${id}/replace/init`, {
+    file_size: zipV2.byteLength,
+    manifest,
+    preview,
+  });
+  assert.equal(blocked.status, 403);
+});

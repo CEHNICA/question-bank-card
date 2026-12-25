@@ -132,7 +132,7 @@ def cmd_folders(client: Client, args) -> dict:
             payload["sync_sections"] = True
         if getattr(args, "dry_run", False):
             payload["dry_run"] = True
-        return client.post("/api/library/folders", payload)
+        return client.post("/api/library/folders", payload, timeout=300)
     if sub == "custom-tree":
         paper = find_paper(client, args.paper)
         return client.post(

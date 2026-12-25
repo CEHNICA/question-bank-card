@@ -104,7 +104,9 @@ def register_intake(reg: CommandRegistry) -> None:
         help="必需：明确同意把原卷发送给当前配置的看图模型（只生成待核对题卡，不自动通过/入库）",
     )
     fast_intake.add_argument("--budget", type=int, default=None, help="总调用上限（最多 200；默认按页数自动估算）")
-    fast_intake.add_argument("--timeout", type=int, default=900, help="等待完成的最多秒数，默认 900；超时后再运行可继续等")
+    fast_intake.add_argument(
+        "--timeout", type=int, default=900, help="等待完成的最多秒数，默认 900；超时后再运行可继续等"
+    )
 
     pages_p = reg.add("pages", cmd_pages, show_pages, help="导出原页高清图（可选叠加 0–1000 网格）")
     pages_p.add_argument("paper")
@@ -149,13 +151,21 @@ def register_intake(reg: CommandRegistry) -> None:
     cut_p.add_argument("--replace-group-id", type=int, help="replace-scope=group 时指定题组 ID")
     cut_p.add_argument("--replace-question-ids", help="replace-scope=question-ids 时逗号分隔的题目 ID")
     cut_p.add_argument("--layout-revision", type=int, help="乐观锁布局版本号")
+    cut_p.add_argument("--request-id", help="可选幂等请求 UUID；超时核对后安全重试可复用同一编号")
 
-    layout_p = reg.add("layout", cmd_layout, show_layout, help="调整已切题卡的原卷范围、题号、拆题、合题或撤销")
+    layout_p = reg.add("layout", cmd_layout, show_layout, help="调整已切题卡的原卷范围、题号、拆题、合题、补锚点或撤销")
     layout_sub = layout_p.add_subparsers(dest="layout_action", required=True, metavar="布局动作")
-    lr = layout_sub.add_parser("regions", parents=[common], help="调整一道题的原卷框选范围")
+    lr = layout_sub.add_parser(
+        "regions", parents=[common], help="整表替换一道题的原卷框选范围（会替换全部旧区域，不是追加）"
+    )
     lr.add_argument("paper")
     lr.add_argument("card")
-    lr.add_argument("--region", action="append", required=True, help="新区域：页码:x0,y0,x1,y1")
+    lr.add_argument(
+        "--region",
+        action="append",
+        required=True,
+        help="新区域：页码:x0,y0,x1,y1（会替换全部旧区域，多个 --region 表示完整的新列表，不是追加）",
+    )
     ln = layout_sub.add_parser("renumber", parents=[common], help="修改一道题的题号")
     ln.add_argument("paper")
     ln.add_argument("card")
@@ -174,6 +184,11 @@ def register_intake(reg: CommandRegistry) -> None:
     lu = layout_sub.add_parser("undo", parents=[common], help="撤销最近一次（或指定）原卷切题/布局操作")
     lu.add_argument("paper")
     lu.add_argument("--operation-id", help="指定操作 UUID")
+    lba = layout_sub.add_parser(
+        "backfill-anchors", parents=[common], help="为历史缺失 source_anchor_seq 的题卡补齐原卷阅读顺序锚点"
+    )
+    lba.add_argument("paper")
+    lba.add_argument("--force", action="store_true", help="重算全部题卡锚点（默认只补缺失项）")
 
     # confirm-structure：题号重启/疑似合订卷卡在 NEEDS_GROUPING 时，确认是同一份资料并继续切题
     cs = reg.add(

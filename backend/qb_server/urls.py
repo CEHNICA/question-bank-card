@@ -309,6 +309,7 @@ urlpatterns = [
     path("api/papers/<uuid:paper_id>/figure-jobs", views.paper_figure_jobs),
     path("api/papers/<uuid:paper_id>/blocks", views.paper_blocks),
     path("api/papers/<uuid:paper_id>/agent-cut", views.paper_agent_cut),
+    path("api/papers/<uuid:paper_id>/backfill-anchors", views.paper_backfill_anchors),
     path("api/papers/<uuid:paper_id>/pages/<int:page>/preview", views.page_preview),
     # 原卷的页码清单：核验证据要能翻到答案所在的那一页。
     path("api/papers/<uuid:paper_id>/pages", views.paper_page_index),
@@ -411,6 +412,7 @@ urlpatterns = [
     path("api/library/assistant/claim", views.library_assistant_claim),
     path("api/library/assistant/release", views.library_assistant_release),
     path("api/library/assistant/whereami", views.library_assistant_whereami),
+    path("api/library/assistant/proposals", views.library_assistant_proposals),
     path("api/library/assistant/proposals/<uuid:proposal_id>/decide", views.library_assistant_proposal_decide),
     path("api/library/assistant/proposals/batch-decide", views.library_assistant_proposals_batch_decide),
     path("api/teacher-presence", views.teacher_presence),

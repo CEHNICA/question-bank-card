@@ -1319,11 +1319,12 @@ def _mutate_apply_tree(state: dict, payload: dict, doc_types: dict[str, str], be
         if f["id"] in old_subtree_ids:
             old_by_parent_name.setdefault((f.get("parentId") or None, f["name"]), []).append(f)
 
-    # One bulk query to resolve all published questions (UUID or Q-xxxxxxxx short ID)
+    # One bulk query to resolve all published questions (hyphenated UUID, 32-char hex, or Q-xxxxxxxx short ID)
     pub_pks = list(
         PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values_list("pk", flat=True)
     )
     pub_by_str = {str(pk): str(pk) for pk in pub_pks}
+    pub_by_hex = {pk.hex.lower(): str(pk) for pk in pub_pks}
     pub_by_short = {library.short_id_for(pk): str(pk) for pk in pub_pks}
 
     def resolve_pub_token(raw_q) -> str:
@@ -1332,6 +1333,9 @@ def _mutate_apply_tree(state: dict, payload: dict, doc_types: dict[str, str], be
             raise FolderError("题目编号不能为空")
         if text in pub_by_str:
             return pub_by_str[text]
+        normalized_hex = text.replace("-", "").lower()
+        if len(normalized_hex) == 32 and normalized_hex in pub_by_hex:
+            return pub_by_hex[normalized_hex]
         if text.lower().startswith("q-"):
             norm_short = "Q-" + text[2:].lower()
             if norm_short in pub_by_short:
@@ -2211,7 +2215,7 @@ def undo(operation_id: str | None = None) -> dict:
 
 @csrf_exempt
 def folders_view(request):
-    from .views import _body, _error, _guard
+    from .views import _body_checked, _error, _guard
 
     if request.method == "GET":
         include_tree = request.GET.get("tree", "1") != "0"
@@ -2221,9 +2225,10 @@ def folders_view(request):
     rejected = _guard(request)
     if rejected is not None:
         return rejected
-    payload = _body(request, limit=2_000_000)
-    if payload is None:
-        return _error("请求内容必须是合法的 JSON 对象")
+    payload, body_error = _body_checked(request, limit=2_000_000)
+    if body_error is not None:
+        return body_error
+    assert payload is not None
     try:
         return JsonResponse(mutate(payload))
     except FolderError as error:

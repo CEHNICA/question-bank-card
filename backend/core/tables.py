@@ -36,6 +36,9 @@ _CELL = re.compile(r"<(td|th)\b([^>]*)>([\s\S]*?)</\1\s*>", re.IGNORECASE)
 _SPAN = re.compile(r"\b(rowspan|colspan)\s*=\s*[\"']?(\d{1,2})", re.IGNORECASE)
 _BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
+_LATEX_TABULAR = re.compile(r"\\begin\{tabular\*?\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}[\s\S]*?\\end\{tabular\*?\}")
+_LATEX_ARRAY = re.compile(r"\\begin\{array\}\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}([\s\S]*?)\\end\{array\}")
+_LATEX_BRACKET_BEFORE = re.compile(r"(?:\\left|\\[bB]igg?)\s*(?:\\\{|\(|\[|\|)\s*\{?\s*$")
 
 
 # ---------------------------------------------------------------- 读 Markdown 表
@@ -118,12 +121,37 @@ def html_tables(text: str) -> list[dict]:
     ]
 
 
+def latex_tables(text: str) -> list[dict]:
+    """Recognise LaTeX tables (``\\begin{tabular}`` or tabular ``\\begin{array}``).
+
+    Piecewise functions (``\\left\\{\\begin{array}{l}...``) and bracketed matrices
+    (``\\left(\\begin{array}...``) are excluded so they are not mistaken for tables.
+    """
+    source = str(text or "")
+    found: list[dict] = []
+    for match in _LATEX_TABULAR.finditer(source):
+        found.append({"start": match.start(), "end": match.end(), "rows": []})
+    for match in _LATEX_ARRAY.finditer(source):
+        prefix = source[max(0, match.start() - 32) : match.start()]
+        if _LATEX_BRACKET_BEFORE.search(prefix):
+            continue
+        colspec = match.group(1) or ""
+        body = match.group(2) or ""
+        has_rules = "|" in colspec or "\\hline" in body or "\\cline" in body
+        col_count = len(re.findall(r"[lcrp]", colspec))
+        is_grid = col_count >= 2 and "&" in body and "\\\\" in body and not re.match(r"^\s*&", body)
+        if has_rules or is_grid:
+            found.append({"start": match.start(), "end": match.end(), "rows": []})
+    found.sort(key=lambda item: item["start"])
+    return found
+
+
 def all_tables(text: str) -> list[dict]:
     return sorted([*markdown_tables(text), *html_tables(text)], key=lambda item: item["start"])
 
 
 def has_table(text: str) -> bool:
-    return bool(all_tables(text))
+    return bool(all_tables(text) or latex_tables(text))
 
 
 def without_tables(text: str) -> str:
@@ -175,6 +203,79 @@ def _markdown_cell(text: str) -> str:
     """A cell for a pipe table: a ``|`` outside maths is escaped."""
     parts = re.split(r"(\$[^$]*\$)", text)
     return "".join(part if part.startswith("$") else part.replace("|", "\\|") for part in parts)
+
+
+def has_merged_cells(value: str) -> bool:
+    """Return whether a MinerU HTML table contains rowspan or colspan > 1."""
+    rows = parse_html(value)
+    return any(cell["rowspan"] > 1 or cell["colspan"] > 1 for row in rows for cell in row)
+
+
+def _latex_escape_plain(chunk: str) -> str:
+    escaped = (
+        chunk.replace("\\", r"\textbackslash ")
+        .replace("&", r"\&")
+        .replace("%", r"\%")
+        .replace("#", r"\#")
+        .replace("_", r"\_")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+    )
+    return rf"\text{{{escaped}}}" if escaped else ""
+
+
+def _latex_cell(text: str) -> str:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    parts = re.split(r"(\$\$[\s\S]+?\$\$|\$[^$]+\$)", cleaned)
+    rendered: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("$$") and part.endswith("$$"):
+            rendered.append(part[2:-2].strip())
+        elif part.startswith("$") and part.endswith("$"):
+            rendered.append(part[1:-1].strip())
+        else:
+            rendered.append(_latex_escape_plain(part))
+    return " ".join(item for item in rendered if item)
+
+
+def to_latex(value: str) -> str:
+    """Convert MinerU HTML ``<table>`` (including ``rowspan``/``colspan``) to KaTeX-safe ``\\begin{array}``."""
+    rows = parse_html(value)
+    if not rows:
+        return ""
+    grid: list[list[str | None]] = []
+    for row_idx, row in enumerate(rows):
+        while len(grid) <= row_idx:
+            grid.append([])
+        col_idx = 0
+        for cell in row:
+            while col_idx < len(grid[row_idx]) and grid[row_idx][col_idx] is not None:
+                col_idx += 1
+            rspan = max(1, int(cell["rowspan"]))
+            cspan = max(1, int(cell["colspan"]))
+            label = _latex_cell(cell["text"])
+            for dr in range(rspan):
+                r = row_idx + dr
+                while len(grid) <= r:
+                    grid.append([])
+                while len(grid[r]) < col_idx + cspan:
+                    grid[r].append(None)
+                for dc in range(cspan):
+                    grid[r][col_idx + dc] = label if (dr == 0 and dc == 0) else ""
+            col_idx += cspan
+    width = max((len(row) for row in grid), default=0)
+    if width <= 0:
+        return ""
+    colspec = "|" + "c|" * width
+    body_lines = []
+    for grid_row in grid:
+        padded: list[str] = [grid_row[i] or "" if i < len(grid_row) else "" for i in range(width)]
+        body_lines.append(" & ".join(padded) + r" \\ \hline")
+    return "$$\n\\begin{array}{" + colspec + "}\n\\hline\n" + "\n".join(body_lines) + "\n\\end{array}\n$$"
 
 
 def to_text(value: str) -> str:

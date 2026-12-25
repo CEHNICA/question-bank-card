@@ -75,13 +75,52 @@ def library_assistant_workbench(request):
         agent = str(request.GET.get("agent") or "").strip()
         scope = str(request.GET.get("scope") or "all").strip() or "all"
         include_images = request.GET.get("images") in {"1", "true", "yes"}
+        question_id = request.GET.get("question_id")
+        publication_id = request.GET.get("publication_id")
         return JsonResponse(
-            assistant_workbench.workbench(limit=limit, agent=agent, scope=scope, include_images=include_images)
+            assistant_workbench.workbench(
+                limit=limit,
+                agent=agent,
+                scope=scope,
+                include_images=include_images,
+                question_id=question_id,
+                publication_id=publication_id,
+            )
         )
     except assistant_workbench.WorkbenchError as error:
         return _error(str(error), getattr(error, "status", 400))
     except (ValueError, TypeError):
         return _error("助手工作台读取格式不正确")
+
+
+@csrf_exempt
+def library_assistant_proposals(request):
+    """按题目/状态/助手过滤查看提案列表（支持 ?question_id= 与 ?publication_id=）。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("助手提案列表只能在本机查看", 403)
+    try:
+        limit = int(request.GET.get("limit", "50"))
+        agent = str(request.GET.get("agent") or "").strip()
+        scope = str(request.GET.get("scope") or "all").strip() or "all"
+        status = str(request.GET.get("status") or "pending").strip() or "pending"
+        question_id = request.GET.get("question_id")
+        publication_id = request.GET.get("publication_id")
+        return JsonResponse(
+            assistant_workbench.list_proposals(
+                limit=limit,
+                agent=agent,
+                scope=scope,
+                status=status,
+                question_id=question_id,
+                publication_id=publication_id,
+            )
+        )
+    except assistant_workbench.WorkbenchError as error:
+        return _error(str(error), getattr(error, "status", 400))
+    except (ValueError, TypeError):
+        return _error("提案查询参数格式不正确")
 
 
 @csrf_exempt
