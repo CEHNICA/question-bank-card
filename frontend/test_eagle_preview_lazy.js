@@ -76,4 +76,18 @@ test("A4 预览框要懒加载，别在首屏就把排版资源拉下来", async
       "主页面不该链 library.css（那是预览页的排版样式）"
     );
   });
+
+  await t.test("6. 预览框用 aria-label 命名，不要 title 原生悬浮提示", () => {
+    const tag = html.match(/<iframe[^>]*id="eaglePreviewFrame"[\s\S]{0,400}?>/);
+    assert.ok(tag, "应能找到预览框");
+    assert.ok(
+      !/\stitle\s*=/.test(tag[0]),
+      "预览框不能写 title，否则鼠标停在预览上会弹出原生「A4 试卷实时预览」提示遮挡试卷"
+    );
+    assert.match(
+      tag[0],
+      /\saria-label="A4 试卷实时预览"/,
+      "去掉可见提示后仍要保留无障碍名称（aria-label）"
+    );
+  });
 });
