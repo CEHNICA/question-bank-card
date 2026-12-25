@@ -105,8 +105,13 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "approve_cards",
         "publish_paper",
         "locate_question",
+        "get_question_detail",
         "search_library",
+        "library_stats",
+        "list_folders",
         "manage_folder",
+        "list_tags",
+        "import_solutions",
         "read_workbench",
         "decide_workbench_proposal",
         "decide_workbench_batch",
@@ -162,51 +167,24 @@ MCP_INSTRUCTIONS = (
     "先 upload_paper(paths=[...], parse_mode='manual')（纯本机零云上传；若 status 显示已配 MinerU 且获云授权，可传 parse_mode='mineru', scan_only=true, allow_cloud=true 只借 MinerU 免费额度扫高精度块）"
     " → wait_paper → get_paper_pages(paper, pages='0-3', grid=true) 查看带 0–1000 网格的高清原页图（可选 get_paper_blocks 看版面块）"
     " → 你自己看完图直接调用 cut_questions(questions=[...], snap_blocks=true) 批量直录 stem/options/question_type/regions/figures；"
-    "传入 stem 直接落库为 text_source=assistant 待核对黄卡（跳过内置 OCR 队列），原卷有 MinerU/本地版面块时 snap_blocks=true 会纯本机把粗框与配图吸附到高精度块上。"
-    "局部微调用 edit_question_layout；后续核对/清图/入库均走 show_card / batch_fix_cards / set_figures / approve_cards。\n"
+    "传入 stem 直接落库为 text_source=assistant 题卡（跳过内置 OCR 队列），原卷有 MinerU/本地版面块时 snap_blocks=true 会纯本机把粗框与配图吸附到高精度块上。"
+    "局部微调用 edit_question_layout；后续核对、清图、通过与入库直接走 show_card / batch_fix_cards / set_figures / approve_cards / publish_paper。\n"
     "【第 2 顺位（大卷 >8 页 / 当前客户端不能看图 / 用户明确要求软件后台跑）：软件内置看图模型整页直出】"
     "大卷塞进对话会撑爆上下文，或纯文本客户端无法看图时，先 skill_guide(topic='fast')，再调用 fast_intake_paper(paths=[...], allow_cloud=true)"
     "（须先得到使用者明确云授权；已有 scan-only 试卷可传 paper 续跑/等待）。它调用软件「API 配置」里的看图模型，2 并发滑动窗口一次完成上传、块引导整页单遍直出、"
-    "规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计；只生成待核对题卡，绝不自动通过或入库。之后用 list_cards(filter=todo) / show_card(cards=[...]) "
-    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，核对后可用 approve_cards / publish_paper 审核入库（如实记录 AI 来源，不冒充人工）。\n"
-    "旧版没有 fast_intake_paper 时再走下面的上传与一屏流水线：整卷快录先 skill_guide(topic='fast')，然后 "
-    "upload_paper(paths=[...], allow_cloud=true) → wait_paper → list_cards + get_paper_pages(grid=true) 同一轮看完 → "
-    "batch_fix_cards 一次改完文字 → show_card(cards=[...]) 一次导出多题裁片与配图 → "
-    "set_figures(cards=[...], none=true) 一次确认多题无图、set_figures(replace_figure={'1': A, ...}) 一次换多张清稿图 → "
-    "approve_cards(green=true) → publish_paper → update_paper_folder 改名。客户端 HTTP 500/502/503/504 会自动等 1s/2s 重试 2 次，不必自己写 sleep 循环。\n"
-    "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
-    '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
-    "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
-    "有配图需要排版时用 set_figures（支持 widths/modes/aligns/anchors/rows/numbers 及批量 items）→ get_figure_layout 读回 → check_layout 自检并按 suggestion 回调 → "
-    "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），随后逐题对照原卷核对（助手有权限直接改字、审核、入库，如实记录 AI 来源）；助手在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时重点复核。\n"
-    "遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料 confirm_paper_structure，确实是多份交用户拆分。\n"
-    "2) 助手自主探查与切题（复杂教辅/内置切题不适用/自动切不对时，也是未配置看图密钥时的路线）：upload_paper(scan_only=true 或 manual) → wait_paper → "
-    "get_paper_blocks（读 MinerU/本地文字块及 bbox）与 get_paper_pages(grid=true，查看原页高清图与 0–1000 网格）→ "
-    "由你自己分析章节与题号规则后调用 cut_questions 批量切题；cut_questions 支持双轨：传入 stem 直接落库为 text（跳过内置 OCR 队列），"
-    "或不传 stem 只存切图范围（body_mode=source_image），之后可按需调用 read_cut_questions 交给内置看图模型识读；局部微调用 edit_question_layout。\n"
-    "你打的勾记成“AI 通过”，使用者会再核对。不要碰密钥；缺密钥请使用者在软件“设置 → 常用”里填写"
-    "（status 会给出申请网址，费用与额度按当前账户规则）。题卡写着“MinerU 初稿”或助手直录时（AI 助手读题），"
-    "题面还没人看图核对过：每一道都要对照截图逐字核对。"
-    "题型没读出来（type_blocked）的题不能通过：先用 fix_card 只传 type 选好题型。"
-    "用户明确需要标签或参考答案时，当前助手自己完成，不需要豆包API：configure_features明确打开所需开关，"
-    "list_enrichment_tasks → prepare_enrichment（看题面、原卷和配图，按目录选标签或自己解题复核）→ submit_enrichment。"
-    "按每个kind任务的fingerprint提交，不改原卷答案或审核；结果仍是AI附加内容、未核对。独立模型API只是可选方式。"
-    "用户要整批生成时，逐个入库题prepare，再按每个kind分别submit，不把多道题合成一段答案。"
-    "用户明确要以后新题入库时自动处理，可configure_enrichment_auto设置自动排队（默认关闭），所需feature仍需显式启用。"
-    "自动任务在新题入库之后创建；助手模式由当前助手继续领取完成，不声称已在OCR前生成答案或已常驻豆包。"
-    "已经入库的题可直接用 edit_library_question 改题面/选项/题型/正文模式/配图/原卷范围/答案解析并直接生成新版本生效（如实记录 AI 来源）；也可选用 propose_question_change 交提案后用 decide_workbench_proposal / decide_workbench_batch 采纳并直接发布生效。"
-    "read_workbench(include_images=true) 可在读待处理提案时把题目原图/配图作为图片内容块附回（默认附带最多 12 张，可用 max_images 调整）。"
-    "撤回入库/查看回收站/恢复/永久删除用 withdraw_library_question / list_library_trash / restore_library_question / purge_library_question（永久删除必须 confirm=true，不可恢复）。"
-    "严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、不打回黄卡、默认保护已有解析且支持 undo_solutions 整批撤销）。"
-    "但整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。"
-    "批量干活先 claim_work 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完 release_work 交回。"
-    "where_is_the_teacher 告诉你老师此刻在哪、你刚提的有没有被否决。"
-    "要看软件界面（例如“这个按钮怎么灰了”“点了保存没反应”）用 look_at_screen：返回文字界面树，不是截图；"
-    "ref 只对当前快照有效。界面工具只用于调试；要改题、处理提案、审核入库、撤回/恢复/删除，用 edit_library_question / decide_workbench_* / withdraw_library_question 等接口。现行 Eagle 界面没有独立「助手工作台」入口。\n"
-    "共研题目、统计分析与智慧组卷：library_stats 统计全景；locate_question / get_question_detail 按 Q-xxxxxxxx 秒查单题完整详情与原卷截图；search_library 支持翻页、排序、排除近期已用题及缺答案解析筛选；"
-    "list_tags 只读查看标签目录；scan_duplicates 只读扫描重题簇（不自动合并），bind_variants / unbind_variant 管理变式题组；"
-    "list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note 完整串联 OneNote 笔记读写与跳转；"
-    "list_exam_usage 查看用题防撞车记录，list_drafts / get_draft / save_draft 自动保存组卷草稿，export_paper 把草稿或指定题目导出成 PDF / Word 文件（服务端自动排版公式，支持 pdf/docx/split），create_backup 打包备份。"
+    "规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计。随后用 list_cards(filter=todo) / show_card(cards=[...]) "
+    "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，核对无误后直接用 approve_cards / publish_paper 审核入库（如实记录 AI 来源，不冒充人工）。\n"
+    "题库与资料补充说明：\n"
+    "- 遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料用 confirm_paper_structure，确实是多份交用户拆分；客户端 HTTP 500/502/503/504 会自动重试 2 次。\n"
+    "- 不要索取或输出密钥；缺密钥请使用者在软件「设置 → API 配置」里填写。题型未定（type_blocked）的题先用 fix_card 只传 type 定型再通过。\n"
+    "- 用户需要补标签或参考答案时，当前助手可自己完成（configure_features 打开开关 → list_enrichment_tasks / claim_work → prepare_enrichment → submit_enrichment，按每个 kind 的 fingerprint 提交，干不完 release_work 交回）；自动排队默认关闭，仅在明确授权后用 configure_enrichment_auto 设置。\n"
+    "- 已经入库的题可直接用 edit_library_question 改题面/选项/题型/正文模式/配图/原卷范围/答案解析并直接生成新版本生效（如实记录 AI 来源）；也可选用 propose_question_change 交提案后用 decide_workbench_proposal / decide_workbench_batch 采纳并直接发布生效。\n"
+    "- read_workbench(include_images=true) 可在读待处理提案时把题目原图/配图作为图片内容块附回（默认附带最多 12 张，可用 max_images 调整）。\n"
+    "- 撤回入库/查看回收站/恢复/永久删除用 withdraw_library_question / list_library_trash / restore_library_question / purge_library_question（永久删除必须 confirm=true，不可恢复）。\n"
+    "- 严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、默认保护已有解析且支持 undo_solutions 整批撤销）。\n"
+    "- 整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。\n"
+    "- where_is_the_teacher 查看用户此刻在改哪道题，用户正在改的题绕开；look_at_screen / wait_for_screen_change 仅用于只读界面调试（现行 Eagle 界面没有独立「助手工作台」入口）。\n"
+    "- 共研、查重、OneNote 与组卷导出：library_stats / locate_question / get_question_detail / search_library / list_tags / scan_duplicates / link_questions / unlink_questions / get_question_tree / bind_variants / unbind_variant；OneNote 用 list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note；组卷导出用 list_exam_usage / list_drafts / get_draft / save_draft / export_paper / create_backup。\n"
 )
 
 
