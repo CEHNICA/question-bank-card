@@ -1699,12 +1699,89 @@
     if (shape.end) copy.end = { ...shape.end };
     if (shape.origin) copy.origin = { ...shape.origin };
     if (shape.center) copy.center = { ...shape.center };
+    if (shape.apex) copy.apex = { ...shape.apex };
+    if (shape.lastCircle) copy.lastCircle = { ...shape.lastCircle };
+    if (shape.rightAngleMark) {
+      copy.rightAngleMark = {
+        ...shape.rightAngleMark,
+        vertex: shape.rightAngleMark.vertex ? { ...shape.rightAngleMark.vertex } : null,
+        dirA: shape.rightAngleMark.dirA ? { ...shape.rightAngleMark.dirA } : null,
+        dirB: shape.rightAngleMark.dirB ? { ...shape.rightAngleMark.dirB } : null,
+      };
+    }
     if (Array.isArray(shape.angles)) copy.angles = shape.angles.slice();
     if (Array.isArray(shape.vertices)) copy.vertices = shape.vertices.map((p) => ({ ...p }));
+    if (Array.isArray(shape.base)) copy.base = shape.base.map((p) => ({ ...p }));
+    if (Array.isArray(shape.vertexLabels)) copy.vertexLabels = shape.vertexLabels.slice();
     if (Array.isArray(shape.segments)) copy.segments = shape.segments.map((seg) => seg.map((p) => ({ ...p })));
     if (Array.isArray(shape.anchors)) copy.anchors = shape.anchors.map((a) => ({ ...a }));
     if (Array.isArray(shape.alternatives)) copy.alternatives = shape.alternatives.map((a) => cloneShape(a));
     return copy;
+  }
+
+  function cuboidVertices(shape) {
+    if (!shape || shape.kind !== 'cuboid') return [];
+    const x = Number(shape.x) || 0;
+    const y = Number(shape.y) || 0;
+    const w = Math.max(12, Number(shape.w) || 0);
+    const h = Math.max(12, Number(shape.h) || 0);
+    const dx = Number(shape.depthX) || 0;
+    const dy = Number(shape.depthY) || 0;
+    // 前面 4 顶点（顺时针：左上/右上/右下/左下），后面 4 顶点对应平移 (dx, dy)
+    return [
+      { x, y },
+      { x: x + w, y },
+      { x: x + w, y: y + h },
+      { x, y: y + h },
+      { x: x + dx, y: y + dy },
+      { x: x + w + dx, y: y + dy },
+      { x: x + w + dx, y: y + h + dy },
+      { x: x + dx, y: y + h + dy },
+    ];
+  }
+
+  function pyramidBaseCenter(shape) {
+    if (!shape || !Array.isArray(shape.base) || shape.base.length < 4) {
+      return { x: Number(shape?.cx) || 0, y: Number(shape?.cy) || 0 };
+    }
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < shape.base.length; i += 1) {
+      sx += shape.base[i].x;
+      sy += shape.base[i].y;
+    }
+    return { x: sx / shape.base.length, y: sy / shape.base.length };
+  }
+
+  function buildRightAngleMarkSubpath(mark) {
+    if (!mark || !mark.vertex || !mark.dirA || !mark.dirB) return null;
+    const lenA = Math.hypot(mark.dirA.x, mark.dirA.y);
+    const lenB = Math.hypot(mark.dirB.x, mark.dirB.y);
+    if (lenA < 1e-6 || lenB < 1e-6) return null;
+    const s = Math.max(5, Math.min(24, Number(mark.size) || 10));
+    const ux = (mark.dirA.x / lenA) * s;
+    const uy = (mark.dirA.y / lenA) * s;
+    const vx = (mark.dirB.x / lenB) * s;
+    const vy = (mark.dirB.y / lenB) * s;
+    const o = mark.vertex;
+    return {
+      points: [
+        { x: o.x + ux, y: o.y + uy },
+        { x: o.x + ux + vx, y: o.y + uy + vy },
+        { x: o.x + vx, y: o.y + vy },
+      ],
+      closed: false,
+    };
+  }
+
+  function snapPointToGrid(pt, step) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return pt;
+    const s = Number(step);
+    if (!Number.isFinite(s) || s <= 1) return { x: pt.x, y: pt.y };
+    return {
+      x: Math.round(pt.x / s) * s,
+      y: Math.round(pt.y / s) * s,
+    };
   }
 
   function inscribedPolygonVertices(shape) {
@@ -1794,6 +1871,51 @@
     } else if (shape.kind === 'axes') {
       shape.anchors = [
         { x: shape.origin.x, y: shape.origin.y, kind: 'center' },
+      ];
+    } else if (shape.kind === 'cuboid') {
+      const verts = cuboidVertices(shape);
+      shape.vertices = verts;
+      if (!Array.isArray(shape.vertexLabels) || shape.vertexLabels.length !== 8) {
+        shape.vertexLabels = ['A', 'B', 'C', 'D', "A'", "B'", "C'", "D'"];
+      }
+      const cx = (verts[0].x + verts[6].x) / 2;
+      const cy = (verts[0].y + verts[6].y) / 2;
+      shape.anchors = [
+        ...verts.map((v) => ({ x: v.x, y: v.y, kind: 'vertex' })),
+        { x: cx, y: cy, kind: 'center' },
+      ];
+    } else if (shape.kind === 'cylinder') {
+      const halfH = Math.max(8, (Number(shape.height) || 80) / 2);
+      const topY = shape.cy - halfH;
+      const botY = shape.cy + halfH;
+      shape.anchors = [
+        { x: shape.cx, y: shape.cy, kind: 'center' },
+        { x: shape.cx, y: topY, kind: 'center' },
+        { x: shape.cx, y: botY, kind: 'center' },
+        { x: shape.cx - shape.rx, y: topY, kind: 'endpoint' },
+        { x: shape.cx + shape.rx, y: topY, kind: 'endpoint' },
+        { x: shape.cx - shape.rx, y: botY, kind: 'endpoint' },
+        { x: shape.cx + shape.rx, y: botY, kind: 'endpoint' },
+      ];
+    } else if (shape.kind === 'cone') {
+      const apex = shape.apex || { x: shape.cx, y: shape.cy - Math.max(40, shape.rx * 1.8) };
+      shape.apex = { x: apex.x, y: apex.y };
+      shape.anchors = [
+        { x: apex.x, y: apex.y, kind: 'vertex' },
+        { x: shape.cx, y: shape.cy, kind: 'center' },
+        { x: shape.cx - shape.rx, y: shape.cy, kind: 'endpoint' },
+        { x: shape.cx + shape.rx, y: shape.cy, kind: 'endpoint' },
+      ];
+    } else if (shape.kind === 'pyramid' && shape.apex && Array.isArray(shape.base) && shape.base.length === 4) {
+      const baseO = pyramidBaseCenter(shape);
+      shape.vertices = [{ x: shape.apex.x, y: shape.apex.y }, ...shape.base.map((p) => ({ x: p.x, y: p.y }))];
+      if (!Array.isArray(shape.vertexLabels) || shape.vertexLabels.length !== 5) {
+        shape.vertexLabels = ['P', 'A', 'B', 'C', 'D'];
+      }
+      shape.anchors = [
+        { x: shape.apex.x, y: shape.apex.y, kind: 'vertex' },
+        ...shape.base.map((p) => ({ x: p.x, y: p.y, kind: 'vertex' })),
+        { x: baseO.x, y: baseO.y, kind: 'center' },
       ];
     }
     return shape;
@@ -2107,13 +2229,19 @@
     };
 
     if (shape.kind === 'line') {
-      return emit([shape.start, shape.end]);
+      const out = emit([shape.start, shape.end]);
+      const mark = buildRightAngleMarkSubpath(shape.rightAngleMark);
+      if (mark) out.push(mark);
+      return out;
     }
 
     if (shape.kind === 'arrow') {
       const shaft = emit([shape.start, shape.end]);
       const heads = buildArrowHeadSegments(shape.start, shape.end, shape.headSize);
-      return shaft.concat(heads.map((h) => ({ points: h, closed: false })));
+      const out = shaft.concat(heads.map((h) => ({ points: h, closed: false })));
+      const mark = buildRightAngleMarkSubpath(shape.rightAngleMark);
+      if (mark) out.push(mark);
+      return out;
     }
 
     if (shape.kind === 'circle' || shape.kind === 'ellipse') {
@@ -2179,6 +2307,119 @@
 
     if (shape.kind === 'cross' && Array.isArray(shape.segments) && shape.segments.length === 2) {
       return emit(shape.segments[0], { closed: false }).concat(emit(shape.segments[1], { closed: false }));
+    }
+
+    if (shape.kind === 'cuboid') {
+      const v = cuboidVertices(shape);
+      if (v.length !== 8) return [];
+      const dx = Number(shape.depthX) || 0;
+      const dy = Number(shape.depthY) || 0;
+      // 根据斜二测透视方向自动判定被前面遮挡的后角索引（默认 dx>=0, dy<=0 时后左下角 v[7] 被遮挡）
+      const hiddenCorner = dx >= 0
+        ? (dy <= 0 ? 7 : 4)
+        : (dy <= 0 ? 6 : 5);
+      const allEdges = [
+        // 前面四棱（恒实线）
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        // 后面四棱
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        // 前后连接四棱
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      const out = [];
+      for (let i = 0; i < allEdges.length; i += 1) {
+        const [a, b] = allEdges[i];
+        const occluded = !isDashed && (a === hiddenCorner || b === hiddenCorner);
+        out.push(...emit([v[a], v[b]], { forceDashed: occluded }));
+      }
+      return out;
+    }
+
+    if (shape.kind === 'cylinder') {
+      const rx = Math.max(8, Number(shape.rx) || 40);
+      const ry = Math.max(4, Number(shape.ry) || Math.round(rx * 0.34));
+      const halfH = Math.max(8, (Number(shape.height) || 96) / 2);
+      const topY = shape.cy - halfH;
+      const botY = shape.cy + halfH;
+      const topRing = sampleEllipsePoints(shape.cx, topY, rx, ry, 0, 0, TAU, 48);
+      const botFront = sampleEllipsePoints(shape.cx, botY, rx, ry, 0, 0, Math.PI, 28);
+      const botBack = sampleEllipsePoints(shape.cx, botY, rx, ry, 0, Math.PI, TAU, 28);
+      const out = [
+        ...emit(topRing, { forceSolid: !isDashed }),
+        ...emit([{ x: shape.cx - rx, y: topY }, { x: shape.cx - rx, y: botY }], { forceSolid: !isDashed }),
+        ...emit([{ x: shape.cx + rx, y: topY }, { x: shape.cx + rx, y: botY }], { forceSolid: !isDashed }),
+        ...emit(botFront, { forceSolid: !isDashed }),
+        ...emit(botBack, { forceDashed: true }),
+      ];
+      if (shape.showAxis) {
+        out.push(...emit([{ x: shape.cx, y: topY }, { x: shape.cx, y: botY }], { forceDashed: true }));
+        const markSize = Math.max(6, Math.min(12, Math.min(rx, halfH) * 0.22));
+        const mark = buildRightAngleMarkSubpath({
+          vertex: { x: shape.cx, y: botY },
+          dirA: { x: 0, y: -1 },
+          dirB: { x: 1, y: 0 },
+          size: markSize,
+        });
+        if (mark) out.push(mark);
+      }
+      return out;
+    }
+
+    if (shape.kind === 'cone') {
+      const rx = Math.max(8, Number(shape.rx) || 44);
+      const ry = Math.max(4, Number(shape.ry) || Math.round(rx * 0.34));
+      const apex = shape.apex || { x: shape.cx, y: shape.cy - Math.max(48, rx * 2) };
+      const botFront = sampleEllipsePoints(shape.cx, shape.cy, rx, ry, 0, 0, Math.PI, 28);
+      const botBack = sampleEllipsePoints(shape.cx, shape.cy, rx, ry, 0, Math.PI, TAU, 28);
+      const out = [
+        ...emit([apex, { x: shape.cx - rx, y: shape.cy }], { forceSolid: !isDashed }),
+        ...emit([apex, { x: shape.cx + rx, y: shape.cy }], { forceSolid: !isDashed }),
+        ...emit(botFront, { forceSolid: !isDashed }),
+        ...emit(botBack, { forceDashed: true }),
+      ];
+      if (shape.showAxis) {
+        out.push(...emit([apex, { x: shape.cx, y: shape.cy }], { forceDashed: true }));
+        const footDir = { x: apex.x - shape.cx, y: apex.y - shape.cy };
+        const markSize = Math.max(6, Math.min(12, rx * 0.22));
+        const mark = buildRightAngleMarkSubpath({
+          vertex: { x: shape.cx, y: shape.cy },
+          dirA: footDir,
+          dirB: { x: 1, y: 0 },
+          size: markSize,
+        });
+        if (mark) out.push(mark);
+      }
+      return out;
+    }
+
+    if (shape.kind === 'pyramid' && shape.apex && Array.isArray(shape.base) && shape.base.length === 4) {
+      const [b0, b1, b2, b3] = shape.base;
+      const apex = shape.apex;
+      const out = [
+        // 可见底边与可见侧棱（实线）
+        ...emit([b0, b1], { forceSolid: !isDashed }),
+        ...emit([b1, b2], { forceSolid: !isDashed }),
+        ...emit([apex, b0], { forceSolid: !isDashed }),
+        ...emit([apex, b1], { forceSolid: !isDashed }),
+        ...emit([apex, b2], { forceSolid: !isDashed }),
+        // 被遮挡后底边与后侧棱（虚线）
+        ...emit([b2, b3], { forceDashed: true }),
+        ...emit([b3, b0], { forceDashed: true }),
+        ...emit([apex, b3], { forceDashed: true }),
+      ];
+      if (shape.showAxis) {
+        const baseO = pyramidBaseCenter(shape);
+        out.push(...emit([apex, baseO], { forceDashed: true }));
+        const markSize = Math.max(6, Math.min(12, dist(b0, b1) * 0.14));
+        const mark = buildRightAngleMarkSubpath({
+          vertex: baseO,
+          dirA: { x: apex.x - baseO.x, y: apex.y - baseO.y },
+          dirB: { x: b1.x - b0.x, y: b1.y - b0.y },
+          size: markSize,
+        });
+        if (mark) out.push(mark);
+      }
+      return out;
     }
 
     if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
@@ -2315,15 +2556,17 @@
   }
 
   /**
-   * 从直接图形工具的两个拖曳端点生成三角形 / 直角坐标系规范图形
+   * 从直接图形工具的两个拖曳端点生成三角形 / 直角坐标系 / 立体几何线框等规范图形
    */
-  function buildDirectShape(shapeType, startPt, endPt, { dashed = false, shiftHeld = false } = {}) {
+  function buildDirectShape(shapeType, startPt, endPt, { dashed = false, shiftHeld = false, gridStep = 0 } = {}) {
     if (!startPt || !endPt) return null;
+    const pStart = gridStep > 1 ? snapPointToGrid(startPt, gridStep) : startPt;
+    const pEnd = gridStep > 1 ? snapPointToGrid(endPt, gridStep) : endPt;
     if (shapeType === 'triangle') {
-      const minX = Math.min(startPt.x, endPt.x);
-      const maxX = Math.max(startPt.x, endPt.x);
-      const minY = Math.min(startPt.y, endPt.y);
-      const maxY = Math.max(startPt.y, endPt.y);
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
       const w = maxX - minX;
       let h = maxY - minY;
       if (w < 4 || h < 4) return null;
@@ -2343,10 +2586,10 @@
     }
 
     if (shapeType === 'axes') {
-      const minX = Math.min(startPt.x, endPt.x);
-      const maxX = Math.max(startPt.x, endPt.x);
-      const minY = Math.min(startPt.y, endPt.y);
-      const maxY = Math.max(startPt.y, endPt.y);
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
       if (maxX - minX < 20 || maxY - minY < 20) return null;
       const origin = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
       return recomputeAnchors({
@@ -2362,10 +2605,10 @@
     }
 
     if (shapeType === 'check') {
-      const minX = Math.min(startPt.x, endPt.x);
-      const maxX = Math.max(startPt.x, endPt.x);
-      const minY = Math.min(startPt.y, endPt.y);
-      const maxY = Math.max(startPt.y, endPt.y);
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
       const w = maxX - minX;
       const h = maxY - minY;
       if (Math.max(w, h) < 12) return null;
@@ -2384,10 +2627,10 @@
     }
 
     if (shapeType === 'cross') {
-      const minX = Math.min(startPt.x, endPt.x);
-      const maxX = Math.max(startPt.x, endPt.x);
-      const minY = Math.min(startPt.y, endPt.y);
-      const maxY = Math.max(startPt.y, endPt.y);
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
       let w = maxX - minX;
       let h = maxY - minY;
       if (Math.max(w, h) < 12) return null;
@@ -2403,6 +2646,112 @@
           [{ x: minX, y: minY }, { x: minX + w, y: minY + h }],
           [{ x: minX + w, y: minY }, { x: minX, y: minY + h }],
         ],
+        dashed,
+      });
+    }
+
+    if (shapeType === 'cuboid') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      let totalW = maxX - minX;
+      let totalH = maxY - minY;
+      if (totalW < 24 || totalH < 24) return null;
+      if (shiftHeld) {
+        const side = Math.max(totalW, totalH);
+        totalW = side;
+        totalH = side;
+      }
+      const w = totalW * 0.72;
+      const h = totalH * 0.74;
+      const depthX = totalW - w;
+      const depthY = -(totalH - h);
+      return recomputeAnchors({
+        kind: 'cuboid',
+        label: shiftHeld ? '正方体' : '长方体',
+        x: minX,
+        y: minY + (totalH - h),
+        w,
+        h,
+        depthX,
+        depthY,
+        showLabels: false,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'cylinder') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w < 20 || h < 28) return null;
+      const rx = w / 2;
+      const ry = Math.max(6, Math.min(rx * 0.36, h * 0.22));
+      const bodyH = Math.max(16, h - ry * 2);
+      return recomputeAnchors({
+        kind: 'cylinder',
+        label: '圆柱',
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        rx,
+        ry,
+        height: bodyH,
+        showAxis: false,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'cone') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w < 20 || h < 28) return null;
+      const rx = w / 2;
+      const ry = Math.max(6, Math.min(rx * 0.34, h * 0.2));
+      const cx = (minX + maxX) / 2;
+      const cy = maxY - ry;
+      return recomputeAnchors({
+        kind: 'cone',
+        label: '圆锥',
+        cx,
+        cy,
+        rx,
+        ry,
+        apex: { x: cx, y: minY },
+        showAxis: true,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'pyramid') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w < 24 || h < 28) return null;
+      const skewX = w * 0.24;
+      const baseDepthY = Math.max(12, Math.min(h * 0.34, w * 0.34));
+      const b0 = { x: minX, y: maxY };
+      const b1 = { x: maxX - skewX, y: maxY };
+      const b2 = { x: maxX, y: maxY - baseDepthY };
+      const b3 = { x: minX + skewX, y: maxY - baseDepthY };
+      const baseCenterX = (b0.x + b2.x) / 2;
+      return recomputeAnchors({
+        kind: 'pyramid',
+        label: '正四棱锥',
+        apex: { x: baseCenterX, y: minY },
+        base: [b0, b1, b2, b3],
+        showAxis: true,
+        showLabels: false,
         dashed,
       });
     }
@@ -3984,6 +4333,238 @@
   }
 
   /**
+   * 解除圆内接多边形的圆周约束，降级为自由三角形 / 自由多边形
+   */
+  function unbindInscribedPolygon(shape, { overrideVertexIdx = -1, overridePoint = null } = {}) {
+    if (!shape || shape.kind !== 'inscribedPolygon' || !Array.isArray(shape.angles) || shape.angles.length < 3) {
+      return null;
+    }
+    const verts = inscribedPolygonVertices(shape).map((v) => ({ x: v.x, y: v.y }));
+    if (
+      overrideVertexIdx >= 0
+      && overrideVertexIdx < verts.length
+      && overridePoint
+      && Number.isFinite(overridePoint.x)
+      && Number.isFinite(overridePoint.y)
+    ) {
+      verts[overrideVertexIdx] = { x: overridePoint.x, y: overridePoint.y };
+    }
+    const n = verts.length;
+    return recomputeAnchors({
+      kind: n === 3 ? 'triangle' : (n === 4 ? 'quad' : 'polygon'),
+      label: n === 3 ? '三角形' : (n === 4 ? '四边形' : `${n} 边形`),
+      vertices: verts,
+      showLabels: Boolean(shape.showLabels),
+      dashed: Boolean(shape.dashed),
+      lastCircle: { cx: shape.cx, cy: shape.cy, r: shape.r },
+    });
+  }
+
+  /**
+   * 将自由多边形重新吸附到目标圆周上，升级回圆内接多边形
+   */
+  function rebindPolygonToCircle(polyShape, circleShape) {
+    if (!polyShape || !circleShape) return null;
+    const verts = polyShape.kind === 'inscribedPolygon'
+      ? inscribedPolygonVertices(polyShape)
+      : (Array.isArray(polyShape.vertices) ? polyShape.vertices : []);
+    if (verts.length < 3) return null;
+    const cx = Number(circleShape.cx);
+    const cy = Number(circleShape.cy);
+    const rx = Number(circleShape.rx || circleShape.r || 0);
+    const ry = Number(circleShape.ry || rx);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || rx < 12) return null;
+    const r = (rx + ry) / 2;
+    const angles = verts.map((v) => normalizeAnglePos(Math.atan2(v.y - cy, v.x - cx))).sort((a, b) => a - b);
+    const tau = Math.PI * 2;
+    for (let i = 0; i < angles.length; i += 1) {
+      const gap = i === angles.length - 1 ? (tau - angles[i] + angles[0]) : (angles[i + 1] - angles[i]);
+      if (gap < 0.08) return null;
+    }
+    return recomputeAnchors({
+      kind: 'inscribedPolygon',
+      label: inscribedPolygonLabel(angles.length),
+      cx,
+      cy,
+      r,
+      angles,
+      showLabels: Boolean(polyShape.showLabels),
+      dashed: Boolean(polyShape.dashed),
+    });
+  }
+
+  // =========================== #87 P1 几何辅助构造（中垂线 / 高 / 角平分线 / 中线 / 外接圆 / 切线） ===========================
+
+  function _triangleVertices(shape) {
+    if (!shape) return null;
+    const verts = shape.kind === 'inscribedPolygon'
+      ? inscribedPolygonVertices(shape)
+      : (Array.isArray(shape.vertices) ? shape.vertices : null);
+    if (!verts || verts.length !== 3) return null;
+    return verts.map((p) => ({ x: p.x, y: p.y }));
+  }
+
+  function buildPerpendicularBisector(lineShape, { lengthRatio = 0.85, markSize = 10 } = {}) {
+    if (!lineShape || !lineShape.start || !lineShape.end) return null;
+    const dx = lineShape.end.x - lineShape.start.x;
+    const dy = lineShape.end.y - lineShape.start.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 12) return null;
+    const mid = { x: (lineShape.start.x + lineShape.end.x) / 2, y: (lineShape.start.y + lineShape.end.y) / 2 };
+    const nx = -dy / len;
+    const ny = dx / len;
+    const half = Math.max(24, len * lengthRatio * 0.5);
+    const mSize = Math.max(6, Math.min(14, Number(markSize) || len * 0.09));
+    return recomputeAnchors({
+      kind: 'line',
+      label: '中垂线',
+      start: { x: mid.x - nx * half, y: mid.y - ny * half },
+      end: { x: mid.x + nx * half, y: mid.y + ny * half },
+      dashed: true,
+      rightAngleMark: {
+        vertex: mid,
+        dirA: { x: dx / len, y: dy / len },
+        dirB: { x: nx, y: ny },
+        size: mSize,
+      },
+    });
+  }
+
+  function buildTriangleAltitude(triShape, vertexIdx = 0, { markSize = 10 } = {}) {
+    const verts = _triangleVertices(triShape);
+    if (!verts) return null;
+    const idx = ((Number(vertexIdx) || 0) % 3 + 3) % 3;
+    const A = verts[idx];
+    const B = verts[(idx + 1) % 3];
+    const C = verts[(idx + 2) % 3];
+    const bcx = C.x - B.x;
+    const bcy = C.y - B.y;
+    const bcLenSq = bcx * bcx + bcy * bcy;
+    if (bcLenSq < 1e-4) return null;
+    const t = ((A.x - B.x) * bcx + (A.y - B.y) * bcy) / bcLenSq;
+    const foot = { x: B.x + bcx * t, y: B.y + bcy * t };
+    const hLen = dist(A, foot);
+    if (hLen < 4) return null;
+    const bcLen = Math.sqrt(bcLenSq);
+    const dirAlongSide = t <= 0.5 ? { x: bcx / bcLen, y: bcy / bcLen } : { x: -bcx / bcLen, y: -bcy / bcLen };
+    const dirToApex = { x: (A.x - foot.x) / hLen, y: (A.y - foot.y) / hLen };
+    const mSize = Math.max(6, Math.min(13, Number(markSize) || Math.min(hLen, bcLen) * 0.14));
+    return recomputeAnchors({
+      kind: 'line',
+      label: '三角形的高',
+      start: { x: A.x, y: A.y },
+      end: foot,
+      dashed: true,
+      rightAngleMark: {
+        vertex: foot,
+        dirA: dirAlongSide,
+        dirB: dirToApex,
+        size: mSize,
+      },
+    });
+  }
+
+  function buildTriangleAngleBisector(triShape, vertexIdx = 0) {
+    const verts = _triangleVertices(triShape);
+    if (!verts) return null;
+    const idx = ((Number(vertexIdx) || 0) % 3 + 3) % 3;
+    const A = verts[idx];
+    const B = verts[(idx + 1) % 3];
+    const C = verts[(idx + 2) % 3];
+    const lenAB = dist(A, B);
+    const lenAC = dist(A, C);
+    if (lenAB < 4 || lenAC < 4) return null;
+    // 角平分线定理：BD / DC = AB / AC => D = (AC*B + AB*C) / (AB + AC)
+    const sum = lenAB + lenAC;
+    const D = {
+      x: (lenAC * B.x + lenAB * C.x) / sum,
+      y: (lenAC * B.y + lenAB * C.y) / sum,
+    };
+    if (dist(A, D) < 4) return null;
+    return recomputeAnchors({
+      kind: 'line',
+      label: '角平分线',
+      start: { x: A.x, y: A.y },
+      end: D,
+      dashed: true,
+    });
+  }
+
+  function buildTriangleMedian(triShape, vertexIdx = 0) {
+    const verts = _triangleVertices(triShape);
+    if (!verts) return null;
+    const idx = ((Number(vertexIdx) || 0) % 3 + 3) % 3;
+    const A = verts[idx];
+    const B = verts[(idx + 1) % 3];
+    const C = verts[(idx + 2) % 3];
+    const M = { x: (B.x + C.x) / 2, y: (B.y + C.y) / 2 };
+    if (dist(A, M) < 4) return null;
+    return recomputeAnchors({
+      kind: 'line',
+      label: '中线',
+      start: { x: A.x, y: A.y },
+      end: M,
+      dashed: true,
+    });
+  }
+
+  function buildTriangleCircumcircle(triShape) {
+    const verts = _triangleVertices(triShape);
+    if (!verts) return null;
+    const [A, B, C] = verts;
+    const d = 2 * (A.x * (B.y - C.y) + B.x * (C.y - A.y) + C.x * (A.y - B.y));
+    if (Math.abs(d) < 1e-4) return null;
+    const a2 = A.x * A.x + A.y * A.y;
+    const b2 = B.x * B.x + B.y * B.y;
+    const c2 = C.x * C.x + C.y * C.y;
+    const ux = (a2 * (B.y - C.y) + b2 * (C.y - A.y) + c2 * (A.y - B.y)) / d;
+    const uy = (a2 * (C.x - B.x) + b2 * (A.x - C.x) + c2 * (B.x - A.x)) / d;
+    const r = Math.hypot(A.x - ux, A.y - uy);
+    if (!Number.isFinite(r) || r < 8 || r > 8000) return null;
+    return recomputeAnchors({
+      kind: 'circle',
+      label: '外接圆',
+      cx: ux,
+      cy: uy,
+      rx: r,
+      ry: r,
+      r,
+      rotation: 0,
+      dashed: false,
+      dashedBackHalf: false,
+    });
+  }
+
+  function buildCircleTangent(circleShape, angleRad = -Math.PI / 4, { halfLength = 0, markSize = 10 } = {}) {
+    if (!circleShape || (circleShape.kind !== 'circle' && circleShape.kind !== 'ellipse')) return null;
+    const cx = Number(circleShape.cx);
+    const cy = Number(circleShape.cy);
+    const r = Number(circleShape.rx || circleShape.r || 0);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || r < 10) return null;
+    const ang = Number.isFinite(Number(angleRad)) ? Number(angleRad) : -Math.PI / 4;
+    const rx = Math.cos(ang);
+    const ry = Math.sin(ang);
+    const T = { x: cx + rx * r, y: cy + ry * r };
+    const tx = -ry;
+    const ty = rx;
+    const half = Math.max(36, Number(halfLength) || r * 1.15);
+    const mSize = Math.max(6, Math.min(13, Number(markSize) || r * 0.14));
+    return recomputeAnchors({
+      kind: 'line',
+      label: '圆的切线',
+      start: { x: T.x - tx * half, y: T.y - ty * half },
+      end: { x: T.x + tx * half, y: T.y + ty * half },
+      dashed: false,
+      rightAngleMark: {
+        vertex: T,
+        dirA: { x: -rx, y: -ry },
+        dirB: { x: tx, y: ty },
+        size: mSize,
+      },
+    });
+  }
+
+  /**
    * 返回参数化图形的所有可拖拽交互手柄（画布坐标）
    */
   function getParametricHandles(shape) {
@@ -4003,6 +4584,28 @@
       if (shape.kind === 'ellipse') {
         handles.push({ id: 'ry', role: 'radius', x: shape.cx - ry * Math.sin(rot), y: shape.cy + ry * Math.cos(rot) });
       }
+    } else if (shape.kind === 'cuboid') {
+      const v = cuboidVertices(shape);
+      if (v.length === 8) {
+        handles.push({ id: 'center', role: 'center', x: shape.x + shape.w / 2, y: shape.y + shape.h / 2 });
+        handles.push({ id: 'corner', role: 'vertex', x: v[2].x, y: v[2].y });
+        handles.push({ id: 'depth', role: 'vertex', x: v[5].x, y: v[5].y });
+      }
+    } else if (shape.kind === 'cylinder') {
+      const halfH = Math.max(8, (Number(shape.height) || 80) / 2);
+      handles.push({ id: 'center', role: 'center', x: shape.cx, y: shape.cy });
+      handles.push({ id: 'top', role: 'vertex', x: shape.cx, y: shape.cy - halfH });
+      handles.push({ id: 'radius', role: 'radius', x: shape.cx + shape.rx, y: shape.cy + halfH });
+    } else if (shape.kind === 'cone') {
+      const apex = shape.apex || { x: shape.cx, y: shape.cy - 60 };
+      handles.push({ id: 'apex', role: 'vertex', x: apex.x, y: apex.y });
+      handles.push({ id: 'baseCenter', role: 'center', x: shape.cx, y: shape.cy });
+      handles.push({ id: 'radius', role: 'radius', x: shape.cx + shape.rx, y: shape.cy });
+    } else if (shape.kind === 'pyramid' && shape.apex && Array.isArray(shape.base) && shape.base.length === 4) {
+      const baseO = pyramidBaseCenter(shape);
+      handles.push({ id: 'apex', role: 'vertex', x: shape.apex.x, y: shape.apex.y });
+      handles.push({ id: 'baseCenter', role: 'center', x: baseO.x, y: baseO.y });
+      handles.push({ id: 'baseCorner', role: 'vertex', x: shape.base[1].x, y: shape.base[1].y });
     } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles)) {
       const verts = inscribedPolygonVertices(shape);
       verts.forEach((v, idx) => {
@@ -4017,19 +4620,20 @@
   }
 
   /**
-   * 拖拽某个参数化手柄后的新图形几何状态（纯函数，支持实时预览与一步撤销提交）
+   * 拖拽某个参数化手柄后的新图形几何状态（纯函数，支持实时预览、格点吸附、Alt 临时解绑与一步撤销提交）
    */
-  function applyParametricHandleDrag(shape, handleId, targetPt, { shiftKey = false } = {}) {
+  function applyParametricHandleDrag(shape, handleId, targetPt, { shiftKey = false, altKey = false, gridStep = 0 } = {}) {
     if (!shape || !targetPt || !Number.isFinite(targetPt.x) || !Number.isFinite(targetPt.y)) {
       return { shape, hint: '', degenerate: false };
     }
+    const effTarget = (gridStep > 1 && !altKey) ? snapPointToGrid(targetPt, gridStep) : { x: targetPt.x, y: targetPt.y };
     const next = cloneShape(shape);
     let hint = '';
     let degenerate = false;
 
     if ((next.kind === 'line' || next.kind === 'arrow') && (handleId === 'start' || handleId === 'end')) {
       const fixed = handleId === 'start' ? next.end : next.start;
-      let pt = { x: targetPt.x, y: targetPt.y };
+      let pt = { x: effTarget.x, y: effTarget.y };
       if (shiftKey && fixed) {
         const ang = Math.atan2(pt.y - fixed.y, pt.x - fixed.x);
         const snapped = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
@@ -4045,15 +4649,107 @@
 
     if (next.kind === 'circle' || next.kind === 'ellipse') {
       if (handleId === 'center') {
-        next.cx = targetPt.x;
-        next.cy = targetPt.y;
+        next.cx = effTarget.x;
+        next.cy = effTarget.y;
       } else if (handleId === 'rx') {
-        const r = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+        const r = Math.max(8, Math.hypot(effTarget.x - next.cx, effTarget.y - next.cy));
         next.rx = r;
         if (next.kind === 'circle') next.ry = r;
         if (next.r !== undefined) next.r = r;
       } else if (handleId === 'ry' && next.kind === 'ellipse') {
-        next.ry = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+        next.ry = Math.max(8, Math.hypot(effTarget.x - next.cx, effTarget.y - next.cy));
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'cuboid') {
+      if (handleId === 'center') {
+        next.x = effTarget.x - next.w / 2;
+        next.y = effTarget.y - next.h / 2;
+      } else if (handleId === 'corner') {
+        let newW = Math.max(20, effTarget.x - next.x);
+        let newH = Math.max(20, effTarget.y - next.y);
+        if (shiftKey) {
+          const side = Math.max(newW, newH);
+          newW = side;
+          newH = side;
+          hint = '正方体';
+        }
+        next.w = newW;
+        next.h = newH;
+      } else if (handleId === 'depth') {
+        next.depthX = effTarget.x - (next.x + next.w);
+        next.depthY = effTarget.y - next.y;
+        if (Math.hypot(next.depthX, next.depthY) < 8) {
+          next.depthX = 12;
+          next.depthY = -12;
+        }
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'cylinder') {
+      if (handleId === 'center') {
+        next.cx = effTarget.x;
+        next.cy = effTarget.y;
+      } else if (handleId === 'top') {
+        const halfH = Math.max(12, Math.abs(next.cy - effTarget.y));
+        next.height = halfH * 2;
+      } else if (handleId === 'radius') {
+        const newRx = Math.max(12, Math.abs(effTarget.x - next.cx));
+        const ratio = next.rx > 0 ? (next.ry / next.rx) : 0.34;
+        next.rx = newRx;
+        next.ry = Math.max(5, Math.min(newRx * 0.55, newRx * ratio));
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'cone') {
+      if (handleId === 'apex') {
+        next.apex = shiftKey
+          ? { x: next.cx, y: effTarget.y }
+          : { x: effTarget.x, y: effTarget.y };
+        if (Math.abs(next.apex.y - next.cy) < 12 && Math.abs(next.apex.x - next.cx) < next.rx) {
+          degenerate = true;
+        }
+      } else if (handleId === 'baseCenter') {
+        const dx = effTarget.x - next.cx;
+        const dy = effTarget.y - next.cy;
+        next.cx = effTarget.x;
+        next.cy = effTarget.y;
+        if (next.apex) next.apex = { x: next.apex.x + dx, y: next.apex.y + dy };
+      } else if (handleId === 'radius') {
+        const newRx = Math.max(12, Math.abs(effTarget.x - next.cx));
+        const ratio = next.rx > 0 ? (next.ry / next.rx) : 0.34;
+        next.rx = newRx;
+        next.ry = Math.max(5, Math.min(newRx * 0.55, newRx * ratio));
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'pyramid' && Array.isArray(next.base) && next.base.length === 4) {
+      const baseO = pyramidBaseCenter(next);
+      if (handleId === 'apex') {
+        next.apex = shiftKey
+          ? { x: baseO.x, y: effTarget.y }
+          : { x: effTarget.x, y: effTarget.y };
+      } else if (handleId === 'baseCenter') {
+        const dx = effTarget.x - baseO.x;
+        const dy = effTarget.y - baseO.y;
+        next.base = next.base.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+        if (next.apex) next.apex = { x: next.apex.x + dx, y: next.apex.y + dy };
+      } else if (handleId === 'baseCorner') {
+        const oldR = Math.max(10, dist(baseO, next.base[1]));
+        const newR = Math.max(14, dist(baseO, effTarget));
+        const sc = newR / oldR;
+        next.base = next.base.map((p) => ({
+          x: baseO.x + (p.x - baseO.x) * sc,
+          y: baseO.y + (p.y - baseO.y) * sc,
+        }));
       }
       recomputeAnchors(next);
       return { shape: next, hint, degenerate };
@@ -4062,10 +4758,25 @@
     if (next.kind === 'inscribedPolygon' && String(handleId).startsWith('v:')) {
       const idx = Number(String(handleId).slice(2));
       if (Number.isInteger(idx) && idx >= 0 && idx < (next.angles || []).length) {
+        if (altKey) {
+          const radialErr = Math.abs(Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy) - next.r);
+          if (radialErr > 12) {
+            const unbound = unbindInscribedPolygon(next, { overrideVertexIdx: idx, overridePoint: targetPt });
+            if (unbound) {
+              return {
+                shape: unbound,
+                hint: '松手解除圆约束',
+                degenerate: false,
+                detached: true,
+              };
+            }
+          }
+        }
         const rawAng = Math.atan2(targetPt.y - next.cy, targetPt.x - next.cx);
         const snapped = snapInscribedAngle(next.angles, idx, rawAng, { shiftKey });
         next.angles[idx] = snapped.angle;
-        hint = snapped.regularHint;
+        const deg = Math.round(((snapped.angle * 180) / Math.PI) % 360);
+        hint = snapped.regularHint || `沿圆周 ${deg}°`;
         degenerate = snapped.degenerate;
         recomputeAnchors(next);
       }
@@ -4075,7 +4786,7 @@
     if (Array.isArray(next.vertices) && String(handleId).startsWith('v:')) {
       const idx = Number(String(handleId).slice(2));
       if (Number.isInteger(idx) && idx >= 0 && idx < next.vertices.length) {
-        next.vertices[idx] = { x: targetPt.x, y: targetPt.y };
+        next.vertices[idx] = { x: effTarget.x, y: effTarget.y };
         // 检查三角形共线退化
         if (next.vertices.length === 3) {
           const [a, b, c] = next.vertices;
@@ -4102,6 +4813,7 @@
     if (shape.dashed) out.dashed = true;
     if (shape.dashedBackHalf) out.dashedBackHalf = true;
     if (shape.showLabels) out.showLabels = true;
+    if (shape.showAxis) out.showAxis = true;
     if (shape.start) out.start = [r2(shape.start.x), r2(shape.start.y)];
     if (shape.end) out.end = [r2(shape.end.x), r2(shape.end.y)];
     if (Number.isFinite(shape.headSize)) out.headSize = r2(shape.headSize);
@@ -4113,8 +4825,39 @@
     if (Number.isFinite(shape.ry)) out.ry = r2(shape.ry);
     if (Number.isFinite(shape.r)) out.r = r2(shape.r);
     if (Number.isFinite(shape.rotation) && Math.abs(shape.rotation) > 1e-4) out.rotation = Math.round(shape.rotation * 10000) / 10000;
-    if (Array.isArray(shape.angles)) out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
-    else if (Array.isArray(shape.vertices)) out.vertices = shape.vertices.map((p) => [r2(p.x), r2(p.y)]);
+    if (shape.kind === 'cuboid') {
+      out.x = r2(shape.x);
+      out.y = r2(shape.y);
+      out.w = r2(shape.w);
+      out.h = r2(shape.h);
+      out.depthX = r2(shape.depthX);
+      out.depthY = r2(shape.depthY);
+    } else if (shape.kind === 'cylinder') {
+      out.height = r2(shape.height);
+    } else if (shape.kind === 'cone' && shape.apex) {
+      out.apex = [r2(shape.apex.x), r2(shape.apex.y)];
+    } else if (shape.kind === 'pyramid' && shape.apex && Array.isArray(shape.base)) {
+      out.apex = [r2(shape.apex.x), r2(shape.apex.y)];
+      out.base = shape.base.map((p) => [r2(p.x), r2(p.y)]);
+    } else if (Array.isArray(shape.angles)) {
+      out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
+    } else if (Array.isArray(shape.vertices)) {
+      out.vertices = shape.vertices.map((p) => [r2(p.x), r2(p.y)]);
+    }
+    if (Array.isArray(shape.vertexLabels) && shape.vertexLabels.length) {
+      out.vertexLabels = shape.vertexLabels.map((lbl) => String(lbl));
+    }
+    if (shape.rightAngleMark && shape.rightAngleMark.vertex && shape.rightAngleMark.dirA && shape.rightAngleMark.dirB) {
+      out.rightAngleMark = {
+        v: [r2(shape.rightAngleMark.vertex.x), r2(shape.rightAngleMark.vertex.y)],
+        a: [r2(shape.rightAngleMark.dirA.x), r2(shape.rightAngleMark.dirA.y)],
+        b: [r2(shape.rightAngleMark.dirB.x), r2(shape.rightAngleMark.dirB.y)],
+        s: r2(shape.rightAngleMark.size || 10),
+      };
+    }
+    if (shape.lastCircle && Number.isFinite(shape.lastCircle.cx) && Number.isFinite(shape.lastCircle.r)) {
+      out.lastCircle = [r2(shape.lastCircle.cx), r2(shape.lastCircle.cy), r2(shape.lastCircle.r)];
+    }
     if (Array.isArray(shape.segments)) {
       out.segments = shape.segments.map((seg) => seg.map((p) => [r2(p.x), r2(p.y)]));
     }
@@ -4144,6 +4887,7 @@
         dashed: Boolean(data.dashed),
         dashedBackHalf: Boolean(data.dashedBackHalf),
         showLabels: Boolean(data.showLabels),
+        showAxis: Boolean(data.showAxis),
       };
       if (Array.isArray(data.start) && data.start.length === 2) shape.start = { x: Number(data.start[0]), y: Number(data.start[1]) };
       if (Array.isArray(data.end) && data.end.length === 2) shape.end = { x: Number(data.end[0]), y: Number(data.end[1]) };
@@ -4156,11 +4900,46 @@
       if (Number.isFinite(Number(data.ry))) shape.ry = Number(data.ry);
       if (Number.isFinite(Number(data.r))) shape.r = Number(data.r);
       if (Number.isFinite(Number(data.rotation))) shape.rotation = Number(data.rotation);
+      if (shape.kind === 'cuboid') {
+        shape.x = Number(data.x) || 0;
+        shape.y = Number(data.y) || 0;
+        shape.w = Number(data.w) || 80;
+        shape.h = Number(data.h) || 80;
+        shape.depthX = Number(data.depthX) || 28;
+        shape.depthY = Number(data.depthY) || -22;
+      } else if (shape.kind === 'cylinder') {
+        shape.height = Number(data.height) || 96;
+      } else if (shape.kind === 'cone' && Array.isArray(data.apex) && data.apex.length === 2) {
+        shape.apex = { x: Number(data.apex[0]), y: Number(data.apex[1]) };
+      } else if (shape.kind === 'pyramid' && Array.isArray(data.apex) && data.apex.length === 2 && Array.isArray(data.base)) {
+        shape.apex = { x: Number(data.apex[0]), y: Number(data.apex[1]) };
+        shape.base = data.base
+          .filter((p) => Array.isArray(p) && p.length === 2)
+          .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+      }
       if (Array.isArray(data.angles)) shape.angles = data.angles.map(Number).filter(Number.isFinite);
       if (Array.isArray(data.vertices)) {
         shape.vertices = data.vertices
           .filter((p) => Array.isArray(p) && p.length === 2)
           .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+      }
+      if (Array.isArray(data.vertexLabels)) {
+        shape.vertexLabels = data.vertexLabels.map((lbl) => String(lbl));
+      }
+      if (data.rightAngleMark && Array.isArray(data.rightAngleMark.v) && Array.isArray(data.rightAngleMark.a) && Array.isArray(data.rightAngleMark.b)) {
+        shape.rightAngleMark = {
+          vertex: { x: Number(data.rightAngleMark.v[0]), y: Number(data.rightAngleMark.v[1]) },
+          dirA: { x: Number(data.rightAngleMark.a[0]), y: Number(data.rightAngleMark.a[1]) },
+          dirB: { x: Number(data.rightAngleMark.b[0]), y: Number(data.rightAngleMark.b[1]) },
+          size: Number(data.rightAngleMark.s) || 10,
+        };
+      }
+      if (Array.isArray(data.lastCircle) && data.lastCircle.length === 3) {
+        shape.lastCircle = {
+          cx: Number(data.lastCircle[0]),
+          cy: Number(data.lastCircle[1]),
+          r: Number(data.lastCircle[2]),
+        };
       }
       if (Array.isArray(data.segments)) {
         shape.segments = data.segments
@@ -4210,9 +4989,21 @@
     detectPerpendicularAxesFromArrows,
     recomputeAnchors,
     cloneShape,
+    cuboidVertices,
+    pyramidBaseCenter,
+    snapPointToGrid,
+    buildRightAngleMarkSubpath,
     inscribedPolygonVertices,
     detectInscribedPolygonOnCircle,
     snapInscribedAngle,
+    unbindInscribedPolygon,
+    rebindPolygonToCircle,
+    buildPerpendicularBisector,
+    buildTriangleAltitude,
+    buildTriangleAngleBisector,
+    buildTriangleMedian,
+    buildTriangleCircumcircle,
+    buildCircleTangent,
     getParametricHandles,
     applyParametricHandleDrag,
     serializeParametricShape,

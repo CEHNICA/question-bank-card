@@ -106,7 +106,16 @@
               <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>改成向量</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="alt" hidden>这是圆弧？</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="back-dash" data-tip="立体几何底面：前半圈实线、后半圈虚线" hidden>半虚线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="solid-axis" data-tip="显示或隐藏立体几何高线及垂足直角标记" hidden>高线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="labels" data-tip="在图形外侧显示或隐藏 A / B / C 顶点字母标签" hidden>标字母</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="unbind" data-tip="从圆周上取下，转为可自由拖动顶点的普通多边形（拖拽时按住 Alt 也可临时脱离）" hidden>解除圆约束</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="rebind" data-tip="将顶点投影并重新吸附到画布上最近的圆" hidden>吸附到圆</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="perp-bisector" data-tip="过线段中点作垂直平分线（含直角记号）" hidden>中垂线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="altitude" data-tip="从顶点向对边作高（再点一次切换下一个顶点）" hidden>作高</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="angle-bisector" data-tip="从顶点作内角平分线（再点一次切换下一个顶点）" hidden>角平分线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="median" data-tip="连接顶点与对边中点作中线（再点一次切换下一个顶点）" hidden>中线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="circumcircle" data-tip="过三角形三顶点一键构造外接圆" hidden>外接圆</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="tangent" data-tip="过圆周上一点作切线（含半径垂直直角记号）" hidden>切线</button>
               <button type="button" class="wb-snap-pill-btn is-muted" data-snap-action="revert">还原手绘</button>
             </div>
 
@@ -507,6 +516,25 @@
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.2 4.2 13.8 13.8M13.8 4.2 4.2 13.8"/></svg>
                   </button>
                 </div>
+                <div class="wb-pop-label" style="margin-top:6px">立体几何线框</div>
+                <div id="wbPopSolidShapes" class="wb-shape-grid is-four" role="group" aria-label="立体几何模板">
+                  <button type="button" data-shape="cuboid" data-tip="长方体 / 正方体（Shift 锁定正方体，遮挡棱自动虚线）" aria-label="长方体">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="3" y="6" width="8.5" height="8.5"/><path d="M3 6 6.5 3h8.5v8.5L11.5 14.5M11.5 6 15 3"/><path d="M6.5 3v8.5M6.5 11.5H15M3 14.5l3.5-3" stroke-dasharray="1.8 1.5" opacity="0.6"/></svg>
+                    <span>长方体</span>
+                  </button>
+                  <button type="button" data-shape="cylinder" data-tip="圆柱（底面后半圈自动虚线，支持拖手柄调高与半径）" aria-label="圆柱">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><ellipse cx="9" cy="4.8" rx="5" ry="2"/><path d="M4 4.8v8.4M14 4.8v8.4M4 13.2a5 2 0 0 0 10 0"/><path d="M4 13.2a5 2 0 0 1 10 0" stroke-dasharray="1.8 1.5" opacity="0.6"/></svg>
+                    <span>圆柱</span>
+                  </button>
+                  <button type="button" data-shape="cone" data-tip="圆锥（底面后半圈自动虚线，支持拖顶点与半径）" aria-label="圆锥">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9 2.8 4 13.4M9 2.8 14 13.4M4 13.4a5 2 0 0 0 10 0"/><path d="M4 13.4a5 2 0 0 1 10 0" stroke-dasharray="1.8 1.5" opacity="0.6"/></svg>
+                    <span>圆锥</span>
+                  </button>
+                  <button type="button" data-shape="pyramid" data-tip="正四棱锥（被遮挡后棱自动虚线，支持拖顶点）" aria-label="正四棱锥">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9 2.6 3.2 14.2h8.6l3-3.6L9 2.6ZM9 2.6l2.8 11.6"/><path d="M3.2 14.2 6.2 10.6h8.6M9 2.6 6.2 10.6" stroke-dasharray="1.8 1.5" opacity="0.6"/></svg>
+                    <span>棱锥</span>
+                  </button>
+                </div>
               </div>
 
               <div class="wb-pop-section">
@@ -515,6 +543,7 @@
                   <button id="wbPopAutoShapeBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画完停顿自动规整直线、圆/椭圆、三角形、四边形等，不抬笔可微调">停顿规整</button>
                   <button id="wbPopScratchBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="像 OneNote 一样来回乱划涂抹即可擦除笔迹（Ctrl+Z 可撤）">划拉擦除</button>
                   <button id="wbPopSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画线时靠近已有顶点、端点或圆心自动磁吸">端点磁吸</button>
+                  <button id="wbPopGridSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="拖动图形手柄与快速作图时自动对齐点阵/方格格点（按住 Alt 临时跳过）">格点吸附</button>
                   <button id="wbPopStabBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="低延迟平滑防抖（数位板默认关闭以保持最快跟手）">防抖</button>
                   <button id="wbPopPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="随数位笔压感变化粗细（自适应 Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface 等数位板压感）">笔压</button>
                   <button id="wbPopVelocityPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="无硬件压感时按行笔快慢模拟笔锋（收到真压感时自动让位）">笔速模拟</button>
