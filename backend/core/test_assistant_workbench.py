@@ -413,3 +413,38 @@ class WorkbenchTests(TempDataMixin, TransactionTestCase):
         reject_res = workbench.decide_batch({"action": "reject", "agent": "海鸥", "reason": "重写", "by": "WorkBuddy"})
         self.assertEqual(reject_res["processed"], 1)
         self.assertEqual(reject_res["remaining"], 0)
+
+    def test_accepting_face_proposal_with_publish_true_publishes_new_version_directly(self):
+        from .models import PublishedQuestion
+
+        # 单条采纳并直接发布新版本
+        proposed = self.propose(agent="海鸥", stem="直接发布的题干")
+        pid = proposed["proposal"]["id"]
+        res = workbench.decide({"proposal_id": pid, "action": "accept", "by": "WorkBuddy", "publish": True})
+        self.assertTrue(res["applied"])
+        self.assertTrue(res["published"])
+        self.assertEqual(res["applied_target"], "publication")
+        self.assertEqual(res["version"], 2)
+        new_pub = PublishedQuestion.objects.get(pk=res["publication_id"])
+        self.assertEqual(new_pub.status, PublishedQuestion.Status.PUBLISHED)
+        self.assertEqual(new_pub.content["stem"], "直接发布的题干")
+        self.assertEqual(new_pub.review_source, "ai")
+        self.question.refresh_from_db()
+        self.assertTrue(self.question.approved)
+        self.assertEqual(self.question.state, Question.State.GREEN)
+
+        # 批量采纳并直接发布新版本
+        proposed2 = workbench.propose(
+            {"publication_id": str(new_pub.pk), "agent": "海鸥", "fields": {"stem": "批量直发的题干"}}
+        )
+        pid2 = proposed2["proposal"]["id"]
+        batch_res = workbench.decide_batch(
+            {"action": "accept", "proposal_ids": [pid2], "by": "WorkBuddy", "publish": True}
+        )
+        self.assertEqual(batch_res["face_applied"], 1)
+        self.assertEqual(batch_res["published"], 1)
+        self.assertEqual(len(batch_res["published_ids"]), 1)
+        v3 = PublishedQuestion.objects.get(pk=batch_res["published_ids"][0])
+        self.assertEqual(v3.version, 3)
+        self.assertEqual(v3.content["stem"], "批量直发的题干")
+        self.assertEqual(v3.review_source, "ai")

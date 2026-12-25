@@ -484,7 +484,7 @@ def edit_library(
     target_publication_id = publication_id
     if content_patch:
         current = client.get(f"/api/library/{publication_id}/question")
-        if not current.get("editable") and not dry_run:
+        if not current.get("editable"):
             raise CliError(f"这道题现在不能编辑：{current.get('reason') or '来源题卡状态不允许编辑'}")
         options = dict(current.get("options") or {})
         if "options" in content_patch:
@@ -534,7 +534,17 @@ def edit_library(
             "agent": agent,
             "note": "助手直接编辑答案解析",
         }
-        solution = client.post("/api/library/solutions/batch", solution_payload)
+        try:
+            solution = client.post("/api/library/solutions/batch", solution_payload)
+        except CliError as exc:
+            if content_patch and not dry_run:
+                raise CliError(f"题面已更新为 {target_publication_id}，但答案解析写入失败：{exc}") from None
+            raise
+        if solution.get("errors"):
+            detail = solution.get("message") or solution.get("errors")
+            if content_patch and not dry_run:
+                raise CliError(f"题面已更新为 {target_publication_id}，但答案解析写入失败：{detail}")
+            raise CliError(f"答案解析写入失败：{detail}")
         result["solution"] = solution
     if dry_run:
         result["message"] = "预览通过：尚未写入题库。"
@@ -594,16 +604,21 @@ def cmd_edit_library(client: Client, args) -> dict:
 def show_edit_library(result: dict) -> str:
     if result.get("dry_run"):
         return str(result.get("message") or "预览通过：尚未写入题库。")
-    lines = [
-        f"已更新题目：{result.get('publication_id')}",
-        f"版本：v{(result.get('publication') or {}).get('version', '?')}",
-    ]
+    lines = [f"已更新题目：{result.get('publication_id')}"]
+    pub = result.get("publication") or {}
+    if pub.get("version") is not None:
+        lines.append(f"版本：v{pub.get('version')}")
     solution = result.get("solution")
     if isinstance(solution, dict):
-        if solution.get("created"):
-            lines.append(f"答案解析已写入（created={solution.get('created')}）")
-        elif solution.get("skipped") or solution.get("errors"):
-            lines.append(f"答案解析部分未写入：{solution.get('message') or solution.get('errors') or solution.get('skipped')}")
+        written = int(solution.get("created") or 0) + int(solution.get("overwritten") or 0)
+        if written:
+            lines.append(
+                f"答案解析已写入（新增 {solution.get('created', 0)}，更新 {solution.get('overwritten', 0)}）"
+            )
+        elif solution.get("skipped_existing") or solution.get("skipped") or solution.get("errors"):
+            lines.append(
+                f"答案解析部分未写入：{solution.get('message') or solution.get('errors') or solution.get('skipped_existing') or solution.get('skipped')}"
+            )
     return "\n".join(lines)
 
 

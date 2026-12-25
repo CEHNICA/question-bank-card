@@ -194,8 +194,8 @@ MCP_INSTRUCTIONS = (
     "用户要整批生成时，逐个入库题prepare，再按每个kind分别submit，不把多道题合成一段答案。"
     "用户明确要以后新题入库时自动处理，可configure_enrichment_auto设置自动排队（默认关闭），所需feature仍需显式启用。"
     "自动任务在新题入库之后创建；助手模式由当前助手继续领取完成，不声称已在OCR前生成答案或已常驻豆包。"
-    "已经入库的题可直接用 edit_library_question 改题面/选项/题型/正文模式/配图/原卷范围/答案解析并生成新版本（题面改动回黄卡并留核对提示）；也可选用 propose_question_change 交提案后用 decide_workbench_proposal / decide_workbench_batch 处理。"
-    "read_workbench(include_images=true) 可在读待处理提案时把题目原图/配图作为图片内容块附回。"
+    "已经入库的题可直接用 edit_library_question 改题面/选项/题型/正文模式/配图/原卷范围/答案解析并直接生成新版本生效（如实记录 AI 来源）；也可选用 propose_question_change 交提案后用 decide_workbench_proposal / decide_workbench_batch 采纳并直接发布生效。"
+    "read_workbench(include_images=true) 可在读待处理提案时把题目原图/配图作为图片内容块附回（默认附带最多 12 张，可用 max_images 调整）。"
     "撤回入库/查看回收站/恢复/永久删除用 withdraw_library_question / list_library_trash / restore_library_question / purge_library_question（永久删除必须 confirm=true，不可恢复）。"
     "严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、不打回黄卡、默认保护已有解析且支持 undo_solutions 整批撤销）。"
     "但整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。"
@@ -1062,23 +1062,33 @@ MCP_TOOLS = [
     ),
     (
         "read_workbench",
-        "读待处理助手提案：待核对真实总数、按助手汇总、谁在干活、老师此刻在哪。include_images=true 时把每条提案对应的题目原图/配图一并附到返回内容中。",
+        "读待处理助手提案：待核对真实总数、按助手汇总、谁在干活、老师此刻在哪。include_images=true 时把提案对应的题目原图/配图一并附到返回内容中（默认 limit=10、最多附带 12 张图以防撑爆上下文）。",
         _schema(
             {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                 "agent": {"type": "string", "description": "按指定助手名称筛选待核对提案"},
                 "scope": {"type": "string", "enum": ["all", "solution_only", "face"], "description": "筛选提案类型"},
                 "include_images": {"type": "boolean", "description": "是否返回并附图题目原图与配图（默认 false）"},
+                "max_images": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 40,
+                    "description": "include_images=true 时最多附带的图片块数量（默认 12）",
+                },
             }
         ),
     ),
     (
         "decide_workbench_proposal",
-        "采纳或拒绝一条待处理提案（含题面、选项、题型、题源改动）。Agent 已获全权限，无需用户再去页面点采纳。",
+        "采纳或拒绝一条待处理提案（含题面、选项、题型、题源改动）。默认 publish=true：采纳题面提案后直接 AI 审核通过并发布新版本生效，无需人工再去点。",
         _schema(
             {
                 "proposal_id": {"type": "string", "description": "提案 UUID"},
                 "action": {"type": "string", "enum": ["accept", "reject"]},
+                "publish": {
+                    "type": "boolean",
+                    "description": "采纳题面提案时是否直接 AI 审核通过并发布正式新版本（默认 true）",
+                },
                 "reason": {"type": "string", "description": "拒绝理由或备注"},
                 "by": {"type": "string", "description": "处理人/助手署名，缺省用当前 MCP 客户端名"},
             },
@@ -1087,13 +1097,17 @@ MCP_TOOLS = [
     ),
     (
         "decide_workbench_batch",
-        "批量采纳或拒绝待处理提案（含题面改动），可按助手、范围或指定提案 ID 筛选。",
+        "批量采纳或拒绝待处理提案（含题面改动），可按助手、范围或指定提案 ID 筛选。默认 publish=true 直接发布新版本生效。",
         _schema(
             {
                 "action": {"type": "string", "enum": ["accept", "reject"]},
                 "proposal_ids": {"type": "array", "items": {"type": "string"}, "description": "指定提案 UUID 列表"},
                 "agent": {"type": "string", "description": "按来源助手筛选"},
                 "scope": {"type": "string", "enum": ["all", "solution_only", "face"], "description": "默认 all"},
+                "publish": {
+                    "type": "boolean",
+                    "description": "采纳题面提案时是否直接 AI 审核通过并发布正式新版本（默认 true）",
+                },
                 "reason": {"type": "string", "description": "拒绝理由或备注"},
                 "by": {"type": "string", "description": "处理人/助手署名"},
                 "dry_run": {"type": "boolean", "description": "只预览会处理哪些提案，不写入"},
@@ -2018,10 +2032,12 @@ def mcp_call(
         return client.post("/api/library/solutions/undo", body), []
     if name == "read_workbench":
         include_images = bool(a.get("include_images", False))
+        default_limit = 10 if include_images else 50
+        limit = a.get("limit") if a.get("limit") is not None else default_limit
         result = cmd_workbench(
             client,
             _ns(
-                limit=a.get("limit", 50),
+                limit=limit,
                 from_agent=a.get("agent"),
                 scope=a.get("scope", "all"),
                 clear=False,
@@ -2030,11 +2046,21 @@ def mcp_call(
         )
         paths: list[str] = []
         if include_images:
+            raw_max = a.get("max_images", 12)
+            max_images = max(1, min(40, int(raw_max if raw_max is not None else 12)))
+            all_paths: list[str] = []
             for proposal in result.get("proposals") or []:
                 for image in proposal.get("local_images") or []:
-                    if image:
-                        paths.append(str(image))
-        return result, list(dict.fromkeys(paths))
+                    text = str(image or "").strip()
+                    if text and Path(text).is_file():
+                        all_paths.append(text)
+            unique_paths = list(dict.fromkeys(all_paths))
+            paths = unique_paths[:max_images]
+            result["images_attached"] = len(paths)
+            result["images_total"] = len(unique_paths)
+            if len(unique_paths) > max_images:
+                result["images_truncated"] = True
+        return result, paths
     if name == "decide_workbench_proposal":
         proposal_id = str(a.get("proposal_id") or "").strip()
         action = str(a.get("action") or "").strip().lower()
@@ -2043,10 +2069,12 @@ def mcp_call(
         if action not in {"accept", "reject"}:
             raise CliError("action 只能是 accept 或 reject")
         by = str(a.get("by") or client.agent or "AI 助手").strip()
+        publish = bool(a.get("publish", True))
         reason = a.get("reason")
         if action == "accept":
             return cmd_workbench(
-                client, _ns(accept_ids=[proposal_id], reject_ids=[], agent=by, dry_run=False)
+                client,
+                _ns(accept_ids=[proposal_id], reject_ids=[], agent=by, no_publish=not publish, dry_run=False),
             ), []
         return cmd_workbench(
             client,
@@ -2058,7 +2086,10 @@ def mcp_call(
             raise CliError("action 只能是 accept 或 reject")
         scope = str(a.get("scope") or "all").strip() or "all"
         by = str(a.get("by") or client.agent or "AI 助手").strip()
+        publish = bool(a.get("publish", True))
         payload: dict = {"action": action, "scope": scope, "by": by}
+        if action == "accept":
+            payload["publish"] = publish
         if a.get("proposal_ids"):
             payload["proposal_ids"] = [str(item) for item in a["proposal_ids"]]
         if a.get("agent"):
@@ -2066,7 +2097,7 @@ def mcp_call(
         if a.get("reason"):
             payload["reason"] = str(a["reason"])
         if a.get("dry_run"):
-            query: dict[str, str] = {"limit": "200", "scope": scope}
+            query: dict[str, str] = {"limit": "200", "scope": "all" if payload.get("proposal_ids") else scope}
             if a.get("agent"):
                 query["agent"] = str(a["agent"])
             snapshot = client.get("/api/library/assistant/workbench?" + urllib.parse.urlencode(query))
@@ -2074,6 +2105,16 @@ def mcp_call(
             if payload.get("proposal_ids"):
                 wanted = set(payload["proposal_ids"])
                 matched = [item for item in matched if str(item.get("id")) in wanted]
+                if action == "accept" and any(
+                    (scope == "solution_only" and not item.get("solution_only"))
+                    or (scope == "face" and bool(item.get("solution_only")))
+                    for item in matched
+                ):
+                    raise CliError("筛选范围和指定的提案类型不一致；请调整 scope 或 proposal_ids。")
+                if scope == "solution_only":
+                    matched = [item for item in matched if item.get("solution_only")]
+                elif scope == "face":
+                    matched = [item for item in matched if not item.get("solution_only")]
             return {
                 "ok": True,
                 "dry_run": True,

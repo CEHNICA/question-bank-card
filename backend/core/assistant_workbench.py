@@ -458,8 +458,43 @@ def _apply_solution_proposal(publication: PublishedQuestion, proposal: Assistant
     return row, prev_solution_id, prev_needs_review_id
 
 
+def _apply_face_proposal(
+    question: Question, proposal: AssistantProposal, *, by: str, now, publish: bool = False
+) -> tuple[PublishedQuestion | None, bool]:
+    from . import views
+    from .figure_policy import CONFIRMED_NO_FIGURE, OK, figure_flag
+
+    prev_figures = list(question.figures or [])
+    prev_review = dict(question.figure_review) if isinstance(question.figure_review, dict) else {}
+    before = _face(question)
+    after = proposal.payload or {}
+    views._apply_text_edit(
+        question, {key: after.get(key, before.get(key)) for key in FACE_KEYS}, ("ai", proposal.agent)
+    )
+    if publish:
+        if question.figures == prev_figures and prev_review.get("status") in {OK, CONFIRMED_NO_FIGURE}:
+            question.figure_review = prev_review
+            question.flags = [flag for flag in (question.flags or []) if not figure_flag(flag)]
+            question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
+        question.content_revision += 1
+        library.approve(question, now=now, source="ai", agent=by or proposal.agent)
+        question.save()
+        try:
+            updated_pub, created = library.publish(question)
+        except ValueError as error:
+            raise WorkbenchError(str(error), 409) from None
+        return updated_pub, created
+    note = f"助手 {proposal.agent} 改了题面，请对照原卷核对后再通过"
+    if note not in (question.flags or []):
+        question.flags = list(question.flags or []) + [note]
+    question.state = Question.State.YELLOW
+    question.content_revision += 1
+    question.save()
+    return None, False
+
+
 def decide(payload):
-    """人点采纳或不采纳。采纳前题面一个字不动。"""
+    """采纳或不采纳提案。publish=True 时题面提案直接 AI 审核通过并发布新版本。"""
     if not isinstance(payload, dict) or "proposal_id" not in payload:
         raise WorkbenchError("请给出要处理的提案。", 400)
     identity = _uuid(payload["proposal_id"], "提案")
@@ -467,6 +502,7 @@ def decide(payload):
     if action not in ("accept", "reject"):
         raise WorkbenchError("action 只能是 accept 或 reject。", 400)
     by = _agent(payload.get("by") or "老师")
+    publish = bool(payload.get("publish", False))
     stale_reason = ""
     result = {}
     with transaction.atomic():
@@ -476,10 +512,11 @@ def decide(payload):
         if proposal.status != AssistantProposal.Status.PENDING:
             raise WorkbenchError("这条提案已经处理过了。", 409)
         publication = _live_publication(proposal.publication_id, lock=True)
+        now = timezone.now()
         if action == "reject":
             proposal.status = AssistantProposal.Status.REJECTED
             proposal.decided_by = by
-            proposal.decided_at = timezone.now()
+            proposal.decided_at = now
             proposal.message = payload.get("reason") or "老师不采纳这条改动。"
             proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
             result = {
@@ -494,7 +531,7 @@ def decide(payload):
                 row, _prev_sol_id, _prev_review_id = _apply_solution_proposal(publication, proposal)
                 proposal.status = AssistantProposal.Status.ACCEPTED
                 proposal.decided_by = by
-                proposal.decided_at = timezone.now()
+                proposal.decided_at = now
                 proposal.message = "已采纳并写入正式题库解析版本；源题卡与原审核状态保持不变。"
                 proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
                 result = {
@@ -507,45 +544,47 @@ def decide(payload):
             if stale_reason:
                 proposal.status = AssistantProposal.Status.STALE
                 proposal.message = stale_reason
-                proposal.decided_at = timezone.now()
+                proposal.decided_at = now
                 proposal.save(update_fields=["status", "message", "decided_at", "updated_at"])
         else:
             question = _card(publication)
-            # 采纳：题面在老师点下去的那一刻才动。
             if not _in_sync(publication, question):
                 stale_reason = "题卡后来改过，这条提议作废；请让助手按现在的题面重提。"
             elif library.generation_fingerprint(publication.content or {}, publication.pk) != proposal.fingerprint:
                 stale_reason = "题库里的版本已经变了，这条提议作废；请让助手按现在的版本重提。"
             else:
-                from . import views
-
-                before = _face(question)
-                after = proposal.payload or {}
-                views._apply_text_edit(
-                    question, {key: after.get(key, before.get(key)) for key in FACE_KEYS}, ("ai", proposal.agent)
-                )
-                note = f"助手 {proposal.agent} 改了题面，请对照原卷核对后再通过"
-                if note not in (question.flags or []):
-                    question.flags = list(question.flags or []) + [note]
-                question.state = Question.State.YELLOW
-                question.content_revision += 1
-                question.save()
+                updated_pub, created = _apply_face_proposal(question, proposal, by=by, now=now, publish=publish)
                 proposal.status = AssistantProposal.Status.ACCEPTED
                 proposal.decided_by = by
-                proposal.decided_at = timezone.now()
-                proposal.message = "已采纳；题卡已改成助手提议的样子，卡上留了一条提醒，请对照原卷核对后再通过。"
-                proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
-                result = {
-                    "proposal": proposal_json(proposal),
-                    "applied": True,
-                    "applied_target": "question",
-                    "message": "已采纳：题卡改成助手提议的样子，卡上留了提醒；对照原卷核对后再点通过，题库才会更新。",
-                }
+                proposal.decided_at = now
+                if updated_pub is not None:
+                    proposal.message = f"已采纳并直接发布到正式题库 v{updated_pub.version}。"
+                    proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
+                    result = {
+                        "proposal": proposal_json(proposal),
+                        "applied": True,
+                        "applied_target": "publication",
+                        "published": True,
+                        "publication_id": str(updated_pub.pk),
+                        "version": updated_pub.version,
+                        "created": created,
+                        "message": f"已采纳并直接发布到正式题库 v{updated_pub.version}（{updated_pub.pk}）。",
+                    }
+                else:
+                    proposal.message = "已采纳；题卡已改成助手提议的样子，卡上留了一条提醒，请对照原卷核对后再通过。"
+                    proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
+                    result = {
+                        "proposal": proposal_json(proposal),
+                        "applied": True,
+                        "applied_target": "question",
+                        "published": False,
+                        "message": "已采纳：题卡改成助手提议的样子，卡上留了提醒；对照原卷核对后再点通过，题库才会更新。",
+                    }
             if stale_reason:
                 # 作废这件事要留下来，所以先写库，再往外说 —— 不能跟着报错一起回滚。
                 proposal.status = AssistantProposal.Status.STALE
                 proposal.message = stale_reason
-                proposal.decided_at = timezone.now()
+                proposal.decided_at = now
                 proposal.save(update_fields=["status", "message", "decided_at", "updated_at"])
     if stale_reason:
         raise WorkbenchError(stale_reason, 409)
@@ -560,6 +599,7 @@ def decide_batch(payload):
     if action not in ("accept", "reject"):
         raise WorkbenchError("action 只能是 accept 或 reject。", 400)
     by = _agent(payload.get("by") or "老师")
+    publish = bool(payload.get("publish", False))
     raw_agent = payload.get("agent")
     agent_filter = _agent(raw_agent) if isinstance(raw_agent, str) and raw_agent.strip() else ""
     scope = payload.get("scope") or "all"
@@ -625,6 +665,7 @@ def decide_batch(payload):
 
     applied = stale = 0
     solution_applied = face_applied = 0
+    published_ids: list[str] = []
     batch_entries: list[dict] = []
     with transaction.atomic():
         rows = (
@@ -706,23 +747,15 @@ def decide_batch(payload):
                 proposal.save(update_fields=["status", "message", "decided_at", "updated_at"])
                 stale += 1
                 continue
-            from . import views
-
-            before = _face(question)
-            after = proposal.payload or {}
-            views._apply_text_edit(
-                question, {key: after.get(key, before.get(key)) for key in FACE_KEYS}, ("ai", proposal.agent)
-            )
-            note = f"助手 {proposal.agent} 改了题面，请对照原卷核对后再通过"
-            if note not in (question.flags or []):
-                question.flags = list(question.flags or []) + [note]
-            question.state = Question.State.YELLOW
-            question.content_revision += 1
-            question.save()
+            updated_pub, _created = _apply_face_proposal(question, proposal, by=by, now=now, publish=publish)
             proposal.status = AssistantProposal.Status.ACCEPTED
             proposal.decided_by = by
             proposal.decided_at = now
-            proposal.message = "已批量采纳；题卡已改成助手提议的样子，卡上留了一条提醒，请对照原卷核对后再通过。"
+            if updated_pub is not None:
+                proposal.message = f"已批量采纳并直接发布到正式题库 v{updated_pub.version}。"
+                published_ids.append(str(updated_pub.pk))
+            else:
+                proposal.message = "已批量采纳；题卡已改成助手提议的样子，卡上留了一条提醒，请对照原卷核对后再通过。"
             proposal.save(update_fields=["status", "decided_by", "decided_at", "message", "updated_at"])
             face_applied += 1
             applied += 1
@@ -740,12 +773,16 @@ def decide_batch(payload):
         "applied": applied,
         "solution_applied": solution_applied,
         "face_applied": face_applied,
+        "published": len(published_ids),
+        "published_ids": published_ids,
         "stale": stale,
         "batch_id": batch_id,
         "remaining": remaining,
         "message": (
             f"已批量采纳 {applied} 条提案"
-            f"（答案解析 {solution_applied} 条，题面/题目内容 {face_applied} 条）"
+            f"（答案解析 {solution_applied} 条，题面/题目内容 {face_applied} 条"
+            + (f"，已直接发布 {len(published_ids)} 题" if published_ids else "")
+            + "）"
             + (f"（另有 {stale} 条因原题已变更自动标为过期）" if stale else "")
             + "。"
         ),

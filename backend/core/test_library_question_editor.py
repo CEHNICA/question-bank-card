@@ -471,3 +471,24 @@ class LibraryQuestionEditorTests(TestCase):
         saved = PublishedQuestion.objects.get(pk=json.loads(response.content)["publication"]["id"])
         self.assertEqual(saved.content["options"]["H"], "8")
         self.assertEqual([f["slot"] for f in saved.content["figures"]], ["F", "H"])
+
+    def test_ai_text_edit_preserves_human_figure_review_and_uses_ai_signals_when_figures_change(self):
+        _, question, pub_with_figs = self.fixture(figures=True)
+        original_review = deepcopy(question.figure_review)
+        # AI 仅改题干、不改配图：保留原有人工配图审核记录，不被 AI 覆盖
+        edited, created, _ = editor.save(
+            pub_with_figs, self.payload(pub_with_figs, stem="AI 修正题干错字。", agent="WorkBuddy")
+        )
+        self.assertTrue(created)
+        self.assertEqual(edited.review_source, "ai")
+        question.refresh_from_db()
+        self.assertEqual(question.figure_review, original_review)
+        self.assertEqual(question.state, Question.State.GREEN)
+
+        # AI 明确清空配图：figure_review 记为 ai 来源且使用 AI 专用 signals（不冒充人工信号）
+        edited2, created2, _ = editor.save(edited, self.payload(edited, figures=[], agent="WorkBuddy"))
+        self.assertTrue(created2)
+        question.refresh_from_db()
+        self.assertEqual(question.figure_review["source"], "ai")
+        self.assertEqual(question.figure_review["signals"], ["ai_confirmed_no_figure"])
+        self.assertNotIn("human_confirmed_no_figure", question.figure_review["signals"])

@@ -536,27 +536,41 @@ class TiyoujuCliTests(LiveServerTestCase):
         self.assertEqual(self.q3.stem, "MCP 改题干")
         self.assertEqual(self.q3.approval_source, "ai")
 
-        # 3) 待处理提案：CLI 采纳题面提案，并验证 MCP 图片随工作台返回
+        # 3) 待处理提案：CLI 采纳题面提案（默认直接发布生效），并验证 MCP 图片回传与上限保护
         code, proposed = run_json("propose", new_pub1_id, "--stem", "助手采纳的题干", "--agent", "海鸥")
         self.assertEqual(code, 0, proposed)
         proposal_id = proposed["proposal"]["id"]
         (settings.DATA_ROOT / "library" / new_pub1_id / "crop.png").write_bytes(b"png")
+        (settings.DATA_ROOT / "library" / new_pub1_id / "figure-1.png").write_bytes(b"png")
         board, image_paths = cli.mcp_call(client, "read_workbench", {"include_images": True})
         self.assertTrue(board["proposals"])
         self.assertTrue(image_paths, "read_workbench 应附带题目原图/配图")
         self.assertTrue(board["proposals"][0].get("local_images"))
+        if len(image_paths) >= 2:
+            capped_board, capped_paths = cli.mcp_call(
+                client, "read_workbench", {"include_images": True, "max_images": 1}
+            )
+            self.assertEqual(len(capped_paths), 1)
+            self.assertTrue(capped_board.get("images_truncated"))
 
         code, accepted = run_json("workbench", "--accept", proposal_id, "--agent", "WorkBuddy")
         self.assertEqual(code, 0, accepted)
         self.assertEqual(accepted["results"][0]["applied"], True)
+        self.assertEqual(accepted["results"][0]["published"], True)
+        pub1_v3_id = accepted["results"][0]["publication_id"]
+        self.assertNotEqual(pub1_v3_id, new_pub1_id)
+        pub1_v3 = PublishedQuestion.objects.get(pk=pub1_v3_id)
+        self.assertEqual(pub1_v3.version, 3)
+        self.assertEqual(pub1_v3.content["stem"], "助手采纳的题干")
+        self.assertEqual(pub1_v3.review_source, "ai")
         self.q1.refresh_from_db()
         self.assertEqual(self.q1.stem, "助手采纳的题干")
-        self.assertEqual(self.q1.state, Question.State.YELLOW)
+        self.assertEqual(self.q1.state, Question.State.GREEN)
         proposal = self.q1.assistant_proposals.get(pk=proposal_id)
         self.assertEqual(proposal.status, "accepted")
         self.assertEqual(proposal.decided_by, "WorkBuddy")
 
-        # 4) MCP：提案列表 + 批量采纳题面提案
+        # 4) MCP：提案列表 + 批量采纳题面提案（默认直接发布生效）
         proposed3, _ = cli.mcp_call(
             client,
             "propose_question_change",
@@ -567,30 +581,37 @@ class TiyoujuCliTests(LiveServerTestCase):
             client, "decide_workbench_batch", {"action": "accept", "proposal_ids": [pending_id], "by": "mcp-test"}
         )
         self.assertEqual(batch_res["face_applied"], 1)
+        self.assertEqual(batch_res["published"], 1)
+        self.assertEqual(len(batch_res["published_ids"]), 1)
+        pub3_v3 = PublishedQuestion.objects.get(pk=batch_res["published_ids"][0])
+        self.assertEqual(pub3_v3.content["stem"], "MCP 批量采纳题干")
         self.q3.refresh_from_db()
         self.assertEqual(self.q3.stem, "MCP 批量采纳题干")
 
-        # 5) 撤回、回收站、恢复、永久删除（CLI + MCP）
-        code, withdrawn = run_json("withdraw", new_pub1_id, "--agent", "WorkBuddy")
+        # 5) 撤回、回收站、恢复、永久删除（CLI + MCP）+ 不可编辑题 dry-run 拦截
+        code, withdrawn = run_json("withdraw", pub1_v3_id, "--agent", "WorkBuddy")
         self.assertEqual(code, 0, withdrawn)
         self.assertEqual(withdrawn["withdrawn_count"], 1)
+        code, dry_blocked = run_json("edit-library", pub1_v3_id, "--stem", "已撤回题 dry-run", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("不能编辑", dry_blocked["error"])
         code, trash = run_json("library-trash", "--summary")
         self.assertEqual(code, 0, trash)
         self.assertGreaterEqual(trash["counts"]["questions"], 1)
-        code, restored = run_json("restore", new_pub1_id)
+        code, restored = run_json("restore", pub1_v3_id)
         self.assertEqual(code, 0, restored)
         self.assertEqual(restored["restored_count"], 1)
-        self.assertEqual(PublishedQuestion.objects.get(pk=new_pub1_id).status, "published")
+        self.assertEqual(PublishedQuestion.objects.get(pk=pub1_v3_id).status, "published")
 
-        mcp_withdraw, _ = cli.mcp_call(client, "withdraw_library_question", {"refs": [new_pub1_id]})
+        mcp_withdraw, _ = cli.mcp_call(client, "withdraw_library_question", {"refs": [pub1_v3_id]})
         self.assertEqual(mcp_withdraw["withdrawn_count"], 1)
-        code, refused = run_json("purge", new_pub1_id)
+        code, refused = run_json("purge", pub1_v3_id)
         self.assertEqual(code, 1)
         self.assertIn("confirm", refused["error"])
-        code, purged = run_json("purge", new_pub1_id, "--confirm")
+        code, purged = run_json("purge", pub1_v3_id, "--confirm")
         self.assertEqual(code, 0, purged)
         self.assertEqual(purged["purged_count"], 1)
-        self.assertFalse(PublishedQuestion.objects.filter(pk=new_pub1_id).exists())
+        self.assertFalse(PublishedQuestion.objects.filter(pk=pub1_v3_id).exists())
 
     def test_claiming_work_leases_it_and_an_expired_lease_comes_back(self):
         from . import library

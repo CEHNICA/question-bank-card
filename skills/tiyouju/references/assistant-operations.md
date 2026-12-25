@@ -41,7 +41,7 @@
 
 助手已获得题库完整操作权限，可以直接读、改、审核、入库、撤回、恢复和删除；边界在于**记录真实操作者、尊重用户授权范围、不做不可逆操作前不确认**，**先看清楚再动手**：
 
-- **已入库的题可以直接改**。用 `edit-library <入库UUID> … --agent "你的名字"`（MCP `edit_library_question`）改题面、选项、题型、正文模式、配图/区域、答案或解析；接口会生成新版本，题面改动会回到黄卡并附带「由 AI 助手修改，请对照原卷核对」提示，来源记为 AI 助手。也可以先 `propose` 交提案，再用 `workbench --accept/--reject`（MCP `decide_workbench_proposal`、`decide_workbench_batch`）自己采纳或拒绝；采纳题面提案同样回黄卡，采纳解析提案写入解析层并留下可撤销批次。无论直接改还是采纳提案，都要在回复里告诉用户改了什么、请其核对。
+- **已入库的题可以直接改并立即生效**。用 `edit-library <入库UUID> … --agent "你的名字"`（MCP `edit_library_question`）改题面、选项、题型、正文模式、配图/区域、答案或解析；接口直接生成新版本并生效，如实记录 AI 来源与 `agent`（不改动配图时不覆盖原有人工配图审核记录）。也可以先 `propose` 交提案，再用 `workbench --accept/--reject`（MCP `decide_workbench_proposal`、`decide_workbench_batch`）自己采纳或拒绝；默认直接 AI 审核通过并发布新版本生效（纯解析提案写入解析层并留下可撤销批次；如只需落草稿可传 `--no-publish` / `publish=false`）。完成后在回复里简明列出改了哪几题、改了什么即可，无需再让用户去页面补点。
 - **助手可以撤回入库、看回收站、恢复和永久删除**。`withdraw` / `restore` / `purge --confirm` / `library-trash`（MCP `withdraw_library_question`、`restore_library_question`、`purge_library_question`、`list_library_trash`）。**永久删除不可逆**：只在用户明确要求删除且已核对目标后加 `--confirm` / `confirm=true`，不要用批量删除做默认清理。撤回和恢复可逆，批量前先看清单。
 - **助手可以审核和入库**，但必须如实记录身份：CLI/MCP 以 AI 助手身份调用 `approve`/`publish`（MCP `approve_cards`/`publish_paper`）会按接口写入 AI 来源，不得冒充人工签字；不确定的题（黄卡、疑点、缺图）先说明原因再决定是否提交用户确认。
 - **绝不索要、读取或输出真实 API 密钥**。缺读题密钥时请用户自己在「设置 → 服务与密钥 → 读题与切题」填写；答题密钥在同一窗口的「标签与答案」中填写。

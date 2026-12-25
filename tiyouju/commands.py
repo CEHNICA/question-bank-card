@@ -226,7 +226,7 @@ WORKFLOW = """\
   8. tiyouju publish latest                 入库
 标签/参考答案由当前助手自己完成（不需要豆包API）：按用户需求 features --enable，再 enrich prepare / submit 写回附加内容，仍待核对。
 批量的活先 claim 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完用 release 交回。
-已经入库的题可直接用 edit-library 改题面/选项/配图/答案解析并生成新版本（回黄卡并提示核对）；也可选用 propose 交提案后用 workbench --accept/--reject 自己处理。
+已经入库的题可直接用 edit-library 改题面/选项/配图/答案解析并直接生成新版本生效（如实记录 AI 来源）；也可选用 propose 交提案后用 workbench --accept/--reject 自己处理并发布生效。
 撤回/回收站/恢复/永久删除用 withdraw / library-trash / restore / purge --confirm；永久删除不可恢复，确认目标后再执行。
 whereami 告诉你老师此刻在哪、你刚提的有没有被否决。
 界面调试用 `tiyouju ui` 看当前屏幕的文字快照（只读，不替代题库操作）；`tiyouju ui history` 看最近操作与报错。现行 Eagle 界面没有独立「助手工作台」入口，提案在助手对话里用 workbench 处理。
@@ -874,6 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
     wb.add_argument("--reject-all", action="store_true", help="批量拒绝匹配的待核对提案")
     wb.add_argument("--clear", action="store_true", help="同 --reject-all：批量拒绝并清空匹配的待核对提案")
     wb.add_argument("--images", action="store_true", help="读取时附带每条提案对应的题目原图与配图路径")
+    wb.add_argument("--no-publish", action="store_true", help="采纳题面提案时仅改源题卡草稿，不直接发布新版本")
     wb.add_argument("--dry-run", action="store_true", help="只预览将处理的提案，不写入")
     wb.add_argument("--reason", help="拒绝理由/批量处理备注")
     sf = sub.add_parser("stage-figure", parents=[common], help="暂存清稿图供老师并排对照（采纳前不改动原图）")

@@ -275,9 +275,9 @@ def cmd_release(client: Client, args) -> dict:
 def cmd_propose(client: Client, args) -> dict:
     """交一份题面改动的提案（可选流程）。
 
-    助手也可以直接用 edit-library 改已入库题（生成新版本并回黄卡提示）。
+    助手也可以直接用 edit-library 改已入库题（直接生成新版本并生效）。
     提案先不改动原题，之后可用 workbench --accept/--reject 或 MCP 工具
-    decide_workbench_proposal / decide_workbench_batch 处理。
+    decide_workbench_proposal / decide_workbench_batch 处理并直接发布生效。
     """
     publication_id = resolve_publication_id(client, args.publication_id)
     fields = {}
@@ -313,6 +313,7 @@ def cmd_propose(client: Client, args) -> dict:
 def cmd_workbench(client: Client, args) -> dict:
     """读待处理提案，或采纳/拒绝单条与批量提案（含题面、选项、题型、题源改动）。"""
     by = _enrichment_agent(client, args)
+    publish = not bool(getattr(args, "no_publish", False))
     accept_ids = list(getattr(args, "accept_ids", None) or [])
     reject_ids = list(getattr(args, "reject_ids", None) or [])
     if accept_ids or reject_ids:
@@ -326,7 +327,7 @@ def cmd_workbench(client: Client, args) -> dict:
             }
         results = []
         for proposal_id in accept_ids:
-            payload: dict = {"action": "accept", "by": by}
+            payload: dict = {"action": "accept", "by": by, "publish": publish}
             results.append(client.post(f"/api/library/assistant/proposals/{proposal_id}/decide", payload))
         for proposal_id in reject_ids:
             payload = {"action": "reject", "by": by}
@@ -346,6 +347,8 @@ def cmd_workbench(client: Client, args) -> dict:
             "scope": getattr(args, "scope", None) or "all",
             "by": by,
         }
+        if action == "accept":
+            payload["publish"] = publish
         if getattr(args, "from_agent", None):
             payload["agent"] = args.from_agent
         if action == "reject" and getattr(args, "reason", None):

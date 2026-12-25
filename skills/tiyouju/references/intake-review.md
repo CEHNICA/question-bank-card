@@ -115,7 +115,7 @@ tiyouju publish latest
 助手拥有完整题库权限：可直接改已入库题、处理待处理提案（`workbench` / `read_workbench`）、审核入库、撤回、恢复和永久删除。所有写操作记录真实操作者（`--agent`/`by`），AI 来源保持 AI 标识；现行 Eagle 界面没有独立「助手工作台」入口，不要指引用户去旧页面，提案在助手对话里用 `workbench` 处理。
 
 - 还没入库的题照旧走 `fix` 流程，那本来就是导入流程，用户会逐题核对原卷。
-- 已入库题的题面/选项/题型/配图/原卷范围/答案解析可直接用 `edit-library`（MCP `edit_library_question`）修改并生成新版本；题面类改动会回黄卡并留提醒，回复时请用户对照原卷核对。也可选用 `propose` 交提案，再用 `workbench --accept/--reject`（或 MCP `decide_workbench_proposal` / `decide_workbench_batch`）处理；纯答案解析提案采纳时直接写入版本化解析层、不打回黄卡。
+- 已入库题的题面/选项/题型/配图/原卷范围/答案解析可直接用 `edit-library`（MCP `edit_library_question`）修改并立即生成新版本生效（如实记录 AI 来源）。也可选用 `propose` 交提案，再用 `workbench --accept/--reject`（或 MCP `decide_workbench_proposal` / `decide_workbench_batch`）处理——默认采纳后直接发布新版本生效；纯答案解析提案写入版本化解析层并留可撤销批次。
 - **严禁用 `propose` 批量灌整本答案书**。批量写入标准答案解析用 `tiyouju solutions import --file <json> --dry-run` 干跑预览并抽查确认（确保单选/多选/填空/判断题填好 `answer` 而非全塞进 `analysis`），确认无误后再正式写入（直写版本化解析层，保护已有解析且支持 `tiyouju solutions undo` 整批撤销）。
 - 领活用 `claim`，干不完用 `release`。租约 30 分钟，助手断了活自动回池。
 - 动手前先 `whereami` 问一句用户在哪儿；用户正在改的题绕开。

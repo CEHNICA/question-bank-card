@@ -312,9 +312,13 @@ def _verify_retained_assets(publication, question, indices):
 
 
 def _review_figures(question, previous_figures, now, *, agent: str = ""):
-    if question.figures == previous_figures and question.figure_review.get("source") == ("ai" if agent else "human"):
-        # A no-op does not change the confirmed-no-figure identity timestamp.
-        return
+    existing_source = (question.figure_review or {}).get("source")
+    if question.figures == previous_figures:
+        if agent and existing_source in {"human", "ai"}:
+            return
+        if not agent and existing_source == "human":
+            # A no-op does not change the confirmed-no-figure identity timestamp.
+            return
     available = {key for figure in question.figure_candidates or [] if (key := candidate_key(figure))}
     selected = set()
     for figure in question.figures:
@@ -325,11 +329,15 @@ def _review_figures(question, previous_figures, now, *, agent: str = ""):
     ignored = sorted(available - selected)
     source = "ai" if agent else "human"
     owner = f"助手 {agent}" if agent else "人工"
+    if agent:
+        signals = ["ai_figure"] if question.figures else ["ai_confirmed_no_figure"]
+    else:
+        signals = ["manual_figure"] if question.figures else ["human_confirmed_no_figure"]
     question.figure_review = {
         "status": OK if question.figures else CONFIRMED_NO_FIGURE,
         "source": source,
         "reason": f"题库编辑时{owner}确认配图" if question.figures else f"题库编辑时{owner}确认无图",
-        "signals": ["manual_figure"] if question.figures else ["human_confirmed_no_figure"],
+        "signals": signals,
         "cue_matches": cue_matches(question.stem, question.options),
         "ignored_candidates": ignored,
         "excluded_count": len(ignored),
