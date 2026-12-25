@@ -566,6 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--only", action="append", metavar="编号", help="只处理指定配图标号（如 Q-xxxxxxxx-1）或题目编号，可传多次"
     )
     fig_apply.add_argument("--apply", action="store_true", help="真正写入题库（会生成题目新版本并保留旧版本）")
+    fig_apply.add_argument("--dry-run", action="store_true", help="明确只预览不写入（默认即预览，不可与 --apply 同用）")
 
     fig_layout = sub.add_parser(
         "figure-layout",
@@ -594,6 +595,9 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--green", action="store_true", help="一起通过已逐题对照原卷核对的绿卡")
     approve.add_argument("--text-only", action="store_true", help="只批量通过纯文字直切题（助手切题并直接录入文字）")
     approve.add_argument("--apply", action="store_true", help="配合 --text-only：真正通过并入库；默认只预览")
+    approve.add_argument(
+        "--dry-run", action="store_true", help="配合 --text-only：明确只预览不写入（默认即预览，不可与 --apply 同用）"
+    )
 
     unapprove = sub.add_parser("unapprove", parents=[common], help="撤销 AI 打的勾")
     unapprove.add_argument("paper")
@@ -691,6 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
     clear_p.add_argument("--group-id", type=int, help="按题组编号清除")
     clear_p.add_argument("--all", action="store_true", help="清除全库（先 --dry-run 看清数量）")
     clear_p.add_argument("--apply", action="store_true", help="真正清除；默认只预览")
+    clear_p.add_argument("--dry-run", action="store_true", help="明确只预览不清除（默认即预览，不可与 --apply 同用）")
     clear_p.add_argument("--undo", metavar="批次", help="按批次号撤销一次清除")
     relation = sub.add_parser("relation", parents=[common], help="添加、移除或查看问题脉络")
     relation.add_argument("action", choices=["add", "remove", "tree", "import"])

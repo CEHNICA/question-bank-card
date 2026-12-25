@@ -21,12 +21,9 @@
    ```
    MCP：`fast_intake_paper(paths=[...], allow_cloud=true)`（已有试卷传 `paper`）。
 
-`fast-intake` 细节：
-- 内部流程：`scan_only=1` 上传原页/版面块 → `mode=fast`（有块时块引导整页单遍，无块时纯视觉整页兜底；宽幅双页横拍自动先分纸页纠偏）→ 规则后处理 → 黄卡局部放大重读 → 返回**待核对题卡**（随后由助手核对并按需直接 `approve` / `publish` 入库）。
-- 必须模型支持看图且已测试通过；必须先得到用户本次云上传授权（不能拿已有密钥当授权）。密钥由用户在软件里填，不索要、不打印 token。
-- `--parse-mode auto` 默认按 `/api/status` 的 MinerU 可用状态选择 `mineru` 或 `native`；MinerU 不可用或扫描件更适合纯视觉时显式 `--parse-mode native`。教材/讲义加 `--book`。
-- 结果先读 `fast.strategy`、`fast.flagged`、`fast.reread`、`todo_numbers`、`elapsed_seconds` 与 `job.calls`。`flagged`/`todo_numbers` 里的题优先用 `cards --filter todo --json` 与 `show` 对照原卷；改字一次写全 `batch-fix`，配图按需处理。
-- 超时或暂停返回 `done:false`，再跑 `tiyouju fast-intake --paper <试卷> --allow-cloud --json`；失败可加 `--budget` 从已完成页续跑。已有题卡或其它录题任务不会覆盖。
+`fast-intake` 要点（完整参数、策略与返回字段见 [快速录卷](fast-intake.md)）：
+- 先落**待核对题卡**，随后由助手核对并按需直接 `approve` / `publish` 入库；必须模型支持看图且获本次云上传授权（密钥由用户在「设置 → API 配置」填写，不索要、不打印 token）。
+- 优先看返回的 `fast.flagged` / `todo_numbers`，超时或暂停用 `--paper` 续跑，失败可加 `--budget` 从已完成页续跑。
 
 ## 录卷默认偏好与例外询问（减少前置打断）
 
@@ -101,7 +98,7 @@ tiyouju publish latest
 
 **任意层级的有效标签都可贴题**，个人分组不等同上下级。新标签候选要指定同类型父级，空目录或人工明确顶级除外。方法建议依据**当前采用的已保存解析**，并注明是整题还是小问。旧名称标签协议只提交当前目录的知识点候选，不把任务完成说成采纳。
 
-“设置 → API 配置 → 标签与答案”设置功能与独立答题 API。外层只有“API 配置、显示与导出、数据备份与迁移、帮助、关于”五区；旧 `/settings#ai`、`#api` 仍直接打开同一个配置窗口的答案分区。网页使用独立 API，CLI/MCP 助手任务仍由当前助手领取完成。
+功能开关与独立答题 API 位置见 [commands.md](commands.md#助手补标签与参考答案)（软件内「设置 → API 配置 → 标签与答案」）；CLI/MCP 助手任务仍由当前助手直接领取完成。
 
 **用户从答案解析窗口明确勾题补答案**时，这是仅本次 `solution_scope:true` 任务，**无需打开全局 AI 标签/答案或自动生成开关**。用交接文本里的同一个 `job_id`：`enrich prepare <publication_id> --kinds answer --job-id <job_id> --agent <真实助手名> --json`，实际查看返回的 `local_images`，逐小问解答，立即 `enrich submit <job_id> --fingerprint <返回值> --result-file <UTF-8结果JSON绝对路径> --agent <真实助手名> --json`。结果 JSON 是 `answer` 与 `analysis` 两字段，不做 OCR、切题或审批。不要只领取后宣称已写回。若客户端无本机命令/MCP 能力，说明限制并交付逐题解答；不要让用户反复等。
 

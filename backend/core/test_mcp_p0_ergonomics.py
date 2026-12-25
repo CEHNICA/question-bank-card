@@ -101,6 +101,8 @@ class McpProfileTests(TestCase):
             "旧版没有 fast_intake_paper",
             "删除题卡、撤回入库由用户在软件中决定",
             "已入库的题不能直接改字",
+            "已入库题需用户确认后再写回",
+            "录卷前一次性确认清单含配图清稿",
             "设置 → 服务与密钥",
             "设置 → 常用",
         )
@@ -159,12 +161,67 @@ class McpProfileTests(TestCase):
         parser = cli.build_parser()
         sub = parser._subparsers._group_actions[0]  # noqa: SLF001
         primary_help_metavars = [action.dest for action in sub._choices_actions]  # noqa: SLF001
+        underscored = [name for name in primary_help_metavars if "_" in name]
+        self.assertEqual(underscored, [], f"CLI 顶级主命令不应含下划线：{underscored}")
         self.assertIn("figure-layout", primary_help_metavars)
         self.assertIn("layout-check", primary_help_metavars)
         self.assertNotIn("figure_layout", primary_help_metavars)
         self.assertNotIn("layout_check", primary_help_metavars)
         self.assertIs(sub.choices["figure-layout"], sub.choices["figure_layout"])
         self.assertIs(sub.choices["layout-check"], sub.choices["layout_check"])
+
+    def test_cli_commands_documented_skill_topics_valid_and_dry_run_apply_guards(self):
+        import json
+        import re
+
+        from tiyouju import figures_batch, ingest, library, startup
+
+        parser = cli.build_parser()
+        sub = parser._subparsers._group_actions[0]  # noqa: SLF001
+        primaries = [action.dest for action in sub._choices_actions]  # noqa: SLF001
+
+        # 1) commands.md 覆盖全部顶级 CLI 主命令
+        commands_md = (ROOT / "skills" / "tiyouju" / "references" / "commands.md").read_text(encoding="utf-8")
+        missing_cli = [name for name in primaries if not re.search(rf"`{re.escape(name)}(?:\s|`|\|)", commands_md)]
+        self.assertEqual(missing_cli, [], f"commands.md 缺少 CLI 主命令：{missing_cli}")
+
+        # 2) SKILL_TOPICS 全部映射到存在且非空的文档
+        skill_root = ROOT / "skills" / "tiyouju"
+        for topic, rel in startup.SKILL_TOPICS.items():
+            target = skill_root / rel
+            self.assertTrue(target.is_file(), f"SKILL_TOPICS[{topic!r}] 文件缺失：{rel}")
+            self.assertTrue(target.read_text(encoding="utf-8").strip(), f"SKILL_TOPICS[{topic!r}] 文件为空：{rel}")
+
+        # 3) --apply 类命令支持显式 --dry-run，并与 --apply 互斥
+        parsed_clear = parser.parse_args(["clear-ai-answers", "--all", "--dry-run"])
+        self.assertTrue(parsed_clear.dry_run)
+        self.assertFalse(parsed_clear.apply)
+        with self.assertRaises(cli.CliError):
+            library.cmd_clear_ai_answers(
+                mock.Mock(agent="test"), parser.parse_args(["clear-ai-answers", "--all", "--apply", "--dry-run"])
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manifest = Path(tmpdir) / "manifest.json"
+            manifest.write_text(json.dumps({"kind": "tiyouju_figures_batch", "items": []}), encoding="utf-8")
+            parsed_fig = parser.parse_args(["figures-apply", "--manifest", str(manifest), "--dry-run"])
+            self.assertTrue(parsed_fig.dry_run)
+            with self.assertRaises(cli.CliError):
+                figures_batch.cmd_figures_apply(
+                    mock.Mock(agent="test"),
+                    parser.parse_args(["figures-apply", "--manifest", str(manifest), "--apply", "--dry-run"]),
+                )
+
+        parsed_approve = parser.parse_args(["approve", "latest", "--text-only", "--dry-run"])
+        self.assertTrue(parsed_approve.dry_run)
+        with mock.patch("tiyouju.ingest.find_paper", return_value={"id": "p1", "name": "期中"}):
+            with self.assertRaises(cli.CliError):
+                ingest.cmd_approve(
+                    mock.Mock(agent="test"),
+                    parser.parse_args(["approve", "latest", "--text-only", "--apply", "--dry-run"]),
+                )
+            with self.assertRaises(cli.CliError):
+                ingest.cmd_approve(mock.Mock(agent="test"), parser.parse_args(["approve", "latest", "1", "--dry-run"]))
 
 
 class WaitForStatusTests(TestCase):
