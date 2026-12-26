@@ -13,7 +13,8 @@ const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
 const eagleJs = fs.readFileSync(path.join(__dirname, "eagle", "workbench.js"), "utf8");
 const pluginsJs = fs.readFileSync(path.join(__dirname, "plugins.js"), "utf8");
-const compSettingsJs = fs.readFileSync(path.join(__dirname, "companion-plugin-settings.js"), "utf8");
+const urlsPy = fs.readFileSync(path.join(__dirname, "..", "backend", "qb_server", "urls.py"), "utf8");
+const companionClientPy = fs.readFileSync(path.join(__dirname, "..", "backend", "core", "companion_client.py"), "utf8");
 
 // 1. 白板零占位（Zero Ghost UI）：未装伴学时默认无侧栏、无分隔条、无顶部伴学按钮
 assert.match(wbHtml, /<aside id="wbCompanionPanel"[^>]*\bhidden\b/, "白板伴学侧栏默认必须 hidden");
@@ -29,12 +30,20 @@ assert.doesNotMatch(apiJs, /apiCompanionMemoryPanel/, "主设置 api-settings.js
 assert.doesNotMatch(apiJs, /apiCompanionStickerPanel/, "主设置 api-settings.js 不应保留伴学贴纸面板");
 assert.doesNotMatch(apiJs, /apiCompanionDualMode/, "主设置 api-settings.js 不应保留伴学双脑开关");
 
-// 3. 伴学全部专属配置与可选专用覆盖密钥已收口至 companion-plugin-settings.js
-assert.match(compSettingsJs, /companionPluginSettingsDialog/, "伴学插件应提供独立设置弹窗");
-assert.match(compSettingsJs, /companionOverrideKeyPanel/, "伴学插件设置应包含可选专用覆盖 API 密钥区");
-assert.match(compSettingsJs, /\/api\/plugins\/tiyouju-companion\/override-key/, "伴学设置应对接专用密钥端点");
-assert.match(compSettingsJs, /apiCompanionMemoryPanel/, "伴学设置应承载长期记忆管理");
-assert.match(compSettingsJs, /apiCompanionStickerPanel/, "伴学设置应承载表情与贴纸管理");
+// 3. 伴学插件独立设置弹窗 JS/CSS 已彻底剥离迁入闭源侧车仓，由宿主按需代理懒加载并提供优雅降级桩
+assert.equal(
+  fs.existsSync(path.join(__dirname, "companion-plugin-settings.js")),
+  false,
+  "开源主仓不应保留伴学专属设置弹窗源码 frontend/companion-plugin-settings.js"
+);
+assert.doesNotMatch(indexHtml, /companion-plugin-settings\.js/, "/settings 首页不应静态预加载伴学设置脚本");
+assert.doesNotMatch(eagleHtml, /companion-plugin-settings\.js/, "/eagle 首页不应静态预加载伴学设置脚本");
+assert.match(pluginsJs, /function ensureCompanionSettingsLoaded/, "plugins.js 应提供伴学设置按需懒加载器");
+assert.match(pluginsJs, /\/static\/companion-plugin-settings\.css/, "plugins.js 应按需加载伴学设置样式");
+assert.match(pluginsJs, /\/static\/companion-plugin-settings\.js/, "plugins.js 应按需加载伴学设置脚本");
+assert.match(urlsPy, /companion_asset_view\("companion-plugin-settings\.js"\)/, "后端应通过 Sidecar 资产代理下发伴学设置脚本");
+assert.match(urlsPy, /companion_asset_view\("companion-plugin-settings\.css"\)/, "后端应通过 Sidecar 资产代理下发伴学设置样式");
+assert.match(companionClientPy, /_FALLBACK_COMPANION_SETTINGS_JS_STUB/, "未安装或旧版 Sidecar 时应提供伴学设置优雅降级桩");
 
 // 4. 设置页与 Eagle 工作台均接入「扩展中心」与场景化借机提示（带「以后不再提示」）
 assert.match(indexHtml, /data-settings-tab="settingsPlugins"/, "/settings 应新增扩展分区标签");
@@ -54,12 +63,6 @@ assert.match(pluginsJs, /\/update`/, "plugins.js 应调用 /api/plugins/<id>/upd
 assert.match(pluginsJs, /tugWhiteboardSettingsDialog/, "plugins.js 应提供手写白板独立设置弹窗");
 assert.match(pluginsJs, /tug-plugin-badge is-version/, "plugins.js 卡片应展示插件版本号徽章");
 assert.match(pluginsJs, /tug-plugin-card-status/, "plugins.js 卡片应就地展示更新进度与状态");
-assert.match(compSettingsJs, /companionDialogVersionBadge/, "伴学插件弹窗头部应显示版本号徽章");
-assert.match(compSettingsJs, /checkCompanionPluginUpdate/, "伴学插件弹窗应内置检查更新入口");
-assert.match(compSettingsJs, /tug-model-select/, "伴学插件弹窗应使用标准下拉选择器替代 datalist 过滤与平铺芯片");
-assert.match(compSettingsJs, /自定义模型 ID…/, "伴学插件弹窗模型下拉应包含自定义模型 ID 选项");
-assert.match(compSettingsJs, /apiSlowProviderSelect/, "伴学插件弹窗应补齐慢脑模型配置入口");
-assert.match(compSettingsJs, /\/api\/whiteboards\/companion\/test/, "伴学插件弹窗应接入非阻塞模型连通性测试");
 assert.match(apiJs, /answer_suggested_models/, "主设置页 api-settings.js 应从后端单点真源读取推荐模型");
 assert.doesNotMatch(apiJs, /const ANSWER_SUGGESTED_MODELS\s*=/, "主设置页不再在前端重复硬编码 ANSWER_SUGGESTED_MODELS");
 const catalogPy = fs.readFileSync(path.join(__dirname, "..", "backend", "core", "provider_catalog.py"), "utf8");
@@ -72,11 +75,11 @@ assert.match(tugThemeCss, /#settingsTitle:focus-visible\s*\{\s*outline:\s*none/,
 const apiRedesignCss = fs.readFileSync(path.join(__dirname, "api-redesign.css"), "utf8");
 assert.match(apiRedesignCss, /data-settings-tab="settingsFeedback"\]::before/, "/settings 反馈标签应保留矢量图标");
 
-// 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、教学约定均应自适应换行不溢出）
+// 5. 宿主 plugins.css 仅保留开源扩展中心与通用弹窗壳层（伴学专属设置样式已剥离迁入闭源插件仓）
 const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
-assert.match(pluginsCss, /\.tug-companion-dialog\s+\.tug-companion-main[\s\S]*?overflow-x:\s*hidden/, "伴学弹窗主区域应阻止横向溢出");
-assert.match(pluginsCss, /\.tug-route-model[\s\S]*?overflow-wrap:\s*anywhere/, "路由条长模型名必须允许换行");
-assert.match(pluginsCss, /\.teacher-model[\s\S]*?overflow-wrap:\s*anywhere/, "实际使用的模型名称应可换行");
-assert.doesNotMatch(compSettingsJs, /apiCompanionPersona|活泼同桌|温柔学姐|沉稳名师|极简安静/);
+assert.match(pluginsCss, /\.tug-plugin-dialog\b/, "plugins.css 应保留开源通用插件弹窗样式");
+assert.match(pluginsCss, /\.tug-wb-settings-dialog\b/, "plugins.css 应保留手写白板设置弹窗样式");
+assert.doesNotMatch(pluginsCss, /\.tug-companion-settings-card\b/, "plugins.css 不应保留伴学设置专属样式");
+assert.doesNotMatch(pluginsCss, /\.api-memory-item\b/, "plugins.css 不应保留伴学记忆专属样式");
 
 console.log("test_plugins_system.js passed");

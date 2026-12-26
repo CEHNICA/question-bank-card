@@ -688,6 +688,12 @@ def ensure_companion_running(*, raise_on_fail: bool = False) -> bool:
             return False
         if companion_client.has_test_override():
             return True
+        entitlement = check_entitlement(PLUGIN_COMPANION)
+        if not entitlement.get("granted"):
+            stop_companion_sidecar(stop_external=True)
+            if raise_on_fail:
+                raise PluginError("当前账号尚未获得该插件的使用授权。", status=403)
+            return False
         # Already reachable via external QB_COMPANION_URL or managed proc
         if _MANAGED_SIDECAR_PROC is not None and _MANAGED_SIDECAR_PROC.poll() is None and _MANAGED_SIDECAR_URL:
             companion_client.set_managed_endpoint(_MANAGED_SIDECAR_URL, _MANAGED_SIDECAR_TOKEN)
@@ -839,14 +845,22 @@ def _extract_companion_archive(archive_bytes: bytes) -> dict[str, Any]:
                     shutil.copyfileobj(src_stream, dst_stream)
 
             manifest_version = ""
+            manifest_min_host = ""
             manifest_file = stage_dir / "manifest.json"
             if manifest_file.is_file():
                 try:
                     manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
                     if isinstance(manifest_data, dict):
                         manifest_version = str(manifest_data.get("version") or "").strip()
+                        manifest_min_host = str(manifest_data.get("min_host_version") or "").strip()
                 except (OSError, ValueError):
                     pass
+            if manifest_min_host and not _host_meets_min_version(manifest_min_host):
+                ver_label = f"（v{manifest_version}）" if manifest_version else ""
+                raise PluginError(
+                    f"该伴学插件安装包{ver_label}需要题有据主程序 ≥ v{manifest_min_host}（当前为 v{APP_VERSION}），请先升级题有据主程序再安装。",
+                    status=400,
+                )
 
             exe_path = stage_dir / "tiyouju-companion.exe"
             if os.name == "nt" and exe_path.stat().st_size > 1024:
@@ -893,6 +907,9 @@ def install_plugin_archive(plugin_id: str, archive_bytes: bytes) -> dict[str, An
     if plugin_id != PLUGIN_COMPANION:
         raise PluginError("该内置插件已随主程序自带，直接开启即可，无需导入安装包。")
     with _LOCK:
+        entitlement = check_entitlement(plugin_id)
+        if not entitlement.get("granted"):
+            raise PluginError("当前账号尚未获得该插件的使用授权。", status=403)
         meta = _extract_companion_archive(archive_bytes)
         state = load_state(persist_if_missing=True)
         state["installed"][PLUGIN_COMPANION] = meta
@@ -939,6 +956,14 @@ def _compare_versions(current: str, latest: str) -> int | None:
     if lat_pad < cur_pad:
         return -1
     return 0
+
+
+def _host_meets_min_version(min_host_version: str) -> bool:
+    clean = str(min_host_version or "").strip()
+    if not clean:
+        return True
+    cmp_val = _compare_versions(APP_VERSION, clean)
+    return cmp_val is None or cmp_val <= 0
 
 
 def _find_online_plugin_entry(plugin_id: str) -> dict[str, Any] | None:
@@ -1013,11 +1038,13 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
 
     latest_version = str(entry.get("version") or "").strip()
     latest_sha = str(entry.get("sha256") or "").strip().lower()
+    min_host_version = str(entry.get("min_host_version") or "").strip()
+    compatible = _host_meets_min_version(min_host_version)
     notes = str(entry.get("notes") or entry.get("release_notes") or "").strip()
 
     has_update = False
     cmp_ver = _compare_versions(current_version, latest_version) if installed else None
-    if installed:
+    if installed and compatible:
         if cmp_ver is not None:
             has_update = cmp_ver > 0 or bool(cmp_ver == 0 and latest_sha and current_sha and latest_sha != current_sha)
         elif latest_sha and current_sha:
@@ -1034,6 +1061,9 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
         "latest_version": latest_version,
         "has_update": has_update,
         "local_newer": cmp_ver is not None and cmp_ver < 0,
+        "compatible": compatible,
+        "requires_host_upgrade": not compatible,
+        "min_host_version": min_host_version,
         "download_available": True,
         "source": current_source,
         "notes": notes,
@@ -1061,6 +1091,14 @@ def update_plugin(plugin_id: str) -> dict[str, Any]:
         entry = _find_online_plugin_entry(plugin_id)
         if not entry or not entry.get("download_url"):
             raise PluginError("官方云端暂未发布该插件的在线更新包，你可以通过「导入更新包」手动升级。", status=404)
+        min_host_version = str(entry.get("min_host_version") or "").strip()
+        if min_host_version and not _host_meets_min_version(min_host_version):
+            latest_ver = str(entry.get("version") or "").strip()
+            ver_tag = f" v{latest_ver}" if latest_ver else ""
+            raise PluginError(
+                f"云端新版插件{ver_tag}需要题有据主程序 ≥ v{min_host_version}（当前为 v{APP_VERSION}），请先升级题有据主程序。",
+                status=400,
+            )
         archive_bytes = _download_online_plugin_archive(entry)
         meta = _extract_companion_archive(archive_bytes)
         meta["source"] = "online"
@@ -1148,6 +1186,14 @@ def install_plugin(plugin_id: str) -> dict[str, Any]:
             raise PluginError(
                 "官方云端暂未发布该插件的在线下载包，你可以通过「导入本地插件包（.tugplugin）」离线安装。", status=404
             )
+        min_host_version = str(entry.get("min_host_version") or "").strip()
+        if min_host_version and not _host_meets_min_version(min_host_version):
+            latest_ver = str(entry.get("version") or "").strip()
+            ver_tag = f" v{latest_ver}" if latest_ver else ""
+            raise PluginError(
+                f"云端插件{ver_tag}需要题有据主程序 ≥ v{min_host_version}（当前为 v{APP_VERSION}），请先升级题有据主程序。",
+                status=400,
+            )
         archive_bytes = _download_online_plugin_archive(entry)
 
         meta = _extract_companion_archive(archive_bytes)
@@ -1174,6 +1220,9 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> dict[str, Any]:
         cascade_enabled: list[str] = []
 
         if enabled:
+            entitlement = check_entitlement(plugin_id)
+            if not entitlement.get("granted"):
+                raise PluginError("当前账号尚未获得该插件的使用授权。", status=403)
             if spec["kind"] == "sidecar" and not is_plugin_installed(plugin_id):
                 raise PluginError("该插件尚未安装，请先点击「免费安装」。", status=400)
             for dep in spec["depends_on"]:
@@ -1446,6 +1495,7 @@ def list_plugins_payload() -> dict[str, Any]:
     return {
         "ok": True,
         "app_version": APP_VERSION,
+        "host_api_version": 2,
         "plugins": [
             _build_plugin_payload(
                 spec["id"],
@@ -1497,6 +1547,7 @@ def active_plugins_payload() -> dict[str, Any]:
     return {
         "ok": True,
         "app_version": APP_VERSION,
+        "host_api_version": 2,
         "plugins": plugins_map,
         "dismissed_prompts": dismissed_list,
         "onenote_detected": onenote_ok,

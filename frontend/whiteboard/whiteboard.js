@@ -13569,14 +13569,33 @@
   }
 
   let _companionSettingsLoadPromise = null;
-  function ensureCompanionPluginSettingsLoaded() {
-    if (window.CompanionPluginSettings?.openModal) return Promise.resolve(window.CompanionPluginSettings);
-    if (_companionSettingsLoadPromise) return _companionSettingsLoadPromise;
+  function ensureCompanionPluginSettingsLoaded(opts = {}) {
+    if (window.TugPlugins && typeof window.TugPlugins.ensureCompanionSettingsLoaded === 'function') {
+      return window.TugPlugins.ensureCompanionSettingsLoaded(opts);
+    }
+    const existing = window.CompanionPluginSettings;
+    if (!opts.forceReload && existing && !existing.__stub && typeof existing.openModal === 'function') {
+      return Promise.resolve(existing);
+    }
+    if (!opts.forceReload && _companionSettingsLoadPromise) return _companionSettingsLoadPromise;
+    const bust = Date.now();
+    let cssLink = document.getElementById('tugCompanionSettingsCss');
+    if (!cssLink) {
+      cssLink = document.createElement('link');
+      cssLink.id = 'tugCompanionSettingsCss';
+      cssLink.rel = 'stylesheet';
+      document.head.appendChild(cssLink);
+    }
+    cssLink.href = `/static/companion-plugin-settings.css?v=${bust}`;
     _companionSettingsLoadPromise = new Promise((resolve) => {
       const script = document.createElement('script');
-      script.src = '/static/companion-plugin-settings.js?v=4';
+      script.src = `/static/companion-plugin-settings.js?v=${bust}`;
       script.async = true;
-      script.onload = () => resolve(window.CompanionPluginSettings || null);
+      script.onload = () => {
+        const mod = window.CompanionPluginSettings || null;
+        if (!mod || mod.__stub) _companionSettingsLoadPromise = null;
+        resolve(mod);
+      };
       script.onerror = () => {
         _companionSettingsLoadPromise = null;
         resolve(null);
