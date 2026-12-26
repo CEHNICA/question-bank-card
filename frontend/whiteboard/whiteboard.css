@@ -2100,7 +2100,7 @@ body {
   gap: 2px;
 }
 .wb-shape-grid.is-nine {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
 }
 .wb-shape-grid.is-four {
@@ -3774,4 +3774,512 @@ body {
 .wb-tutor-dialog select { display:block; width:100%; margin-top:8px; padding:9px; border:1px solid var(--wb-border-strong); border-radius:10px; background:var(--wb-surface); color:inherit; }
 .wb-tutor-dialog button { border:1px solid var(--wb-border-strong); border-radius:10px; padding:8px 10px; color:var(--wb-ink); background:var(--wb-surface-soft); cursor:pointer; margin:4px 0; }
 .wb-tutor-dialog button:disabled { opacity:.5; cursor:default; }
+
+/* =========================== 交互式坐标系与公式画图浮窗 =========================== */
+.wb-canvas-stage.is-axes-interactive-hover {
+  cursor: pointer;
+}
+.wb-canvas-stage.is-axes-connect-drag {
+  cursor: crosshair;
+}
+.wb-canvas-stage.is-axes-snip-mode {
+  cursor: crosshair;
+}
+.wb-snap-pill-btn.is-danger-soft {
+  color: #b42318;
+  background: rgba(201, 59, 43, 0.08);
+  border-color: rgba(201, 59, 43, 0.22);
+}
+.wb-snap-pill-btn.is-danger-soft:hover {
+  background: rgba(201, 59, 43, 0.16);
+}
+
+.wb-snip-banner {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 44;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px 7px 14px;
+  border-radius: 999px;
+  background: rgba(252, 251, 248, 0.96);
+  border: 1px solid rgba(21, 122, 94, 0.34);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(10px);
+  color: var(--wb-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.wb-snip-banner[hidden] {
+  display: none !important;
+}
+.wb-snip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #157a5e;
+  box-shadow: 0 0 0 3px rgba(21, 122, 94, 0.2);
+}
+
+.wb-math-panel {
+  position: absolute;
+  top: 72px;
+  right: 18px;
+  z-index: 46;
+  width: 348px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 92px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 13px 13px;
+  border-radius: 16px;
+  background: rgba(252, 251, 248, 0.96);
+  border: 1px solid var(--wb-border-strong);
+  box-shadow: 0 16px 40px rgba(22, 27, 34, 0.16), 0 2px 8px rgba(22, 27, 34, 0.06);
+  backdrop-filter: blur(14px);
+  color: var(--wb-ink);
+  pointer-events: auto;
+  user-select: none;
+}
+.wb-math-panel[hidden] {
+  display: none !important;
+}
+.wb-math-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: move;
+}
+.wb-math-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.wb-math-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--wb-ink);
+}
+.wb-math-scale-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--wb-pine-deep);
+  background: var(--wb-pine-soft);
+  border: 1px solid var(--wb-pine-line);
+}
+.wb-math-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-math-close {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.wb-math-close:hover {
+  background: var(--wb-surface-soft);
+  color: var(--wb-ink);
+}
+
+.wb-math-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--wb-surface-soft);
+  border: 1px solid var(--wb-border);
+}
+.wb-math-tab {
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.wb-math-tab.is-active {
+  background: #ffffff;
+  color: var(--wb-pine-deep);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.09);
+}
+
+.wb-math-ink-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.wb-math-ink-pane[hidden] {
+  display: none !important;
+}
+.wb-math-ink-wrap {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--wb-border-strong);
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.13) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.13) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.wb-math-ink-canvas {
+  display: block;
+  width: 100%;
+  height: 128px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.wb-math-ink-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--wb-muted-2);
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+.wb-math-ink-placeholder.is-hidden {
+  opacity: 0;
+}
+.wb-math-ink-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-math-ink-bar .wb-math-primary-btn {
+  margin-left: auto;
+}
+.wb-math-status {
+  min-height: 16px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--wb-muted);
+}
+.wb-math-status:empty {
+  display: none;
+}
+.wb-math-status.is-error {
+  color: #b42318;
+}
+.wb-math-status.is-ok {
+  color: var(--wb-pine-deep);
+}
+
+.wb-math-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-math-keypad {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.wb-math-keypad button {
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--wb-border);
+  background: #ffffff;
+  color: var(--wb-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0 2px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.wb-math-keypad button:hover {
+  border-color: var(--wb-pine-line);
+  background: var(--wb-pine-soft);
+  color: var(--wb-pine-deep);
+}
+
+.wb-math-input-row {
+  display: flex;
+  align-items: center;
+}
+.wb-math-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border-strong);
+  background: #ffffff;
+  color: var(--wb-ink);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+}
+.wb-math-input:focus {
+  border-color: #157a5e;
+  box-shadow: 0 0 0 3px rgba(21, 122, 94, 0.14);
+}
+
+.wb-math-preview-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--wb-border);
+  background: rgba(255, 255, 255, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wb-math-katex-preview {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: auto;
+  font-size: 15px;
+  color: var(--wb-ink);
+}
+.wb-math-katex-preview.is-empty {
+  font-size: 11.5px;
+  color: var(--wb-muted-2);
+}
+.wb-math-parse-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--wb-muted);
+  text-align: center;
+}
+.wb-math-parse-hint.is-ok {
+  color: var(--wb-pine-deep);
+}
+.wb-math-parse-hint.is-error {
+  color: #b42318;
+}
+
+.wb-math-style-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-math-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.wb-math-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  transition: transform 0.12s ease;
+}
+.wb-math-dot:hover {
+  transform: scale(1.1);
+}
+.wb-math-dot.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #157a5e;
+}
+
+.wb-math-mini-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--wb-border-strong);
+  background: #ffffff;
+  color: var(--wb-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wb-math-mini-btn:hover:not(:disabled) {
+  background: var(--wb-surface-soft);
+}
+.wb-math-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.wb-math-mini-btn.is-active {
+  background: var(--wb-pine-soft);
+  border-color: var(--wb-pine-line);
+  color: var(--wb-pine-deep);
+}
+
+.wb-math-primary-btn {
+  margin-left: auto;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #157a5e;
+  background: #157a5e;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.wb-math-primary-btn.is-sm {
+  height: 28px;
+  padding: 0 11px;
+}
+.wb-math-primary-btn:hover:not(:disabled) {
+  background: #11624b;
+}
+.wb-math-primary-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.wb-math-objects {
+  border-top: 1px solid var(--wb-border);
+  padding-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-math-objects[hidden] {
+  display: none !important;
+}
+.wb-math-obj-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wb-math-obj-section[hidden] {
+  display: none !important;
+}
+.wb-math-obj-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wb-muted);
+}
+.wb-math-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 5px;
+}
+.wb-math-link-btn:hover {
+  color: #b42318;
+  background: rgba(201, 59, 43, 0.08);
+}
+
+.wb-math-graph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wb-math-graph-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--wb-border);
+  background: #ffffff;
+  font-size: 12px;
+}
+.wb-math-graph-item.is-hidden {
+  opacity: 0.54;
+}
+.wb-math-graph-item.is-editing {
+  border-color: #157a5e;
+  background: rgba(21, 122, 94, 0.05);
+}
+.wb-math-graph-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+.wb-math-graph-expr {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  cursor: pointer;
+}
+.wb-math-graph-act {
+  border: none;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+  flex: 0 0 auto;
+}
+.wb-math-graph-act:hover {
+  background: var(--wb-surface-soft);
+  color: var(--wb-ink);
+}
+.wb-math-graph-act.is-del:hover {
+  color: #b42318;
+  background: rgba(201, 59, 43, 0.09);
+}
+
+.wb-math-point-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.wb-math-point-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-border);
+  background: #ffffff;
+  font-size: 11.5px;
+  color: var(--wb-ink);
+}
+.wb-math-point-chip button {
+  border: none;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 1px;
+}
+.wb-math-point-chip button:hover {
+  color: #b42318;
+}
+
 

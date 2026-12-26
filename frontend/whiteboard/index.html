@@ -47,13 +47,13 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=9">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
-  <link rel="stylesheet" href="/whiteboard.css?v=11">
+  <link rel="stylesheet" href="/whiteboard.css?v=13">
   <script defer src="/static/plugins.js?v=3"></script>
-  <script defer src="/whiteboard-ink-engine.js?v=2"></script>
+  <script defer src="/whiteboard-ink-engine.js?v=4"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
   <script defer src="/whiteboard-archive.js?v=3"></script>
   <script defer src="/whiteboard-replay.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=17"></script>
+  <script defer src="/whiteboard.js?v=19"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -104,6 +104,8 @@
               <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>改成向量</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="alt" hidden>这是圆弧？</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="back-dash" data-tip="立体几何底面：前半圈实线、后半圈虚线" hidden>半虚线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="focus-directrix" data-tip="显示或隐藏抛物线焦点与准线（或双曲线焦点）" hidden>焦点准线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="asymptotes" data-tip="显示或隐藏双曲线虚线渐近线" hidden>渐近线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="solid-axis" data-tip="显示或隐藏立体几何高线及垂足直角标记" hidden>高线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="labels" data-tip="在图形外侧显示或隐藏 A / B / C 顶点字母标签" hidden>标字母</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="unbind" data-tip="从圆周上取下，转为可自由拖动顶点的普通多边形（拖拽时按住 Alt 也可临时脱离）" hidden>解除圆约束</button>
@@ -114,8 +116,110 @@
               <button type="button" class="wb-snap-pill-btn" data-snap-action="median" data-tip="连接顶点与对边中点作中线（再点一次切换下一个顶点）" hidden>中线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="circumcircle" data-tip="过三角形三顶点一键构造外接圆" hidden>外接圆</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="tangent" data-tip="过圆周上一点作切线（含半径垂直直角记号）" hidden>切线</button>
+              <button type="button" class="wb-snap-pill-btn is-pine" data-snap-action="axes-formula" data-tip="手写或输入数学公式，自动在坐标系中画出曲线图像" hidden>公式画图</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-snip-formula" data-tip="框选白板上已手写的公式，识别后直接画进坐标系" hidden>框选公式</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-grid" data-tip="显示或隐藏坐标系内部淡网格线" hidden>网格线</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-numbers" data-tip="显示或隐藏坐标轴刻度数字与点坐标标签" hidden>数字刻度</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-pi" data-tip="在数字刻度与 π/2 三角函数刻度之间切换" hidden>π 刻度</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-toggle-extend" data-tip="在线段与贯穿坐标系的整条直线之间切换" hidden>延展直线</button>
+              <button type="button" class="wb-snap-pill-btn is-danger-soft" data-snap-action="axes-delete-point" data-tip="删除当前右键命中的坐标点及关联连线" hidden>删此点</button>
+              <button type="button" class="wb-snap-pill-btn is-danger-soft" data-snap-action="axes-delete-segment" data-tip="删除当前右键命中的连线" hidden>删连线</button>
               <button type="button" class="wb-snap-pill-btn is-muted" data-snap-action="revert">还原手绘</button>
             </div>
+
+            <!-- 框选白板公式提示横幅 -->
+            <div id="wbSnipBanner" class="wb-snip-banner" role="status" aria-live="polite" hidden>
+              <span class="wb-snip-dot" aria-hidden="true"></span>
+              <span id="wbSnipBannerText">拖动框选白板上已手写的公式，松手自动识别并画入坐标系</span>
+              <button id="wbSnipCancelBtn" type="button" class="wb-snap-pill-btn is-muted">取消 (Esc)</button>
+            </div>
+
+            <!-- 坐标系 · 数学公式手写与绘图轻浮窗（手写识图 / 框选白板公式 / 离线键盘输入 + KaTeX 实时预览） -->
+            <section id="wbMathPanel" class="wb-math-panel" role="dialog" aria-label="坐标系公式画图" hidden>
+              <header class="wb-math-header">
+                <div class="wb-math-title-group">
+                  <span class="wb-math-title">坐标系 · 公式画图</span>
+                  <span id="wbMathScaleBadge" class="wb-math-scale-badge">1格 = 1</span>
+                </div>
+                <div class="wb-math-head-actions">
+                  <button id="wbMathSnipBtn" type="button" class="wb-math-mini-btn" data-tip="直接去白板上拉框截取已手写的公式">框选白板</button>
+                  <button id="wbMathCloseBtn" type="button" class="wb-math-close" aria-label="关闭公式画图面板">×</button>
+                </div>
+              </header>
+
+              <div class="wb-math-tabs" role="tablist" aria-label="公式输入方式">
+                <button type="button" class="wb-math-tab is-active" data-math-tab="ink" role="tab" aria-selected="true">手写公式</button>
+                <button type="button" class="wb-math-tab" data-math-tab="type" role="tab" aria-selected="false">键盘输入</button>
+              </div>
+
+              <!-- 手写识别画板区 -->
+              <div id="wbMathInkPane" class="wb-math-ink-pane">
+                <div class="wb-math-ink-wrap">
+                  <canvas id="wbMathInkCanvas" class="wb-math-ink-canvas" width="316" height="128"></canvas>
+                  <div id="wbMathInkPlaceholder" class="wb-math-ink-placeholder">在此用鼠标或数位笔写下公式，如 y = x² - 2x</div>
+                </div>
+                <div class="wb-math-ink-bar">
+                  <button id="wbMathInkUndoBtn" type="button" class="wb-math-mini-btn" disabled>撤销</button>
+                  <button id="wbMathInkClearBtn" type="button" class="wb-math-mini-btn" disabled>清空</button>
+                  <button id="wbMathRecognizeBtn" type="button" class="wb-math-primary-btn is-sm">识别公式</button>
+                </div>
+                <div id="wbMathRecStatus" class="wb-math-status" role="status" aria-live="polite"></div>
+              </div>
+
+              <!-- 快捷符号键与实时公式编辑区（手写识别结果可在此二次微调，断网也可离线直接画图） -->
+              <div class="wb-math-editor">
+                <div id="wbMathKeypad" class="wb-math-keypad" aria-label="常用数学符号">
+                  <button type="button" data-math-insert="x^2">x²</button>
+                  <button type="button" data-math-insert="^">^</button>
+                  <button type="button" data-math-insert="sqrt()" data-cursor-back="1">√</button>
+                  <button type="button" data-math-insert="()/()" data-cursor-back="4">分式</button>
+                  <button type="button" data-math-insert="|x|">|x|</button>
+                  <button type="button" data-math-insert="pi">π</button>
+                  <button type="button" data-math-insert="sin()" data-cursor-back="1">sin</button>
+                  <button type="button" data-math-insert="cos()" data-cursor-back="1">cos</button>
+                  <button type="button" data-math-insert="tan()" data-cursor-back="1">tan</button>
+                  <button type="button" data-math-insert="ln()" data-cursor-back="1">ln</button>
+                  <button type="button" data-math-insert="e^x">eˣ</button>
+                  <button type="button" data-math-insert="=">=</button>
+                </div>
+                <div class="wb-math-input-row">
+                  <input id="wbMathExprInput" type="text" class="wb-math-input" autocomplete="off" spellcheck="false" placeholder="如 y = x^2 - 2x、y = sin(x)、x^2 + y^2 = 9" aria-label="数学公式输入框">
+                </div>
+                <div class="wb-math-preview-card">
+                  <div id="wbMathKatexPreview" class="wb-math-katex-preview is-empty">输入或识别后将在此显示公式与坐标系实时预览</div>
+                  <div id="wbMathParseHint" class="wb-math-parse-hint"></div>
+                </div>
+                <div class="wb-math-style-row">
+                  <div id="wbMathColors" class="wb-math-swatches" role="group" aria-label="曲线颜色">
+                    <button type="button" class="wb-math-dot is-active" data-math-color="#2255cc" style="background:#2255cc" title="钴蓝" aria-label="钴蓝"></button>
+                    <button type="button" class="wb-math-dot" data-math-color="#c93b2b" style="background:#c93b2b" title="朱红" aria-label="朱红"></button>
+                    <button type="button" class="wb-math-dot" data-math-color="#157a5e" style="background:#157a5e" title="松翠" aria-label="松翠"></button>
+                    <button type="button" class="wb-math-dot" data-math-color="#c57614" style="background:#c57614" title="琥珀" aria-label="琥珀"></button>
+                    <button type="button" class="wb-math-dot" data-math-color="#1c242b" style="background:#1c242b" title="墨黑" aria-label="墨黑"></button>
+                  </div>
+                  <button id="wbMathDashedBtn" type="button" class="wb-math-mini-btn" aria-pressed="false">虚线</button>
+                  <button id="wbMathPlotBtn" type="button" class="wb-math-primary-btn">画入坐标系</button>
+                </div>
+              </div>
+
+              <!-- 当前坐标系已挂载函数与已落点管理 -->
+              <div id="wbMathObjectsBox" class="wb-math-objects" hidden>
+                <div id="wbMathGraphListWrap" class="wb-math-obj-section" hidden>
+                  <div class="wb-math-obj-head">
+                    <span>已画曲线</span>
+                    <button id="wbMathClearGraphsBtn" type="button" class="wb-math-link-btn">清空曲线</button>
+                  </div>
+                  <div id="wbMathGraphList" class="wb-math-graph-list"></div>
+                </div>
+                <div id="wbMathPointListWrap" class="wb-math-obj-section" hidden>
+                  <div class="wb-math-obj-head">
+                    <span>已落点与连线</span>
+                    <button id="wbMathClearPointsBtn" type="button" class="wb-math-link-btn">清空点</button>
+                  </div>
+                  <div id="wbMathPointList" class="wb-math-point-list"></div>
+                </div>
+              </div>
+            </section>
 
             <!-- 垂直双箭头轻提示：温和询问是否生成可移动直角坐标系 -->
             <div id="wbAxesPrompt" class="wb-axes-prompt" role="status" aria-live="polite" hidden>
@@ -520,6 +624,12 @@
                   <button type="button" data-shape="axes" data-tip="直角坐标系 xOy" aria-label="直角坐标系">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10.5h13M13.5 8.5l2 2-2 2M7.5 15.5v-13M5.5 4.5l2-2 2 2"/></svg>
                   </button>
+                  <button type="button" data-shape="parabola" data-tip="抛物线（向下拖开口向上，向上拖开口向下）" aria-label="抛物线">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.2 4.2 Q 9 19.5 14.8 4.2"/><circle cx="9" cy="9.2" r="1.1" fill="currentColor" stroke="none"/></svg>
+                  </button>
+                  <button type="button" data-shape="hyperbola" data-tip="双曲线（含虚线渐近线，Shift 锁定等轴双曲线）" aria-label="双曲线">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.2 4.2 Q 7.8 9 3.2 13.8"/><path d="M14.8 4.2 Q 10.2 9 14.8 13.8"/><path d="M3.5 3.5 14.5 14.5M14.5 3.5 3.5 14.5" stroke-dasharray="1.8 1.8" stroke-width="1" opacity="0.55"/></svg>
+                  </button>
                   <button type="button" data-shape="check" data-tip="批改对号 ✓" aria-label="对号">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.8 7 13.8 15 4.4"/></svg>
                   </button>
@@ -551,9 +661,9 @@
               <div class="wb-pop-section">
                 <div class="wb-pop-label">智能辅助</div>
                 <div class="wb-toggle-row is-wrap">
-                  <button id="wbPopAutoShapeBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画完停顿自动规整直线、圆/椭圆、三角形、四边形等，不抬笔可微调">停顿规整</button>
+                  <button id="wbPopAutoShapeBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画完停顿自动规整直线、圆/椭圆、三角形、四边形、抛物线及两笔背向双曲线，不抬笔可微调">停顿规整</button>
                   <button id="wbPopScratchBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="像 OneNote 一样来回乱划涂抹即可擦除笔迹（Ctrl+Z 可撤）">划拉擦除</button>
-                  <button id="wbPopSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画线时靠近已有顶点、端点或圆心自动磁吸">端点磁吸</button>
+                  <button id="wbPopSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画线或拖动图形/手柄靠近其他对象的顶点、圆心、焦点、坐标轴或切点时自动磁吸，拉过阈值即可挪开（按 Alt 临时跳过）">对象磁吸</button>
                   <button id="wbPopGridSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="拖动图形手柄与快速作图时自动对齐点阵/方格格点（按住 Alt 临时跳过）">格点吸附</button>
                   <button id="wbPopStabBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="低延迟平滑防抖（数位板默认关闭以保持最快跟手）">防抖</button>
                   <button id="wbPopPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="随数位笔压感变化粗细（自适应 Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface 等数位板压感）">笔压</button>
