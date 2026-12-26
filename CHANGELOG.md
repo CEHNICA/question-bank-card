@@ -3,6 +3,16 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.9.0
+
+- **伴学插件彻底解耦与付费插件体系加固（PR #175、#177）**：将伴学独立设置弹窗（`companion-plugin-settings.{js,css}`）、白板右侧伴学栏 UI（`whiteboard-companion-ui.{js,css}`）与预设头像彻底剥离迁入闭源侧车仓 `tiyouju-companion`（主仓净减 11,785 行闭源界面代码）；未安装伴学时白板保持 100% 全宽零占位（Zero Ghost UI），已安装时通过 `TugWhiteboardHost` v2 协议与 Sidecar 资产代理按需无闪烁懒加载；新增插件最低主程序版本拦截（`min_host_version`）、全路径授权校验、Sidecar 崩溃自动恢复与旧版侧车优雅升级提示卡片。
+- **白板最新一行高清特写、通用套索扩展点与笔迹反馈代理（PR #178、#180）**：补齐白板空白演算区 **1.85x** 与全板全景导出 **2x** 最新一行笔迹高清局部特写，解决整板压缩导致细小手写符号模糊的问题；在套索魔法条新增默认隐藏的插件无关扩展槽 `#wbLassoExtSlot` 与 `TugWhiteboardHost.registerLassoAction`（同步提取规范化矢量笔画与选区几何参数 `screenRegion/widthPx/heightPx`），配合新版伴学插件 `v3.10.0` 实现套索唯一入口「问伴学」（2x 高清圈选提问 + 40+ 汉字/语音谐音实时转符号 + 0-Token 易混字本地引擎 + 四层错认反馈闭环）；新增 `/api/whiteboards/companion/handwriting*` 薄代理接口，并加固 `backend/core/lan_access.py` 禁止 `/api/*` 路径落入静态图片后缀白名单，确保局域网严格返回 HTTP 403 且不拉起 Sidecar。
+- **配套伴学插件升级至 `tiyouju-companion v3.10.0`**：更新 `community/worker/wrangler.toml` 在线插件包元数据与 R2 托管包，支持在「扩展中心」一键在线安装或升级。
+- **修复 Word 直读把题干字母 A 误切为选项 A（PR #179）**：在 `backend/core/word_extract.py` 切分选项前先全局校验连续的 `A→B→…` 选项链与有效内容，彻底修复 `点 A. B 两点`、句末 `点 A．` 等触发题干截断与选项错位的问题（含 7 个回归用例）。
+- **修复并美化更新安装确认弹窗（PR #176）**：为 `.qb-update-confirm-*` 补齐自包含按钮样式（解决 Eagle 页面不加载 `styles.css` 导致按钮退化成原生控件的问题），优化 500px 卡片、警告区与勾选确认行视觉，并将静态样式版本升至 `api-redesign.css?v=9`。
+- **消除组卷 A4 预览区原生悬浮提示遮挡（PR #173）**：将 `<iframe id="eaglePreviewFrame">` 的 `title` 改为 `aria-label`，保留无障碍名称同时避免鼠标停留在预览区时弹出原生 tooltip 遮挡试卷阅读。
+
+
 ## 3.8.18
 
 - **伴学助手前端视觉与图标体系同步（PR #174）**：白板右侧伴学栏（`.wb-companion`）与附属浮层彻底对齐新版暖灰纸感（`#f7f6f2` / `#f0efe9`）与中性石墨灰（`#1f2933` / `#26313b`），移除高饱和橙/绿径向渐变与点阵底纹，用户气泡改用深石墨灰 `#26313b`、发送圆钮 `#1f2933`，保留小橘子头像、情绪贴纸与画布轻指引圈色彩，并同步清理方格/横线底纹、同步条、虚拟直尺、思考档案面板、步骤回放弹窗 `#wbReplayDialog` 与导师弹窗 `.wb-tutor-dialog` 残余旧绿硬编码；侧栏 9 枚操作 SVG 统一升级为 `24×24 / 1.75px`。伴学插件独立设置弹窗同步切换为暖灰石墨令牌（保留松青绿 `#2e7d5b` 仅用于「已就绪」状态点），7 枚 `SECTION_ICONS` 功能图标统一 `24×24 / 1.75px`。
