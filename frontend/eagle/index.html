@@ -1874,10 +1874,11 @@
             <span id="previewStatusLine" class="pvm-status-line">右边实时预览：看到的分页就是导出的分页。每题右上角「调整」只影响这次组卷。</span>
           </div>
           <div class="cwe-preview-canvas">
+            <!-- 用 aria-label 而不是 title：iframe 的 title 会让浏览器在鼠标悬停预览区时弹出原生提示，遮挡试卷。 -->
             <iframe
               id="eaglePreviewFrame"
               data-src="/eagle-print-preview.html"
-              title="A4 试卷实时预览"
+              aria-label="A4 试卷实时预览"
               class="w-full h-full border-0 bg-white"
             ></iframe>
             <!-- 导出中盖在预览上的进度卡：按钮变灰之后老师还能看到「在做什么、跑了多久」。 -->
