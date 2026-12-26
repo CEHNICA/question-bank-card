@@ -626,5 +626,10 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.deepEqual(Array.from(normStrokes[0][0]), [0, 0]);
     assert.deepEqual(Array.from(normStrokes[0][1]), [1, 0.5]);
     assert.deepEqual(Array.from(normStrokes[0][2]), [0.5, 1]);
+
+    // 3. 套索扩展回调透传 screenRegion/widthPx/heightPx，且空白演算区与全板导出均附带最新一行高清特写
+    assert.match(js, /screenRegion,\s*\r?\n\s*widthPx:/, "套索扩展点应向插件传递选区屏幕区域与宽高");
+    assert.match(js, /let fullBoardCloseupUrl = '';/, "全板全景导出分支应同步生成最新一行 2x 高清特写");
+    assert.match(js, /minZoomScale:\s*1\.85/, "空白手写区最新一行笔迹应生成 1.85x 高清局部特写");
   });
 });

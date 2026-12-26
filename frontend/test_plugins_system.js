@@ -40,6 +40,7 @@ assert.match(wbJs, /mod\?\.openModal\?\.\(opts\)/, "白板打开伴学设置应�
 assert.match(pluginsJs, /mod\?\.openModal\?\.\(opts\)/, "plugins.js 打开伴学设置应透传 opts");
 assert.match(urlsPy, /companion_handwriting_view/, "后端应代理个人笔迹词典 CRUD 接口");
 assert.match(urlsPy, /companion_handwriting_quiz_view/, "后端应代理个人笔迹考考它接口");
+assert.match(urlsPy, /companion_handwriting_feedback_view/, "后端应代理个人笔迹错认反馈接口");
 assert.match(wbJs, /version:\s*2\b/, "TugWhiteboardHost 应声明 v2 协议版本");
 assert.match(wbJs, /loadCompanionWhiteboardPlugin/, "whiteboard.js 应按需懒加载闭源伴学侧栏 UI 模块");
 assert.match(wbJs, /unloadCompanionWhiteboardPlugin/, "whiteboard.js 应在伴学停用或热更新时完整卸载侧栏");

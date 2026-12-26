@@ -534,6 +534,7 @@ urlpatterns = [
     path("api/whiteboards/companion/handwriting/sheet.png", library_whiteboard.companion_handwriting_sheet_view),
     path("api/whiteboards/companion/handwriting/distill", library_whiteboard.companion_handwriting_distill_view),
     path("api/whiteboards/companion/handwriting/quiz", library_whiteboard.companion_handwriting_quiz_view),
+    path("api/whiteboards/companion/handwriting/feedback", library_whiteboard.companion_handwriting_feedback_view),
     path(
         "api/whiteboards/companion/handwriting/samples/<str:sample_id>",
         library_whiteboard.companion_handwriting_sample_view,
