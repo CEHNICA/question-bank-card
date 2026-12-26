@@ -92,3 +92,39 @@ test("#124: companion quote UI, Esc clear, payload passthrough, and scroll-to-hi
   assert.match(js, /quoted_text:\s*quotedText \|\| ''/);
   assert.match(js, /quoteBtn\.textContent = '引用'/);
 });
+
+test("companion style sync: warm stone + graphite tokens and unified 24x24 / 1.75px SVGs across sidebar and settings", () => {
+  const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
+  const settingsJs = fs.readFileSync(path.join(__dirname, "companion-plugin-settings.js"), "utf8");
+
+  // 1. 白板右侧伴学栏移除高饱和橙/绿渐变底纹，用户气泡使用深石墨灰
+  assert.doesNotMatch(css, /rgba\(255,\s*148,\s*66/, "伴学侧栏不应保留高饱和橙色径向渐变");
+  assert.doesNotMatch(css, /linear-gradient\(135deg,\s*#ff8f3f/, "用户气泡不应保留强橙色渐变");
+  assert.match(css, /\.wb-companion\s*\{[\s\S]*?--cp-ivory:\s*var\(--wb-rail\);[\s\S]*?background:\s*var\(--wb-rail\);/);
+  assert.match(css, /\.wb-companion \.wb-msg-user\s*\{[\s\S]*?background:\s*#26313b;/i);
+
+  // 2. #wbCompanionPanel 内全部 9 枚操作 SVG 统一 24x24 / 1.75px（排除小橘子角色插画 #wbHeroAvatarSvg）
+  const panelStart = html.indexOf('id="wbCompanionPanel"');
+  const panelEnd = html.indexOf("</aside>", panelStart);
+  assert.ok(panelStart > 0 && panelEnd > panelStart, "应能定位 #wbCompanionPanel");
+  const panelHtml = html.slice(panelStart, panelEnd);
+  const actionSvgs = (panelHtml.match(/<svg[\s\S]*?<\/svg>/g) || []).filter(
+    (svg) => !svg.includes('id="wbHeroAvatarSvg"')
+  );
+  assert.equal(actionSvgs.length, 9, `期望伴学侧栏包含 9 枚操作 SVG，实际 ${actionSvgs.length}`);
+  for (const svg of actionSvgs) {
+    assert.match(svg, /viewBox="0 0 24 24"/, `伴学侧栏 SVG 需统一 24x24: ${svg.slice(0, 80)}`);
+    assert.match(svg, /stroke-width="1\.75"/, `伴学侧栏 SVG 需统一 stroke-width=1.75: ${svg.slice(0, 80)}`);
+  }
+
+  // 3. 伴学插件独立设置弹窗同步暖灰纸感 + 石墨灰，且 7 枚功能图标统一 24x24 / 1.75px
+  assert.match(pluginsCss, /--comp-paper:\s*#f7f6f2;/i);
+  assert.match(pluginsCss, /--comp-pine:\s*#26313b;/i);
+  assert.doesNotMatch(pluginsCss, /#0e7c5c|#095f46/i, "伴学设置弹窗不应残留旧冷薄荷绿硬编码");
+  for (const iconKey of ["brain", "key", "usage", "memory", "stickers", "chevron", "close"]) {
+    const m = settingsJs.match(new RegExp(`\\b${iconKey}:\\s*'(<svg[\\s\\S]*?<\\/svg>)'`));
+    assert.ok(m, `companion-plugin-settings.js 缺少 SECTION_ICONS.${iconKey}`);
+    assert.match(m[1], /viewBox="0 0 24 24"/, `SECTION_ICONS.${iconKey} 需统一 24x24`);
+    assert.match(m[1], /stroke-width="1\.75"/, `SECTION_ICONS.${iconKey} 需统一 stroke-width=1.75`);
+  }
+});

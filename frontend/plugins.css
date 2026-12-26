@@ -228,36 +228,36 @@
 }
 
 /* ==========================================================================
- * 插件独立设置弹窗与「白板伴学助手」松烟研纸控制台（完全自包含，不依赖 styles.css）
+ * 插件独立设置弹窗与「白板伴学助手」暖灰石墨控制台（完全自包含，不依赖 styles.css）
  * ========================================================================== */
 
 .tug-plugin-dialog,
 .tug-companion-settings-root {
-  --comp-paper: #f4f7f6;
-  --comp-rail: #fafcfb;
-  --comp-surface: #ffffff;
-  --comp-surface-soft: #f6f9f8;
-  --comp-surface-tint: #eef4f1;
-  --comp-ink: #141c1a;
-  --comp-ink-2: #33433f;
-  --comp-muted: #5a6c66;
-  --comp-muted-2: #83958f;
-  --comp-pine: #0e7c5c;
-  --comp-pine-deep: #095f46;
-  --comp-pine-vivid: #10b981;
-  --comp-pine-soft: #ebf7f2;
-  --comp-pine-hover: #dcf2e8;
-  --comp-pine-line: #b7e2d1;
-  --comp-pine-ring: rgba(14, 124, 92, 0.16);
-  --comp-amber: #c2781c;
+  --comp-paper: #f7f6f2;
+  --comp-rail: #f0efe9;
+  --comp-surface: #fcfcf9;
+  --comp-surface-soft: #eae8e1;
+  --comp-surface-tint: #e4e1d8;
+  --comp-ink: #1f2933;
+  --comp-ink-2: #374151;
+  --comp-muted: #5b6570;
+  --comp-muted-2: #8a94a0;
+  --comp-pine: #26313b;
+  --comp-pine-deep: #1f2933;
+  --comp-pine-vivid: #2e7d5b;
+  --comp-pine-soft: #eae8e1;
+  --comp-pine-hover: #dfdcd3;
+  --comp-pine-line: #cfd3d7;
+  --comp-pine-ring: rgba(31, 41, 51, 0.14);
+  --comp-amber: #b7791f;
   --comp-amber-deep: #8c510d;
-  --comp-amber-soft: #fef8ec;
-  --comp-amber-line: #f1d7a2;
-  --comp-danger: #c4362c;
-  --comp-danger-soft: #fef2f2;
+  --comp-amber-soft: #fdf8ec;
+  --comp-amber-line: #ebd3a0;
+  --comp-danger: #c93b2b;
+  --comp-danger-soft: #fef2f1;
   --comp-danger-line: #fecaca;
-  --comp-line: rgba(20, 28, 26, 0.085);
-  --comp-line-strong: rgba(20, 28, 26, 0.15);
+  --comp-line: rgba(31, 41, 51, 0.085);
+  --comp-line-strong: rgba(31, 41, 51, 0.16);
   --comp-font: "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
   --comp-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
   --comp-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -297,13 +297,13 @@
   max-height: calc(100vh - 32px);
   margin: auto;
   padding: 0;
-  border: 1px solid rgba(20, 28, 26, 0.12);
+  border: 1px solid rgba(31, 41, 51, 0.14);
   border-radius: 18px;
   background: var(--comp-paper);
   color: var(--comp-ink);
   box-shadow:
-    0 28px 70px -18px rgba(15, 28, 24, 0.28),
-    0 4px 16px -4px rgba(15, 28, 24, 0.08);
+    0 28px 70px -18px rgba(22, 27, 34, 0.28),
+    0 4px 16px -4px rgba(22, 27, 34, 0.08);
   overflow: hidden;
 }
 
@@ -316,7 +316,7 @@
 }
 
 .tug-plugin-dialog::backdrop {
-  background: rgba(17, 25, 23, 0.44);
+  background: rgba(22, 27, 34, 0.42);
   backdrop-filter: blur(5px);
   -webkit-backdrop-filter: blur(5px);
 }
@@ -349,11 +349,11 @@
   width: 36px;
   height: 36px;
   border-radius: 11px;
-  background: linear-gradient(145deg, #fff8eb 0%, #eaf7f2 100%);
-  border: 1px solid rgba(14, 124, 92, 0.16);
+  background: linear-gradient(145deg, #fcfcf9 0%, #eae8e1 100%);
+  border: 1px solid var(--comp-line-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 2px 6px rgba(14, 124, 92, 0.08);
+    0 2px 6px rgba(22, 27, 34, 0.08);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -948,7 +948,7 @@
 
 .tug-companion-settings-root .button:hover:not(:disabled),
 .tug-plugin-dialog .button:hover:not(:disabled) {
-  border-color: rgba(14, 124, 92, 0.34);
+  border-color: rgba(31, 41, 51, 0.30);
   background: var(--comp-surface-soft);
   color: var(--comp-pine-deep);
 }
@@ -975,22 +975,22 @@
 
 .tug-companion-settings-root .button.primary,
 .tug-plugin-dialog .button.primary {
-  border-color: var(--comp-pine);
-  background: linear-gradient(135deg, #109b6d 0%, #0a7856 100%);
+  border-color: var(--comp-pine-deep);
+  background: #26313b;
   color: #ffffff;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 2px 8px -2px rgba(14, 124, 92, 0.38);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 8px -2px rgba(22, 27, 34, 0.34);
 }
 
 .tug-companion-settings-root .button.primary:hover:not(:disabled),
 .tug-plugin-dialog .button.primary:hover:not(:disabled) {
-  border-color: var(--comp-pine-deep);
-  background: linear-gradient(135deg, #11aa78 0%, #08684a 100%);
+  border-color: #111827;
+  background: #1f2933;
   color: #ffffff;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 4px 12px -3px rgba(14, 124, 92, 0.45);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 4px 12px -3px rgba(22, 27, 34, 0.42);
 }
 
 .tug-companion-settings-root .button.quiet,
@@ -1056,7 +1056,7 @@
   appearance: none;
   -webkit-appearance: none;
   padding-right: 28px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.2 3.5 3.6 3.5-3.6' stroke='%235a6c66' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='m6 9 6 6 6-6' stroke='%235b6570' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 8px center;
   background-size: 14px 14px;
@@ -1070,7 +1070,7 @@
 
 .tug-companion-settings-root input:hover:not(:disabled),
 .tug-companion-settings-root select:hover:not(:disabled) {
-  border-color: rgba(14, 124, 92, 0.36);
+  border-color: rgba(31, 41, 51, 0.34);
 }
 
 .tug-companion-settings-root input:focus,
@@ -1102,8 +1102,8 @@
 }
 
 .tug-companion-settings-root .settings-switch:hover {
-  border-color: rgba(14, 124, 92, 0.25);
-  background: #f2f8f5;
+  border-color: rgba(31, 41, 51, 0.24);
+  background: var(--comp-surface-tint);
 }
 
 .tug-companion-settings-root .settings-switch span {
@@ -1134,7 +1134,7 @@
   margin: 0;
   border: 0;
   border-radius: 999px;
-  background: #cbd6d2;
+  background: #cbd2d9;
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 0.18s var(--comp-ease), box-shadow 0.18s var(--comp-ease);
@@ -1179,8 +1179,8 @@
 }
 
 .tug-companion-settings-root .tug-comp-disclosure[open] {
-  border-color: rgba(14, 124, 92, 0.2);
-  background: #fafdfb;
+  border-color: rgba(31, 41, 51, 0.18);
+  background: var(--comp-surface);
 }
 
 .tug-companion-settings-root .tug-comp-summary {
@@ -1290,8 +1290,8 @@
   box-sizing: border-box;
   padding: 3px;
   border-radius: 10px;
-  border: 1px solid rgba(20, 28, 26, 0.08);
-  background: #e9f0ed;
+  border: 1px solid rgba(31, 41, 51, 0.08);
+  background: #e4e1d8;
 }
 
 .tug-companion-settings-root .api-seg-pills .api-seg-pill {
@@ -1319,8 +1319,8 @@
   color: var(--comp-pine-deep);
   font-weight: 650;
   box-shadow:
-    0 1px 3px rgba(20, 28, 26, 0.09),
-    0 0 0 1px rgba(14, 124, 92, 0.14);
+    0 1px 3px rgba(22, 27, 34, 0.10),
+    0 0 0 1px rgba(31, 41, 51, 0.14);
 }
 
 .tug-companion-settings-root .api-seg-pill:disabled {
@@ -1339,7 +1339,7 @@
   padding: 9px 12px;
   border-radius: 10px;
   background: var(--comp-surface);
-  border: 1px solid rgba(14, 124, 92, 0.16);
+  border: 1px solid var(--comp-line-strong);
 }
 
 .tug-route-dot {
@@ -1352,7 +1352,7 @@
 
 .tug-route-dot.is-live {
   background: var(--comp-pine-vivid);
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  box-shadow: 0 0 0 3px rgba(46, 125, 91, 0.18);
 }
 
 .tug-route-copy {
@@ -1557,7 +1557,7 @@
   padding: 3px;
   border-radius: 10px;
   border: 1px solid var(--comp-line);
-  background: #e9f0ed;
+  background: #e4e1d8;
 }
 
 .tug-companion-settings-root .tug-usage-periods .button.small {
@@ -1569,9 +1569,9 @@
 
 .tug-companion-settings-root .tug-usage-periods .button.primary {
   background: var(--comp-surface);
-  border-color: rgba(14, 124, 92, 0.16);
+  border-color: rgba(31, 41, 51, 0.16);
   color: var(--comp-pine-deep);
-  box-shadow: 0 1px 3px rgba(20, 28, 26, 0.08);
+  box-shadow: 0 1px 3px rgba(22, 27, 34, 0.08);
 }
 
 .tug-companion-settings-root .tug-usage-periods .button.primary:hover:not(:disabled) {
@@ -1598,7 +1598,7 @@
 }
 
 .tug-usage-kpi.is-primary {
-  background: linear-gradient(155deg, #eef9f4 0%, #ffffff 100%);
+  background: linear-gradient(155deg, #f4f3ee 0%, #fcfcf9 100%);
   border-color: var(--comp-pine-line);
 }
 
@@ -1609,7 +1609,7 @@
   left: 0;
   right: 0;
   height: 2.5px;
-  background: linear-gradient(90deg, var(--comp-pine) 0%, var(--comp-pine-vivid) 100%);
+  background: linear-gradient(90deg, #5b6570 0%, #1f2933 100%);
 }
 
 .tug-usage-kpi-label {
@@ -1770,7 +1770,7 @@
 }
 
 .tug-usage-table tbody tr:hover td {
-  background: #f8fbfa;
+  background: #f5f4ef;
 }
 
 .tug-usage-table tbody tr:last-child td {
@@ -1829,7 +1829,7 @@
 }
 
 .tug-companion-settings-root .api-memory-item.is-pinned {
-  background: linear-gradient(135deg, #effaf5 0%, #f9fdfb 100%);
+  background: linear-gradient(135deg, #f3f2ec 0%, #fcfcf9 100%);
   border-color: var(--comp-pine-line);
   border-left: 3px solid var(--comp-pine);
 }
@@ -1867,7 +1867,7 @@
 
 .tug-companion-settings-root .api-memory-chip.is-pin {
   color: var(--comp-pine-deep);
-  background: #d7f3e6;
+  background: #dfdcd3;
   font-weight: 600;
 }
 
@@ -1939,8 +1939,8 @@
   gap: 5px;
   padding: 10px 6px 8px;
   border-radius: 12px;
-  border: 1px solid rgba(235, 145, 45, 0.2);
-  background: linear-gradient(155deg, #fff9ee 0%, #f1fbf6 100%);
+  border: 1px solid var(--comp-line);
+  background: linear-gradient(155deg, #fcfcf9 0%, #f0efe9 100%);
   transition: transform 0.16s var(--comp-ease), box-shadow 0.16s var(--comp-ease);
 }
 
@@ -1968,8 +1968,8 @@
   gap: 10px 12px;
   padding: 11px 13px;
   border-radius: 11px;
-  border: 1px dashed rgba(14, 124, 92, 0.3);
-  background: linear-gradient(135deg, #f5fbf8 0%, #fafcfb 100%);
+  border: 1px dashed rgba(31, 41, 51, 0.26);
+  background: linear-gradient(135deg, #f4f3ee 0%, #fcfcf9 100%);
 }
 
 .tug-companion-settings-root .api-sticker-upload-emotion {
@@ -1992,7 +1992,7 @@
   width: 16px;
   height: 16px;
   margin: 0;
-  border: 1.5px solid #bcc9c4;
+  border: 1.5px solid #b5bcc4;
   border-radius: 5px;
   background-color: var(--comp-surface);
   background-repeat: no-repeat;
@@ -2026,7 +2026,7 @@
 }
 
 .tug-companion-settings-root .api-sticker-custom-item.is-pinned {
-  background: linear-gradient(135deg, #effaf5 0%, #f9fdfb 100%);
+  background: linear-gradient(135deg, #f3f2ec 0%, #fcfcf9 100%);
   border-color: var(--comp-pine-line);
 }
 
@@ -2312,9 +2312,9 @@
 .tug-model-pick-chip {
   padding: 3px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(20, 28, 26, 0.14);
-  background: #ffffff;
-  color: #33433f;
+  border: 1px solid rgba(31, 41, 51, 0.16);
+  background: var(--comp-surface);
+  color: var(--comp-ink-2);
   font-family: var(--comp-mono, ui-monospace, monospace);
   font-size: 11px;
   font-weight: 500;
@@ -2324,14 +2324,14 @@
 }
 
 .tug-model-pick-chip:hover:not(:disabled) {
-  border-color: #0e7c5c;
-  background: #ebf7f2;
-  color: #095f46;
+  border-color: var(--comp-pine-deep);
+  background: var(--comp-pine-soft);
+  color: var(--comp-pine-deep);
 }
 
 .tug-model-pick-chip.is-active {
-  border-color: #0e7c5c;
-  background: #0e7c5c;
+  border-color: var(--comp-pine-deep);
+  background: var(--comp-pine);
   color: #ffffff;
 }
 
@@ -2376,7 +2376,7 @@
 }
 
 .tug-test-status.is-success {
-  color: #0e7c5c;
+  color: #225f45;
   font-weight: 500;
 }
 
@@ -2426,7 +2426,7 @@
 }
 
 #apiFastApplyBtn.is-dirty {
-  box-shadow: 0 0 0 2px rgba(14, 124, 92, 0.25);
+  box-shadow: 0 0 0 2px rgba(31, 41, 51, 0.22);
 }
 
 /* 手写白板独立设置弹窗 */
@@ -2440,15 +2440,15 @@
   gap: 10px;
   padding: 14px 16px;
   border-radius: 13px;
-  background: var(--comp-surface, #ffffff);
-  border: 1px solid var(--comp-line, rgba(20, 28, 26, 0.09));
+  background: var(--comp-surface, #fcfcf9);
+  border: 1px solid var(--comp-line, rgba(31, 41, 51, 0.085));
 }
 
 .tug-wb-set-card h3 {
   margin: 0;
   font-size: 13.5px;
   font-weight: 700;
-  color: var(--comp-ink, #141c1a);
+  color: var(--comp-ink, #1f2933);
 }
 
 .tug-wb-set-row {
@@ -2457,7 +2457,7 @@
   justify-content: space-between;
   gap: 12px;
   padding-top: 8px;
-  border-top: 1px solid rgba(20, 28, 26, 0.06);
+  border-top: 1px solid rgba(31, 41, 51, 0.07);
 }
 
 .tug-wb-set-row:first-of-type {
@@ -2472,7 +2472,7 @@
 .tug-wb-set-row.is-switch input[type="checkbox"] {
   width: 34px;
   height: 20px;
-  accent-color: #0e7c5c;
+  accent-color: #26313b;
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -2488,12 +2488,12 @@
 .tug-wb-set-meta strong {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--comp-ink, #141c1a);
+  color: var(--comp-ink, #1f2933);
 }
 
 .tug-wb-set-meta small {
   font-size: 11.5px;
-  color: var(--comp-muted, #5a6c66);
+  color: var(--comp-muted, #5b6570);
   line-height: 1.4;
 }
 
@@ -2503,8 +2503,8 @@
   gap: 3px;
   padding: 2px;
   border-radius: 9px;
-  background: #f1f5f9;
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #e4e1d8;
+  border: 1px solid rgba(31, 41, 51, 0.08);
   flex-shrink: 0;
 }
 
@@ -2513,7 +2513,7 @@
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: #475569;
+  color: #5b6570;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
@@ -2521,10 +2521,10 @@
 }
 
 .tug-wb-set-pill.is-active {
-  background: #ffffff;
-  color: #095f46;
+  background: #fcfcf9;
+  color: #1f2933;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(22, 27, 34, 0.10);
 }
 
 .tug-wb-set-actions {
