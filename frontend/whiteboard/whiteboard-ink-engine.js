@@ -7199,7 +7199,7 @@
     }
 
     function convertAbsBars(expr) {
-      let s = String(expr || '');
+      const s = String(expr || '');
       if (!s.includes('|')) return s;
       const out = [];
       let openCount = 0;
@@ -7448,7 +7448,7 @@
       }
 
       function parsePower() {
-        let base = parsePrimary();
+        const base = parsePrimary();
         if (peek() && peek().type === 'op' && peek().value === '^') {
           consume();
           const exp = parseUnary();
