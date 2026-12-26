@@ -209,9 +209,9 @@ test("白板元素列表缓存：重复读取复用，增删与重排后失效",
 
 test("书写过程复用 pointerdown 测得的舞台矩形，抬笔/取消/窗口缩放后失效", () => {
   const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
-  assert.match(wbJs, /tracker\.rect = els\.canvasStage\.getBoundingClientRect\(\)/);
-  assert.match(wbJs, /const rect = tracker\.rect \|\| els\.canvasStage\.getBoundingClientRect\(\)/);
-  assert.match(wbJs, /const rect = state\.gestureTracker\?\.rect \|\| els\.canvasStage\.getBoundingClientRect\(\)/);
-  assert.match(wbJs, /tracker\.rect = null;/);
-  assert.match(wbJs, /window\.addEventListener\('resize', \(\) => \{ tracker\.rect = null; \}/);
+  assert.match(wbJs, /state\.stagePointerRect = els\.canvasStage\.getBoundingClientRect\(\)/);
+  assert.match(wbJs, /const rect = state\.stagePointerRect \|\| els\.canvasStage\.getBoundingClientRect\(\)/);
+  assert.match(wbJs, /window\.addEventListener\('pointercancel'[\s\S]{0,160}state\.stagePointerRect = null;/);
+  assert.match(wbJs, /window\.addEventListener\('pointerup'[\s\S]{0,200}state\.stagePointerRect = null;/);
+  assert.match(wbJs, /window\.addEventListener\('resize',\s*\(\)\s*=>\s*\{\s*state\.stagePointerRect = null;/);
 });

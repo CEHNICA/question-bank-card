@@ -140,6 +140,107 @@ _FALLBACK_STICKERS_JS_STUB = """/* Open-source graceful no-op stub when propriet
 
 _FALLBACK_COMPANION_SETTINGS_CSS_STUB = "/* Companion plugin settings styles are provided by tiyouju-companion. */\n"
 
+_FALLBACK_COMPANION_UI_CSS_STUB = """/* Fallback card styles when Companion Sidecar is outdated and lacks whiteboard-companion-ui.css. */
+.wb-companion-upgrade-card {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 24px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  background: var(--wb-rail, #f4f3ee);
+  color: var(--wb-ink, #1f2933);
+}
+.wb-companion-upgrade-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.wb-companion-upgrade-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--wb-muted, #5b6570);
+}
+.wb-companion-upgrade-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+"""
+
+_FALLBACK_COMPANION_UI_JS_STUB = """/* Open-source graceful fallback stub when Companion Sidecar is not installed or outdated (<= v3.9.4). */
+((root) => {
+  'use strict';
+  let mountedHost = null;
+  function unmount() {
+    if (mountedHost && mountedHost.mountEl) {
+      mountedHost.mountEl.replaceChildren();
+    }
+    mountedHost = null;
+  }
+  function mount(host) {
+    unmount();
+    if (!host || !host.mountEl || typeof document === 'undefined') return { unmount };
+    mountedHost = host;
+    const card = document.createElement('section');
+    card.id = 'wbCompanionPanel';
+    card.className = 'wb-companion wb-companion-upgrade-card';
+    const title = document.createElement('h3');
+    title.textContent = '需要更新「白板伴学助手」插件';
+    const desc = document.createElement('p');
+    desc.textContent =
+      '当前本机伴学插件版本较旧，尚未内置独立白板伴学界面。更新伴学插件至最新版后将自动热加载完整伴学侧栏。';
+    const actions = document.createElement('div');
+    actions.className = 'wb-companion-upgrade-actions';
+    const pluginsApi = root && root.TugPlugins;
+    if (pluginsApi && typeof pluginsApi.updatePluginOnline === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-btn is-sm is-active';
+      btn.textContent = '一键更新伴学插件';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = '正在更新伴学插件…';
+        try {
+          await pluginsApi.updatePluginOnline('tiyouju-companion', '白板伴学助手');
+          if (typeof host.reloadCompanionPlugin === 'function') {
+            await host.reloadCompanionPlugin();
+          }
+        } catch (err) {
+          desc.textContent = (err && err.message) || '在线更新失败，请前往「设置 → 扩展」手动更新。';
+          btn.disabled = false;
+          btn.textContent = '重试更新';
+        }
+      });
+      actions.appendChild(btn);
+    }
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'wb-btn is-sm';
+    closeBtn.textContent = '收起';
+    closeBtn.addEventListener('click', () => {
+      if (typeof host.setPanelOpen === 'function') host.setPanelOpen(false);
+    });
+    actions.appendChild(closeBtn);
+    card.append(title, desc, actions);
+    host.mountEl.replaceChildren(card);
+    return { unmount };
+  }
+  const api = Object.freeze({
+    __stub: true,
+    version: 2,
+    mount,
+    unmount,
+    __dispose: unmount,
+  });
+  if (root && typeof root === 'object') root.TiyoujuCompanionWhiteboardUI = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+"""
+
 _FALLBACK_COMPANION_SETTINGS_JS_STUB = """/* Open-source graceful fallback stub when proprietary Companion Sidecar is not installed or outdated. */
 ((root) => {
   'use strict';
@@ -549,6 +650,10 @@ def unavailable_js_stub(asset_name: str) -> tuple[bytes, str] | None:
         return _FALLBACK_COMPANION_SETTINGS_JS_STUB.encode("utf-8"), "application/javascript; charset=utf-8"
     if asset_name == "companion-plugin-settings.css":
         return _FALLBACK_COMPANION_SETTINGS_CSS_STUB.encode("utf-8"), "text/css; charset=utf-8"
+    if asset_name == "whiteboard-companion-ui.js":
+        return _FALLBACK_COMPANION_UI_JS_STUB.encode("utf-8"), "application/javascript; charset=utf-8"
+    if asset_name == "whiteboard-companion-ui.css":
+        return _FALLBACK_COMPANION_UI_CSS_STUB.encode("utf-8"), "text/css; charset=utf-8"
     return None
 
 

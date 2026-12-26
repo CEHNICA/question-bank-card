@@ -1235,7 +1235,6 @@ from .system_views import (  # noqa: F401
     startup_hint_styles,
     styles,
     ui_bridge_script,
-    whiteboard_avatar_asset,
 )
 
 # ---------------------------------------------------------------- 状态

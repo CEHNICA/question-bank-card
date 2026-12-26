@@ -84,6 +84,38 @@ class _MockSidecarServer:
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if self.path == "/v1/assets/whiteboard-companion-ui.js":
+                    body = b"window.TiyoujuCompanionWhiteboardUI = { version: 2, fromSidecar: true };"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/v1/assets/whiteboard-companion-ui.css":
+                    body = b".wb-companion { --from-sidecar: 1; }\n"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/css; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path in {
+                    "/v1/assets/avatars/gentle.webp",
+                    "/v1/assets/avatars/lively.webp",
+                    "/v1/assets/avatars/mentor.webp",
+                    "/v1/assets/avatars/minimal.webp",
+                }:
+                    body = b"RIFF" + b"\x00" * 2100
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/webp")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path == "/v1/assets/monitor.html":
                     self._send_json(404, {"ok": False, "error": "asset_not_found"})
                     return
@@ -276,8 +308,9 @@ class WhiteboardTests(TestCase):
         html = page.content.decode("utf-8")
         self.assertIn("js-draw.bundle.js", html)
         self.assertIn("whiteboard.js", html)
-        self.assertIn("whiteboard-companion.js", html)
-        self.assertIn("wbCompanionPanel", html)
+        self.assertIn("wbCompanionMount", html)
+        self.assertNotIn("whiteboard-companion.js", html)
+        self.assertNotIn("wbCompanionPanel", html)
 
         wb_js_resp = self.client.get("/whiteboard.js")
         self.assertEqual(wb_js_resp.status_code, 200)
@@ -465,6 +498,18 @@ class WhiteboardTests(TestCase):
         self.assertEqual(stk_stub.get("Cache-Control"), "no-store")
         self.assertIn("WhiteboardStickers", stk_stub.content.decode("utf-8"))
 
+        ui_js_stub = self.client.get("/whiteboard-companion-ui.js")
+        self.assertEqual(ui_js_stub.status_code, 200)
+        self.assertEqual(ui_js_stub.get("Cache-Control"), "no-store")
+        self.assertIn("TiyoujuCompanionWhiteboardUI", ui_js_stub.content.decode("utf-8"))
+        self.assertIn("__stub: true", ui_js_stub.content.decode("utf-8"))
+
+        ui_css_stub = self.client.get("/whiteboard-companion-ui.css")
+        self.assertEqual(ui_css_stub.status_code, 200)
+        self.assertIn("wb-companion-upgrade-card", ui_css_stub.content.decode("utf-8"))
+
+        self.assertEqual(self.client.get("/whiteboard/avatars/gentle.webp?v=1").status_code, 404)
+
         # Monitor pages & endpoints stay 404
         self.assertEqual(self.client.get("/whiteboard/monitor").status_code, 404)
         self.assertEqual(self.client.get("/api/whiteboards/companion/monitor").status_code, 404)
@@ -497,6 +542,12 @@ class WhiteboardTests(TestCase):
         js_asset = self.client.get("/whiteboard-companion.js")
         self.assertEqual(js_asset.status_code, 200)
         self.assertIn("fromSidecar", js_asset.content.decode("utf-8"))
+        ui_js_asset = self.client.get("/whiteboard-companion-ui.js")
+        self.assertEqual(ui_js_asset.status_code, 200)
+        self.assertIn("fromSidecar", ui_js_asset.content.decode("utf-8"))
+        ui_css_asset = self.client.get("/whiteboard-companion-ui.css")
+        self.assertEqual(ui_css_asset.status_code, 200)
+        self.assertIn("--from-sidecar", ui_css_asset.content.decode("utf-8"))
         self.assertEqual(self.client.get("/whiteboard/monitor").status_code, 404)
 
         # 2. Prethink merges _prethink_patch atomically without leaking internal key to browser
@@ -563,10 +614,14 @@ class WhiteboardTests(TestCase):
         self.assertEqual(del_resp.json()["usage"]["all_time"]["total_tokens"], 0)
 
     def test_whiteboard_preset_avatar_assets_served(self) -> None:
+        mock_srv = _MockSidecarServer()
+        self.addCleanup(mock_srv.close)
+        companion_client.set_override_endpoint(mock_srv.url, mock_srv.expected_token)
+
         for name in ("gentle", "lively", "mentor", "minimal"):
             resp = self.client.get(f"/whiteboard/avatars/{name}.webp?v=1")
             try:
-                self.assertEqual(resp.status_code, 200, f"{name}.webp should be served")
+                self.assertEqual(resp.status_code, 200, f"{name}.webp should be proxied from Sidecar")
                 self.assertEqual(resp["Content-Type"], "image/webp")
                 self.assertIn("immutable", resp["Cache-Control"])
                 payload = b"".join(resp.streaming_content) if getattr(resp, "streaming", False) else resp.content

@@ -859,6 +859,9 @@ class LanGatewayTests(LanStateTestCase, TestCase):
             "/whiteboard-monitor.js",
             "/whiteboard-monitor.css",
             "/static/companion-plugin-settings.js",
+            "/whiteboard-companion-ui.js",
+            "/whiteboard-companion-ui.css",
+            "/whiteboard/avatars/gentle.webp",
         ):
             self.assertEqual(self.lan("get", blocked_asset).status_code, 403)
 

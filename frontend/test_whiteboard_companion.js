@@ -19,63 +19,77 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
     assert.ok(wbHtml.includes("/vendor/js-draw/js-draw.bundle.js"), "白板页必须加载本地离线 js-draw");
-    assert.ok(wbHtml.includes("/whiteboard-companion.js"), "白板页应加载 Sidecar 伴学脚本入口");
-    assert.ok(wbHtml.includes('id="wbCompanionPanel"'), "白板页必须包含右侧伴学面板");
+    assert.ok(!wbHtml.includes("/whiteboard-companion.js"), "白板静态页不应默认预加载闭源伴学脚本");
+    assert.ok(wbHtml.includes('id="wbCompanionMount"'), "白板页必须包含零占位伴学动态挂载槽");
+    assert.ok(!wbHtml.includes('id="wbCompanionPanel"'), "伴学右侧栏 HTML 应由闭源插件按需挂载");
     assert.ok(wbHtml.includes('id="wbPinLayer"'), "白板页应包含空间微锚点层");
     assert.ok(wbHtml.includes('id="wbTooltip"'), "白板页应包含全局防裁切 Tooltip 容器");
     assert.ok(wbJs.includes("placeQuestionCardOnCanvas"), "打开题目白板应支持直接将题卡放入画布");
     assert.ok(wbJs.includes("renderQuestionCardImage"), "题卡嵌入应使用 KaTeX 与配图高保真栅格化");
+    assert.ok(wbJs.includes("loadCompanionWhiteboardPlugin"), "白板宿主应按需懒加载伴学侧栏 UI");
   });
 
   it("2. 顶部控制条去除冗余双绿点，仅在异常或伴学折叠提醒时轻量露点", () => {
     const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
-    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
 
     assert.match(html, /id="wbToggleCompanionBtn"[\s\S]*?<svg class="wb-companion-icon"[\s\S]*?id="wbTopCompanionDot"[^>]*wb-companion-corner-dot/);
     assert.match(css, /\.wb-save-dot:not\(\.is-dirty\):not\(\.is-error\)\s*\{\s*display:\s*none;/);
     assert.match(css, /\.wb-companion-corner-dot\s*\{\s*display:\s*none;/);
-
-    const fnStart = js.indexOf("function setCompanionDots(");
-    assert.ok(fnStart >= 0, "应存在 setCompanionDots");
-    const fnEnd = js.indexOf("\n  }", fnStart) + 4;
-    const fnCode = js.slice(fnStart, fnEnd);
-    const companionDot = { className: "" };
-    const topCompanionDot = { className: "" };
-    vm.runInNewContext(`${fnCode}\nsetCompanionDots('is-watching');`, {
-      els: { companionDot, topCompanionDot },
-    });
-    assert.equal(companionDot.className, "wb-status-dot is-watching");
-    assert.equal(topCompanionDot.className, "wb-status-dot is-watching wb-companion-corner-dot");
   });
 
-  it("3. 白板 HTML/CSS/JS 已折叠点拨菜单并加入「我做完了」、进门打招呼与优雅降级", () => {
-    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
-    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+  it("3. 宿主白板暴露标准 TugWhiteboardHost v2 协议，并在旧版 Sidecar 缺侧栏包时渲染优雅升级提示", () => {
     const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-
-    assert.match(html, /id="wbDoneCheckBtn"/);
-    assert.match(html, /我做完了/);
-    assert.match(html, /id="wbToolsToggleBtn"/);
-    assert.match(html, /id="wbToolsPopover"/);
-    assert.match(
-      html,
-      /class="wb-composer-left"[\s\S]*?id="wbDoneCheckBtn"[\s\S]*?<\/button>\s*<button id="wbManualCheckBtn"[\s\S]*?看一眼画布[\s\S]*?<\/button>\s*<button id="wbToolsToggleBtn"[^>]*is-icon-only[\s\S]*?wb-tools-chevron[\s\S]*?<\/button>\s*<\/div>/,
-      "「看一眼画布」应单独摘出并位于箭头展开按钮左侧，展开按钮仅保留上下箭头不显示「点拨」文字",
-    );
-    const toolsTriggerMatch = html.match(/<button id="wbToolsToggleBtn"[\s\S]*?<\/button>/);
-    assert.ok(toolsTriggerMatch, "应能定位展开菜单按钮");
-    assert.doesNotMatch(toolsTriggerMatch[0], />点拨</, "展开菜单按钮不应再显示「点拨」二字");
-    const popoverMatch = html.match(/<div id="wbToolsPopover"[\s\S]*?<\/div>\s*<!-- 快捷键与手势速查弹窗/);
-    assert.ok(popoverMatch, "应能定位点拨折叠菜单");
-    assert.doesNotMatch(popoverMatch[0], /id="wbManualCheckBtn"/, "点拨折叠菜单内不应再重复包含「看一眼画布」");
-    assert.match(html, /id="wbMonitorLink"[^>]*hidden/);
-    assert.doesNotMatch(html, /class="wb-quick-strip"/);
-    assert.match(css, /\.wb-tools-popover\s*\{[\s\S]*?position:\s*fixed;/);
-    assert.match(css, /#wbManualCheckBtn:focus-visible/);
-    assert.match(js, /function scheduleBoardGreeting/);
-    assert.match(js, /trigger:\s*'done_check'/);
+    assert.match(js, /function buildTugWhiteboardHost\(/);
+    assert.match(js, /version:\s*2\b/);
+    assert.match(js, /reloadCompanionPlugin:\s*\(\)\s*=>\s*handleCompanionHotInstalled\(\)/);
     assert.match(js, /engine_installed === false/);
+
+    // 真实执行后端旧版 Sidecar 降级桩 _FALLBACK_COMPANION_UI_JS_STUB，验证挂载与卸载零崩溃
+    const py = fs.readFileSync(
+      path.join(__dirname, "..", "backend", "core", "companion_client.py"),
+      "utf8",
+    );
+    const match = py.match(/_FALLBACK_COMPANION_UI_JS_STUB\s*=\s*"""([\s\S]*?)"""/);
+    assert.ok(match, "应找到 _FALLBACK_COMPANION_UI_JS_STUB");
+
+    let mountedNodes = [];
+    let closedCalled = 0;
+    const fakeEl = (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: "",
+      className: "",
+      textContent: "",
+      disabled: false,
+      children: [],
+      listeners: {},
+      append(...items) { this.children.push(...items); },
+      appendChild(item) { this.children.push(item); return item; },
+      replaceChildren(...items) { this.children = [...items]; },
+      addEventListener(name, fn) { this.listeners[name] = fn; },
+    });
+    const mountEl = {
+      replaceChildren(...items) { mountedNodes = [...items]; },
+    };
+    const sandbox = {
+      window: { TugPlugins: { updatePluginOnline: async () => {} } },
+      document: { createElement: fakeEl },
+      Object,
+    };
+    sandbox.globalThis = sandbox.window;
+    vm.runInNewContext(match[1], sandbox);
+
+    const stubApi = sandbox.window.TiyoujuCompanionWhiteboardUI;
+    assert.equal(stubApi.__stub, true);
+    assert.equal(stubApi.version, 2);
+    stubApi.mount({ mountEl, setPanelOpen: (v) => { if (v === false) closedCalled += 1; } });
+    assert.equal(mountedNodes.length, 1);
+    assert.match(mountedNodes[0].className, /wb-companion-upgrade-card/);
+    const closeBtn = mountedNodes[0].children[2].children[1];
+    closeBtn.listeners.click();
+    assert.equal(closedCalled, 1);
+    stubApi.unmount();
+    assert.equal(mountedNodes.length, 0);
   });
 
   it("4. 新增笔迹空间增量与误触噪点过滤：区分题干左/中/右新增笔迹，不被 1.6px 误触小点带偏", () => {
@@ -111,25 +125,12 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(res.new_strokes_summary, /本次新增 2 笔.*题干左侧/);
   });
 
-  it("5. 折叠菜单在极矮视口下 maxHeight 夹紧不遮挡按钮，且支持键盘导航", () => {
+  it("5. 宿主画布快照向插件开放全板采集与动态加载防 FOUC 样式等待", () => {
     const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
-    const posSrc = functionSource(js, "computeUpwardPopoverPosition");
-    assert.ok(posSrc, "应存在 computeUpwardPopoverPosition");
-
-    const ctx = { Math, Number };
-    vm.runInNewContext(posSrc, ctx);
-
-    const pCramped = ctx.computeUpwardPopoverPosition(
-      { left: 900, top: 180, bottom: 208 },
-      { width: 204, height: 260 },
-      { width: 1000, height: 260 },
-    );
-    assert.equal(pCramped.placement, "top");
-    assert.ok(pCramped.maxHeight <= 166);
-    assert.ok(pCramped.top + pCramped.maxHeight <= 180 - 6);
-    assert.match(js, /captured_full_board/);
-    assert.match(css, /#wbDoneCheckBtn:focus-visible/);
+    assert.match(js, /capturedFullBoard/);
+    assert.match(js, /function loadDynamicStylesheet\(id, href\)/);
+    assert.match(js, /\/whiteboard-companion-ui\.css\?v=/);
+    assert.match(js, /\/whiteboard-companion-ui\.js\?v=/);
   });
 
   it("6. 未安装伴学插件时降级 stub 与隐藏规则完整，不会阻断白板载入题目", () => {
@@ -339,26 +340,14 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(wbJs, /evt\.altKey && !evt\.shiftKey && evt\.key === 'ArrowDown'/, "白板连续做题应兼容 Ctrl+Alt+↓ 翻题");
   });
 
-  it("10. 自动巡检静默接力、社交感官透传与 knock 决策尊重：不覆写 8s 激进停顿，开场白不误启排程", () => {
+  it("10. 宿主通过事件总线向伴学插件透传笔迹、切板与载入事件，且未装伴学时零额外轮询", () => {
     const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-    assert.match(wbJs, /const isSilentAuto = isAuto && trigger !== 'auto_greeting';/, "应区分静默自动巡检与进门打招呼");
-    assert.match(
-      wbJs,
-      /if \(trigger !== 'auto_greeting' && state\.monitor && typeof state\.monitor\.applyAgentSchedule === 'function'\)/,
-      "auto_greeting 不得提前启动自动巡检倒计时",
-    );
-    assert.match(wbJs, /if \(isSilentAuto && shouldHandoff\)/, "静默自动巡检转慢脑时不得先弹出展开的过渡气泡");
-    assert.match(wbJs, /fast_reply:\s*isSilentAuto \? '' : fastSummary/, "静默接力时不把未展示的过渡话传给慢脑");
-    assert.match(wbJs, /function collectCompanionSocialContext/, "应向伴学引擎透传客观桌边社交实况");
-    assert.match(wbJs, /social_context:\s*socialContext/, "快慢脑请求均应透传 social_context");
-    assert.match(wbJs, /knock:\s*typeof res\.knock === 'boolean' \? res\.knock : undefined/, "快脑应透传模型 knock 折叠决策");
-    assert.match(wbJs, /knock:\s*typeof deepRes\.knock === 'boolean' \? deepRes\.knock : undefined/, "慢脑应透传模型 knock 折叠决策");
+    assert.match(wbJs, /emitCompanionEvent\('ink',/);
+    assert.match(wbJs, /emitCompanionEvent\('board-before-switch',/);
+    assert.match(wbJs, /emitCompanionEvent\('board-hydrate-reset',/);
+    assert.match(wbJs, /emitCompanionEvent\('board-loaded',/);
+    assert.match(wbJs, /emitCompanionEvent\('pin-detail',/);
     assert.doesNotMatch(wbJs, /pauseAfterWriteMs:\s*8_000/, "前端不得再用 8s 激进覆盖伴学默认感官采样");
-    assert.match(
-      wbJs,
-      /if \(isSilentAuto && !deepRes\.should_speak && \(deepAction === 'stay_silent' \|\| deepAction === 'quiet_nod'\)\)/,
-      "静默自动巡检经慢脑核查无误后应安静退隐或仅轻点头",
-    );
   });
 
   it("11. 选择题括号作答区与选项附近落笔探测（0-Token 注意力引导）", () => {
@@ -391,20 +380,11 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(resOpt.answer_zone_detail, /选项 D/);
   });
 
-  it("12. 白板只保留随堂老师，允许自定义头像并支持离线回退", () => {
+  it("12. 伴学预设头像与人设文案已完全迁入闭源侧车仓，开源宿主无残留", () => {
     const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
     assert.doesNotMatch(html + js, /wbAvatarPresetGrid|wbPersonaPopover|活泼同桌|温柔学姐|沉稳名师|极简安静/);
-    assert.match(html, /id="wbPersonaPillText">随堂老师/);
-    assert.match(html, /id="wbUploadAvatarBtn"/);
-    assert.ok(fs.statSync(path.join(__dirname, "whiteboard/avatars/gentle.webp")).size > 2000);
-    const ctx = { state: {companionApi: {}}, PRESET_AVATAR_FALLBACK_DATA: {gentle: "data:image/webp;base64,AAA"} };
-    vm.runInNewContext([functionSource(js, "activeCustomAvatarUrl"), functionSource(js, "activeAvatarInfo")].join("\n"), ctx);
-    assert.equal(ctx.activeAvatarInfo().url, "/whiteboard/avatars/gentle.webp?v=1");
-    ctx.state.useInlinePresetAvatars = true;
-    assert.equal(ctx.activeAvatarInfo().url, ctx.PRESET_AVATAR_FALLBACK_DATA.gentle);
-    ctx.state.companionApi.avatar_url = "/api/whiteboards/companion/avatar/file?v=9";
-    assert.equal(ctx.activeAvatarInfo().url, ctx.state.companionApi.avatar_url);
+    assert.equal(fs.existsSync(path.join(__dirname, "whiteboard", "avatars")), false);
   });
 
   it("13. 文件夹右键支持「去白板做题」，白板兼容无 PageUp 键盘翻题并优化重开流畅度", () => {
@@ -441,76 +421,15 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(wbJs, /tiyouju_wb_pending_queue_v1/, "超过 50 题大文件夹应通过 sessionStorage 队列平滑接入白板");
   });
 
-  it("14. 双脑续说气泡永不撤回原话、打断不删气泡、真实原画布+后台诊断层双图与同行语境扩展", () => {
+  it("14. 双层视野（真实原画布 + 后台诊断层）与同行语境扩展保持完整", () => {
     const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-    const wbCss = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
 
-    // 1. 双脑接力：Stage 2 追加独立 deepTip (is_followup)，绝不覆写 fastTip；4 笔打断仅对后台自动巡检生效
-    assert.match(wbJs, /let deepTip = null;/, "Stage 2 应独立维护 deepTip 续说气泡");
-    assert.match(wbJs, /is_followup:\s*Boolean\(fastTip\)/, "慢脑续说气泡应标记 is_followup 并保留上一条桥接气泡");
-    assert.match(wbJs, /wb-deep-thinking-bubble/, "思考状态应在桥接气泡下方独立显示轻量思考气泡");
-    assert.match(wbJs, /state\.companionBusyIsAuto/, "4 笔自动打断应区分后台自动巡检与用户主动提问，避免放鸽子");
-    assert.match(wbCss, /\.wb-tip-row\.is-followup/, "CSS 应支持紧邻续说气泡紧凑排版");
-    assert.match(wbCss, /\.wb-mini-avatar\.is-spacer/, "续说气泡应隐藏重复头像占位对齐");
-
-    // 2. 双层视野：图 1 保留真实原画布，图 2 发送后台诊断层；去底图标题栏不再出现「朱砂橙」
-    assert.match(wbJs, /diagnostic_overlay_data_url:\s*diagnosticOverlaySnapshot/, "请求应透传全画布后台诊断层图");
+    // 1. 双层视野：图 1 保留真实原画布，图 2 发送后台诊断层；去底图标题栏不再出现「朱砂橙」
+    assert.match(wbJs, /diagnosticOverlayDataUrl/, "白板快照采集应提供全画布后台诊断层图");
     assert.match(wbJs, /clean_main_canvas:\s*true/, "应向伴学引擎声明图 1 为未改色真实原画布");
     assert.doesNotMatch(wbJs, /drawHeader\(topHeadY,\s*'[^']*朱砂橙/, "去底图顶栏不得出现容易被模型复读的「朱砂橙」字样");
 
-    // 3. 真实执行 abortPendingDeepThink：即使传入 removeStallTip: true，也绝不删除已有正文或用户消息的气泡
-    const abortSrc = functionSource(wbJs, "abortPendingDeepThink");
-    assert.ok(abortSrc, "应存在 abortPendingDeepThink");
-    let feedRendered = 0;
-    const abortCtx = {
-      Boolean,
-      String,
-      cancelAnimationFrame: () => {},
-      renderCompanionFeed: () => { feedRendered += 1; },
-      updateRhythmUI: () => {},
-      state: {
-        pendingUser: { seq: 1, text: "pending" },
-        fastAbortController: null,
-        deepAbortController: null,
-        streamRafId: null,
-        streamPendingTipId: "",
-        companionSeq: 1,
-        companionBusy: true,
-        companionBusyBrain: "deep",
-        companionBusyIsAuto: false,
-        activeThinkingCaption: "仔细帮你看看…",
-        monitor: { setInFlight: () => {} },
-        companionTips: [
-          {
-            id: "fast-1",
-            user_message: "我画布上写的什么式子",
-            suggestion: "好嘞，我仔细看看哈",
-            deepPending: true,
-            streaming: false,
-            thinkingCaption: "仔细帮你看看…",
-          },
-          {
-            id: "empty-shell",
-            user_message: "",
-            suggestion: "",
-            headline: "",
-            deepPending: false,
-            streaming: true,
-          },
-        ],
-      },
-    };
-    vm.runInNewContext(`${abortSrc}\nabortPendingDeepThink({ removeStallTip: true });`, abortCtx);
-    assert.equal(abortCtx.state.companionTips.length, 1, "仅应清理纯空白占位壳，绝不能撤回已有话语的气泡");
-    assert.equal(abortCtx.state.companionTips[0].id, "fast-1");
-    assert.equal(abortCtx.state.companionTips[0].suggestion, "好嘞，我仔细看看哈");
-    assert.equal(abortCtx.state.companionTips[0].user_message, "我画布上写的什么式子");
-    assert.equal(abortCtx.state.companionTips[0].deepPending, false);
-    assert.equal(abortCtx.state.companionTips[0].thinkingCaption, "");
-    assert.equal(abortCtx.state.companionBusyIsAuto, false);
-    assert.equal(feedRendered, 1);
-
-    // 4. 真实执行 expandSameLineFocusElements：聚焦末尾 -2 时自动带入同一行前面的 3[a(x+1)+b]，不带入下方无关行
+    // 2. 真实执行 expandSameLineFocusElements：聚焦末尾 -2 时自动带入同一行前面的 3[a(x+1)+b]，不带入下方无关行
     const expandSrc = functionSource(wbJs, "expandSameLineFocusElements");
     assert.ok(expandSrc, "应存在 expandSameLineFocusElements");
     const expandCtx = { Array, Boolean, Number, Math, Set, Infinity };

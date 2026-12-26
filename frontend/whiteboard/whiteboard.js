@@ -55,19 +55,6 @@
   const CARD_IMAGE_ONLY_WIDTH_MAX = 960;
   const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;
 
-  /* __PRESET_AVATAR_FALLBACK_START__ */
-  const PRESET_AVATAR_FALLBACK_DATA = {
-    gentle: "data:image/webp;base64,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",
-  };
-  /* __PRESET_AVATAR_FALLBACK_END__ */
-
-  const TEACHER_COPY = {
-    label: '随堂老师',
-    calmTitle: '先按你的思路写',
-    calmAuto: '有疑问时，可以圈出这一步问我。',
-    calmManual: '需要核对时，点「看一眼画布」或直接提问。',
-  };
-
   const INK_SWATCHES = [
     { hex: '#1c242b', name: '墨黑' },
     { hex: '#475569', name: '石墨' },
@@ -244,7 +231,6 @@
     sharedNodeByEndpoint: new Map(),
     selectedSharedNodeId: null,
     splitIgnorePairs: new Map(),
-    chatQuote: null,
     sliderPreviewRaf: 0,
     shapeDrag: {
       active: false,
@@ -334,63 +320,10 @@
     suppressCommandEvents: false,
     companionPluginActive: false,
     companionOpen: false,
-    companionApi: {
-      api_ready: false,
-      vision_ready: false,
-      supports_images: false,
-      stickers_enabled: false,
-      reason: '',
-      dual_mode: 'dual',
-      fast_mode: 'auto',
-      persona: 'custom',
-      persona_label: TEACHER_COPY.label,
-      custom_persona_name: '',
-      custom_persona_prompt: '',
-      fast_brain: { ready: false, model: '', provider: '', provider_label: '', mode_label: '' },
-      deep_brain: { ready: false, model: '', provider: '', provider_label: '', source_label: '' },
-    },
-    companionBusy: false,
-    companionBusyBrain: '',
-    companionBusyIsAuto: false,
-    companionSeq: 0,
-    companionTurnId: 0,
-    pendingUser: null,
-    chatAttachment: null, // { dataUrl, teachSticker, isAnimated, name }
-    fastAbortController: null,
-    deepAbortController: null,
-    deepStartedStrokeCount: 0,
-    streamRafId: null,
-    streamPendingTipId: '',
-    prethinkTimer: null,
-    prethinkAbortController: null,
-    greetingTimer: null,
-    greetedBoardIds: new Set(),
-    lastGreetingAt: 0,
-    lastUserActivityAt: 0,
-    unansweredGreetingCount: 0,
-    lastCompanionSpokenAt: 0,
-    strokesAtLastCompanionTip: null,
-    unansweredAutoTips: 0,
-    prethinkAttempts: new Set(),
-    tutorRoute: 'native',
-    codexConnected: null,
-    companionReviewRequested: false,
-    companionRetry: null,
-    lastSentStrokeSnapshot: null,
-    memoryInteractionEpoch: 0,
-    memoryDreamedEpoch: 0,
-    activeThinkingCaption: '',
-    activeStageLabel: '',
-    waitingStartedAt: 0,
-    brainSettings: null,
-    brainEngines: [],
-    intakeConfig: null,
-    intakeEngines: [],
-    intakeModels: {},
-    brainFastEditing: false,
-    brainSlowDirty: false,
-    brainBusy: false,
-    companionTips: [],
+    companionUiMounted: false,
+    companionUiInstance: null,
+    lastCompanionPluginVersion: '',
+    stagePointerRect: null,
     spatialPins: [],
     questionCardElement: null,
     questionCardRegions: [],
@@ -443,16 +376,6 @@
     suppressStrokeTelemetry: false,
     suppressPhotoOutsideClickUntil: 0,
     selectClickDown: null,
-    gestureTracker: {
-      pointerId: null,
-      points: [],
-      lastStroke: null,
-      pendingTimer: null,
-      lastTriggeredAt: 0,
-      askChipEl: null,
-      askChipTimer: null,
-    },
-    lastCheckedSnapshot: '',
     seenStrokeElements: new Set(),
     lastBatchStrokeElements: [],
     strokeMetaMap: new Map(),
@@ -463,14 +386,6 @@
     historyFrameTimer: null,
     ephemeralCues: [],
     ephemeralCueTimer: null,
-    quietNodText: '',
-    quietNodUntil: 0,
-    avatarMood: 'calm',
-    avatarMoodUntil: 0,
-    useInlinePresetAvatars: false,
-    solutionRevealed: false,
-    monitor: null,
-    tickTimer: null,
     toastTimer: null,
     embeddedKatexCssPromise: null,
     autoPlaceToken: 0,
@@ -677,223 +592,6 @@
     }
     if (cursor < raw.length) {
       parent.appendChild(document.createTextNode(raw.slice(cursor)));
-    }
-  }
-
-  /**
-   * 安全渲染随堂老师 Markdown + LaTeX 回复（纯 DOM 构建，支持标题/分段/列表/引用/独立公式块）。
-   */
-  function renderCompanionRichText(container, rawText) {
-    if (!container) return;
-    const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
-    if (!text) {
-      container.replaceChildren();
-      return;
-    }
-    if (!/(?:^|\n)(?:#{1,4}\s|[-*•]\s|\d+[.、)）]\s|>\s|---|\$\$|\\\[)|\*\*|`/.test(text)) {
-      renderMathText(container, text);
-      return;
-    }
-    container.replaceChildren();
-    container.classList.add('wb-md-body');
-
-    const blocks = [];
-    const blockMathRe = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]/g;
-    let cursor = 0;
-    let bm;
-    while ((bm = blockMathRe.exec(text)) !== null) {
-      if (bm.index > cursor) blocks.push({ type: 'text', value: text.slice(cursor, bm.index) });
-      blocks.push({ type: 'math', value: bm[0] });
-      cursor = bm.index + bm[0].length;
-    }
-    if (cursor < text.length) blocks.push({ type: 'text', value: text.slice(cursor) });
-
-    let activeList = null;
-    let activeListTag = '';
-    const flushList = () => {
-      activeList = null;
-      activeListTag = '';
-    };
-
-    for (const blk of blocks) {
-      if (blk.type === 'math') {
-        flushList();
-        const mathDiv = document.createElement('div');
-        mathDiv.className = 'wb-md-math-block';
-        renderMathText(mathDiv, blk.value);
-        container.appendChild(mathDiv);
-        continue;
-      }
-      const lines = blk.value.split('\n');
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) {
-          flushList();
-          continue;
-        }
-        if (/^-{3,}$/.test(line) || /^\*{3,}$/.test(line)) {
-          flushList();
-          container.appendChild(document.createElement('hr')).className = 'wb-md-hr';
-          continue;
-        }
-        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line);
-        if (headingMatch) {
-          flushList();
-          const hEl = document.createElement('div');
-          hEl.className = `wb-md-h wb-md-h${Math.min(4, headingMatch[1].length)}`;
-          appendInlineMarkdownMath(hEl, headingMatch[2]);
-          container.appendChild(hEl);
-          continue;
-        }
-        const quoteMatch = /^>\s*(.+)$/.exec(line);
-        if (quoteMatch) {
-          flushList();
-          const qEl = document.createElement('blockquote');
-          qEl.className = 'wb-md-quote';
-          appendInlineMarkdownMath(qEl, quoteMatch[1]);
-          container.appendChild(qEl);
-          continue;
-        }
-        const ulMatch = /^[-*•]\s+(.+)$/.exec(line);
-        if (ulMatch) {
-          if (activeListTag !== 'ul') {
-            activeList = document.createElement('ul');
-            activeList.className = 'wb-md-list';
-            activeListTag = 'ul';
-            container.appendChild(activeList);
-          }
-          const li = document.createElement('li');
-          appendInlineMarkdownMath(li, ulMatch[1]);
-          activeList.appendChild(li);
-          continue;
-        }
-        const olMatch = /^(\d+)[.、)）]\s+(.+)$/.exec(line);
-        if (olMatch) {
-          if (activeListTag !== 'ol') {
-            activeList = document.createElement('ol');
-            activeList.className = 'wb-md-list is-ordered';
-            activeListTag = 'ol';
-            container.appendChild(activeList);
-          }
-          const li = document.createElement('li');
-          appendInlineMarkdownMath(li, olMatch[2]);
-          activeList.appendChild(li);
-          continue;
-        }
-        flushList();
-        const p = document.createElement('p');
-        p.className = 'wb-md-p';
-        appendInlineMarkdownMath(p, line);
-        container.appendChild(p);
-      }
-    }
-  }
-
-  async function apiStreamCompanion(url, payload, { signal, onStart, onStage, onDelta, onThinking } = {}) {
-    const resp = await fetch(url, {
-      method: 'POST',
-      signal,
-      headers: {
-        'X-QB-Request': '1',
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream, application/json',
-      },
-      body: JSON.stringify({ ...payload, stream: true }),
-    });
-    const contentType = String(resp.headers.get('Content-Type') || '').toLowerCase();
-    if (!resp.ok) {
-      const errData = await resp.json().catch(() => ({}));
-      const err = new Error(errData.error || `请求失败（HTTP ${resp.status}）`);
-      err.status = resp.status;
-      err.payload = errData;
-      throw err;
-    }
-    if (!contentType.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
-      const data = await resp.json().catch(() => ({}));
-      if (data.ok === false) {
-        const err = new Error(data.error || '伴学请求失败');
-        err.payload = data;
-        throw err;
-      }
-      return data;
-    }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let finalPayload = null;
-    let streamError = null;
-
-    const handleBlock = (rawBlock) => {
-      const block = rawBlock.replace(/\r\n/g, '\n').trim();
-      if (!block) return;
-      let eventName = 'message';
-      const dataLines = [];
-      block.split('\n').forEach((line) => {
-        if (line.startsWith(':')) return;
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      });
-      if (dataLines.length === 0) return;
-      let obj = null;
-      try {
-        obj = JSON.parse(dataLines.join('\n'));
-      } catch (_) {
-        return;
-      }
-      if (eventName === 'start') {
-        if (typeof onStart === 'function') onStart(obj || {});
-      } else if (eventName === 'stage') {
-        if (typeof onStage === 'function') onStage(obj || {});
-      } else if (eventName === 'delta') {
-        const piece = typeof obj?.text === 'string' ? obj.text : '';
-        if (piece && typeof onDelta === 'function') onDelta(piece);
-      } else if (eventName === 'thinking') {
-        const cap = typeof obj?.caption === 'string' ? obj.caption : '';
-        if (cap && typeof onThinking === 'function') onThinking(cap);
-      } else if (eventName === 'done') {
-        finalPayload = obj;
-      } else if (eventName === 'error') {
-        streamError = new Error(obj?.error || '伴学流式回复中断');
-      }
-    };
-
-    try {
-      let reading = true;
-      while (reading) {
-        const { done, value } = await reader.read();
-        if (done) {
-          reading = false;
-          buffer += decoder.decode();
-        } else if (value) {
-          buffer += decoder.decode(value, { stream: true });
-        }
-        const normalized = buffer.replace(/\r\n/g, '\n');
-        const parts = normalized.split('\n\n');
-        buffer = parts.pop() || '';
-        parts.forEach(handleBlock);
-        if (streamError) throw streamError;
-      }
-      if (buffer.trim()) handleBlock(buffer);
-      if (streamError) throw streamError;
-      if (!finalPayload) {
-        throw new Error('伴学流式回复未收到完成信号');
-      }
-      if (finalPayload.ok === false) {
-        const err = new Error(finalPayload.error || '伴学分析未完成');
-        err.payload = finalPayload;
-        throw err;
-      }
-      return finalPayload;
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch (_) {
-        /* reader already released */
-      }
     }
   }
 
@@ -6891,47 +6589,26 @@
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
       const nowMs = Date.now();
-      state.lastUserActivityAt = nowMs;
-      state.unansweredGreetingCount = 0;
       const cmd = evt && evt.command;
       const isErase = Boolean(Erase && cmd instanceof Erase);
       const wasRedo = Boolean(archiveRuntime.nextCommandIsRedo);
       archiveRuntime.nextCommandIsRedo = false;
       archiveRecordBoardChange(wasRedo ? 'redo' : 'done', wasRedo ? {} : { erase_command: isErase });
+      let answerSlot = null;
       if (!state.suppressStrokeTelemetry) {
         syncStrokeTimeline({ now: nowMs });
         scheduleHistoryFrameCapture({ force: isErase });
-        if (state.monitor) {
-          if (isErase) {
-            state.monitor.recordErase();
-          } else {
-            const slotHit = detectLatestStrokeAnswerSlot();
-            state.monitor.recordStroke(
-              nowMs,
-              slotHit ? { answerZone: slotHit.zone, answerTarget: slotHit.target } : undefined,
-            );
-          }
+        if (!isErase) {
+          const slotHit = detectLatestStrokeAnswerSlot();
+          if (slotHit) answerSlot = { answerZone: slotHit.zone, answerTarget: slotHit.target };
         }
       }
-      // Barge-In 打断：仅后台静默自动巡检的慢脑推演期间，学生又连续落了 4 笔以上才静默取消过期巡检；
-      // 用户主动提问或点击按钮后即使继续写字也不中途“放鸽子”，且绝不删除已说出的气泡
-      if (
-        !state.suppressStrokeTelemetry &&
-        !isErase &&
-        state.companionBusy &&
-        state.companionBusyBrain === 'deep' &&
-        state.companionBusyIsAuto &&
-        state.monitor
-      ) {
-        const tel = typeof state.monitor.telemetry === 'function'
-          ? state.monitor.telemetry(nowMs)
-          : state.monitor.getTelemetry?.(nowMs);
-        const curStrokes = Number(tel?.stroke_count || 0);
-        if (curStrokes - state.deepStartedStrokeCount >= 4) {
-          abortPendingDeepThink({ removeStallTip: false });
-        }
-      }
-      updateRhythmUI();
+      emitCompanionEvent('ink', {
+        kind: isErase ? 'erase' : 'stroke',
+        nowMs,
+        suppressTelemetry: Boolean(state.suppressStrokeTelemetry),
+        answerSlot,
+      });
       scheduleAutoSave();
       if (state.activeTool === 'select') setTimeout(() => syncLassoMagicBar(), 30);
     });
@@ -6950,9 +6627,8 @@
       setSaveBadge('未保存…', 'dirty');
       syncStrokeTimeline({ now: Date.now() });
       scheduleHistoryFrameCapture({ force: true });
-      if (state.monitor) state.monitor.recordUndo();
       archiveRecordBoardChange('undo');
-      updateRhythmUI();
+      emitCompanionEvent('ink', { kind: 'undo', nowMs: Date.now(), suppressTelemetry: false });
       scheduleAutoSave();
       if (state.activeTool === 'select') setTimeout(() => syncLassoMagicBar(), 30);
     });
@@ -8310,40 +7986,6 @@
     };
   }
 
-  function shouldScheduleEntryGreeting({
-    boardId = '',
-    hasTips = false,
-    hasUserMessages = false,
-    strokeCount = 0,
-    lastGreetingAt = 0,
-    lastUserActivityAt = 0,
-    unansweredCount = 0,
-    nowMs = Date.now(),
-    persona = 'lively',
-    apiReady = true,
-    panelOpen = true,
-    alreadyGreetedBoard = false,
-  } = {}) {
-    if (!boardId || !apiReady || !panelOpen) return { allow: false, reason: 'unavailable' };
-    if (String(persona || 'lively') === 'minimal') return { allow: false, reason: 'minimal_persona' };
-    if (alreadyGreetedBoard || hasTips || hasUserMessages) return { allow: false, reason: 'already_present' };
-    if (Number(unansweredCount || 0) >= 2) return { allow: false, reason: 'unanswered_backoff' };
-    const lastGreet = Number(lastGreetingAt || 0);
-    const now = Number(nowMs || 0);
-    if (lastGreet > 0 && now >= lastGreet) {
-      const cooldownMs = Number(strokeCount || 0) > 0 ? 60_000 : 180_000;
-      const elapsed = now - lastGreet;
-      const hadUserReplyAfterGreet = Number(lastUserActivityAt || 0) > lastGreet && Number(unansweredCount || 0) === 0;
-      if (!hadUserReplyAfterGreet && elapsed < cooldownMs) {
-        return { allow: false, reason: 'cooldown' };
-      }
-      if (hadUserReplyAfterGreet && elapsed < 45_000) {
-        return { allow: false, reason: 'cooldown' };
-      }
-    }
-    return { allow: true, reason: 'ok' };
-  }
-
   function expandSameLineFocusElements(baseElements, allStrokeElements) {
     const base = Array.isArray(baseElements) ? baseElements.filter(Boolean) : [];
     const pool = Array.isArray(allStrokeElements) ? allStrokeElements.filter(Boolean) : [];
@@ -9420,13 +9062,7 @@
         detailBtn.className = 'wb-spot-pin-btn is-primary';
         detailBtn.textContent = '看详解';
         detailBtn.addEventListener('click', () => {
-          toggleCompanionPanel(true);
-          const match = state.companionTips.find((t) => t.id === pin.tipId);
-          if (match) {
-            match.collapsed = false;
-            match.dismissed = false;
-            renderCompanionFeed();
-          }
+          emitCompanionEvent('pin-detail', { tipId: pin.tipId });
         });
         actions.appendChild(detailBtn);
       }
@@ -12161,37 +11797,6 @@
     els.nextQuestionBtn.disabled = state.questionIndex >= total - 1;
   }
 
-  function canObserveBoard() {
-    return Boolean(state.tutorRoute !== 'codex' && !isLanDevice() &&
-      state.companionPluginActive && state.companionOpen && state.board &&
-      !document.hidden && state.monitor?.getMode?.() === 'restrained' &&
-      !state.monitor.isSnoozed?.() && !state.companionReviewRequested && !state.companionRetry);
-  }
-
-  function stopAutoObservation() {
-    cancelPendingGreeting();
-    cancelPendingPrethink();
-    clearGesturePending();
-    if (state.companionBusy && state.companionBusyIsAuto) abortPendingDeepThink({ silent: true });
-  }
-
-  function triggerSilentDream(trigger = 'idle', boardIdOverride = '') {
-    if (!canObserveBoard()) return;
-    const targetBoardId = boardIdOverride || state.board?.id || '';
-    if (!targetBoardId) return;
-    if (state.memoryInteractionEpoch <= state.memoryDreamedEpoch) return;
-    if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
-    state.memoryDreamedEpoch = state.memoryInteractionEpoch;
-    void fetch('/api/whiteboards/companion/memory/dream', {
-      method: 'POST',
-      keepalive: trigger === 'switch_board',
-      headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trigger, board_id: targetBoardId, force: false }),
-    }).catch(() => {
-      /* 后台静默记忆整合失败绝不打扰正常做题 */
-    });
-  }
-
   function cacheBeforeServer(read, server) {
     // A successful server read can skip a slow IDB transaction. On failure
     // still let the local snapshot render before reporting the sync error.
@@ -12202,15 +11807,11 @@
     const isSwitch = Boolean(state.board?.id);
     if (isSwitch) wbPerf.resetForSwitch();
     if (state.board?.id && state.board.id !== boardId) {
-      // P1.4 切题防串台：离开旧白板第一时刻即中止旧题在途伴学流并通知后端掐断上游请求
-      abortPendingDeepThink({ removeStallTip: true, silent: true });
+      emitCompanionEvent('board-before-switch', { fromBoardId: state.board.id, toBoardId: boardId });
     }
     const loadToken = (state.boardLoadToken += 1);
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
-    if (state.board?.id && state.board.id !== boardId) {
-      triggerSilentDream('switch_board', state.board.id);
-    }
     // #95 D: 脏保存改后台异步落盘，绝不串联阻塞新画板打开
     if (state.dirty) flushDirtyBoardInBackground();
     if (loadToken !== state.boardLoadToken) return;
@@ -12270,7 +11871,7 @@
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
     if (state.board?.id) {
-      triggerSilentDream('switch_board', state.board.id);
+      emitCompanionEvent('board-before-switch', { fromBoardId: state.board.id, toBoardId: '' });
     }
     // #95 D: 脏保存后台异步执行，不阻断新板打开
     if (state.dirty) flushDirtyBoardInBackground();
@@ -12347,117 +11948,6 @@
     await hydrateBoard(freshBoard);
   }
 
-  function cancelPendingPrethink() {
-    clearTimeout(state.prethinkTimer);
-    state.prethinkTimer = null;
-    if (state.prethinkAbortController) {
-      try {
-        state.prethinkAbortController.abort();
-      } catch (_) {
-        /* ignore abort errors */
-      }
-      state.prethinkAbortController = null;
-    }
-  }
-
-  function cancelPendingGreeting() {
-    if (state.greetingTimer) {
-      clearTimeout(state.greetingTimer);
-      state.greetingTimer = null;
-    }
-  }
-
-  function scheduleBoardGreeting(boardData) {
-    cancelPendingGreeting();
-    if (!canObserveBoard()) return;
-    if (!boardData || !boardData.id) return;
-    const apiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
-    const personaKey = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
-    const hasTips = Array.isArray(state.companionTips) && state.companionTips.length > 0;
-    const hasUserMessages = Array.isArray(state.companionTips) && state.companionTips.some((t) => Boolean(t?.user_message));
-    const preCheck = shouldScheduleEntryGreeting({
-      boardId: boardData.id,
-      hasTips,
-      hasUserMessages,
-      strokeCount: Number(boardData.stroke_count || 0),
-      lastGreetingAt: state.lastGreetingAt,
-      lastUserActivityAt: state.lastUserActivityAt,
-      unansweredCount: state.unansweredGreetingCount,
-      nowMs: Date.now(),
-      persona: personaKey,
-      apiReady,
-      panelOpen: !els.companionPanel?.hidden,
-      alreadyGreetedBoard: state.greetedBoardIds.has(boardData.id),
-    });
-    if (!preCheck.allow) return;
-
-    const targetBoardId = boardData.id;
-    state.greetingTimer = setTimeout(() => {
-      state.greetingTimer = null;
-      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
-      const curApiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
-      const curPersona = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
-      const curHasTips = Boolean(state.companionTips && state.companionTips.length > 0);
-      const curHasUserMsgs = Boolean(state.companionTips && state.companionTips.some((t) => Boolean(t?.user_message)));
-      const check = shouldScheduleEntryGreeting({
-        boardId: targetBoardId,
-        hasTips: curHasTips,
-        hasUserMessages: curHasUserMsgs,
-        strokeCount: Number(state.board.stroke_count || 0),
-        lastGreetingAt: state.lastGreetingAt,
-        lastUserActivityAt: state.lastUserActivityAt,
-        unansweredCount: state.unansweredGreetingCount,
-        nowMs: Date.now(),
-        persona: curPersona,
-        apiReady: curApiReady && !state.companionBusy,
-        panelOpen: !els.companionPanel?.hidden,
-        alreadyGreetedBoard: state.greetedBoardIds.has(targetBoardId),
-      });
-      if (!check.allow) return;
-      state.greetedBoardIds.add(targetBoardId);
-      void requestCompanionCheck({ trigger: 'auto_greeting', hintLevel: 1 });
-    }, 1100);
-  }
-
-  function scheduleSilentPrethink(boardData) {
-    if (state.prethinkAbortController) return;
-    cancelPendingPrethink();
-    if (!canObserveBoard()) return;
-    if (!boardData || !boardData.id || !boardData.publication_id) return;
-    if (boardData.companion_state?.blackboard?.prethink?.ready) return;
-    if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
-
-    const targetBoardId = boardData.id;
-    // 600ms 轻防抖：快速连翻多题时不浪费慢脑额度，停下看题的瞬间潜意识慢脑立刻启动后台推演与验算答案
-    state.prethinkTimer = setTimeout(() => {
-      state.prethinkTimer = null;
-      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
-      if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
-      if (state.prethinkAttempts.has(targetBoardId) || state.companionBusy) return;
-      state.prethinkAttempts.add(targetBoardId);
-      const controller = new AbortController();
-      state.prethinkAbortController = controller;
-      void fetch(`/api/whiteboards/${encodeURIComponent(targetBoardId)}/companion/prethink`, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
-        body: '{}',
-      })
-        .then((resp) => resp.json().catch(() => ({})))
-        .then((data) => {
-          if (state.prethinkAbortController === controller) state.prethinkAbortController = null;
-          if (data && data.ready && state.board && state.board.id === targetBoardId) {
-            state.board.companion_state = state.board.companion_state || {};
-            state.board.companion_state.blackboard = state.board.companion_state.blackboard || {};
-            state.board.companion_state.blackboard.prethink = { ready: true };
-          }
-        })
-        .catch(() => {
-          if (state.prethinkAbortController === controller) state.prethinkAbortController = null;
-        });
-    }, 600);
-  }
-
   async function hydrateBoard(boardData, { fromCache = false } = {}) {
     // A last stroke can land while the next page is being fetched.
     if (state.dirty && state.board?.id !== boardData.id) flushDirtyBoardInBackground();
@@ -12472,21 +11962,9 @@
     state.autoPlaceToken += 1;
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
-    cancelPendingPrethink();
-    cancelPendingGreeting();
-    abortPendingDeepThink({ removeStallTip: false, silent: true });
-    clearGesturePending();
     state.board = boardData;
-    state.companionReviewRequested = false;
-    clearLessonRetry();
-    state.memoryInteractionEpoch = 0;
-    state.memoryDreamedEpoch = 0;
-    state.companionTurnId = Number(boardData.companion_state?.blackboard?.latest_turn_id || 0);
     state.siblings = Array.isArray(boardData.siblings) ? boardData.siblings : [boardData];
     state.dirty = false;
-    state.solutionRevealed = false;
-    state.lastCheckedSnapshot = '';
-    state.lastSentStrokeSnapshot = null;
     state.seenStrokeElements.clear();
     state.lastBatchStrokeElements = [];
     state.questionCardElement = null;
@@ -12495,21 +11973,12 @@
     state.activeCardLayout = null;
     hideCardFigBar();
     clearCanvasImageOverlay();
-    state.quietNodText = '';
-    state.quietNodUntil = 0;
-    state.lastCompanionSpokenAt = 0;
-    state.strokesAtLastCompanionTip = null;
-    state.unansweredAutoTips = 0;
-    state.avatarMood = 'calm';
-    state.avatarMoodUntil = 0;
     clearSpatialPins();
     clearVisualCues();
     state.canvasHistoryFrames = [];
     clearTimeout(state.historyFrameTimer);
     state.historyFrameTimer = null;
-    state.companionTips = Array.isArray(boardData.companion_state?.tips)
-      ? boardData.companion_state.tips.map((tip) => ({ ...tip, collapsed: false }))
-      : [];
+    emitCompanionEvent('board-hydrate-reset', { board: boardData });
 
     const editor = emptyShell ? state.editor : mountEditor();
     if (!editor) return;
@@ -12545,16 +12014,9 @@
     wbPerf.setStrokeCount(Number(boardData.stroke_count || 0));
     wbPerf.mark('wb:strokes:hydrated');
 
-    if (state.monitor) {
-      state.monitor.reset(Date.now(), Number(boardData.stroke_count || 0));
-    }
-
     renderQuestionHeader(boardData.question || null);
     renderBoardSelector();
     updateQuestionNavUI();
-    renderCompanionFeed();
-    updateRhythmUI();
-    setProgressPercent(Number(boardData.companion_state?.last_progress || 0));
     setSaveBadge(fromCache ? '正在同步…' : '已就绪', 'clean');
 
     const elements = typeof editor.image?.getAllElements === 'function' ? editor.image.getAllElements() : [];
@@ -12608,17 +12070,11 @@
     } catch (_) {
       /* ignore history update errors */
     }
-    if (els.monitorLink && boardData && boardData.id) {
-      els.monitorLink.href = `/whiteboard/monitor?board=${encodeURIComponent(boardData.id)}`;
-    }
-    if (!fromCache) {
-      scheduleIdleTask(() => {
-        if (state.board && state.board.id === boardData.id) {
-          scheduleSilentPrethink(boardData);
-          scheduleBoardGreeting(boardData);
-        }
-      }, { timeout: 900 });
-    }
+    scheduleIdleTask(() => {
+      if (state.board && state.board.id === boardData.id) {
+        emitCompanionEvent('board-loaded', { board: boardData, fromCache: Boolean(fromCache) });
+      }
+    }, { timeout: fromCache ? 120 : 600 });
     archiveSetBoard(boardData, { fromCache });
     if (!isLanDevice()) void loadLocalHistory(boardData);
     if (unsaved && departures.get(boardData.id) === unsaved && !boardWrites.has(boardData.id)) {
@@ -12631,812 +12087,36 @@
     });
   }
 
-  // ------------------------- 右侧伴学 Agent 逻辑 -------------------------
+  // ------------------------- 伴学插件宿主协议 (TugWhiteboardHost v2) -------------------------
 
-  function setCompanionMode(mode) {
-    const normalized = (state.monitor && typeof state.monitor.setMode === 'function' ? state.monitor.setMode(mode) : null) || 'manual';
-    if (normalized === 'manual') stopAutoObservation();
-    writePref(STORAGE_KEYS.companionMode, normalized);
-    if (els.companionModeSeg) {
-      els.companionModeSeg.querySelectorAll('button[data-mode]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.mode === normalized);
-      });
+  const companionListeners = new Map();
+
+  function onCompanionEvent(eventName, handler) {
+    if (!eventName || typeof handler !== 'function') return () => {};
+    let set = companionListeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      companionListeners.set(eventName, set);
     }
-    updateRhythmUI();
-    renderCompanionFeed();
-    if (state.companionPluginActive && normalized === 'restrained') {
-      if (!state.companionApi.api_ready) {
-        showToast('已开启本地观察；请先在设置里配置伴学模型', 'info', 3400);
-      } else {
-        showToast('已开启自主伴学：你写顺时我保持静默，卡住或画 ? 时轻声提醒', 'success', 3200);
-      }
-    }
+    set.add(handler);
+    return () => offCompanionEvent(eventName, handler);
   }
 
-  function setProgressPercent(percent) {
-    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-    if (els.progressFill) els.progressFill.style.width = `${clamped}%`;
+  function offCompanionEvent(eventName, handler) {
+    const set = companionListeners.get(eventName);
+    if (set) set.delete(handler);
   }
 
-  function setCompanionDots(stateClass) {
-    if (els.companionDot) {
-      els.companionDot.className = `wb-status-dot ${stateClass}`;
-    }
-    if (els.topCompanionDot) {
-      els.topCompanionDot.className = `wb-status-dot ${stateClass} wb-companion-corner-dot`;
-    }
-  }
-
-  const VALID_AVATAR_MOODS = new Set(['cheer', 'proud', 'pat', 'sweat', 'shock', 'smug', 'think', 'coffee']);
-
-  function setTransientAvatarMood(mood, durationMs = 18_000) {
-    const clean = String(mood || '').trim().toLowerCase();
-    if (!VALID_AVATAR_MOODS.has(clean)) return;
-    state.avatarMood = clean;
-    state.avatarMoodUntil = Date.now() + Math.max(4_000, Number(durationMs) || 18_000);
-  }
-
-  function formatWaitingElapsed(startedAt) {
-    const ts = Number(startedAt || 0);
-    if (!ts) return '';
-    const secs = Math.floor((Date.now() - ts) / 1000);
-    if (secs < 1) return '';
-    if (secs < 60) return `已等待 ${secs}s`;
-    const mins = Math.floor(secs / 60);
-    const rem = secs % 60;
-    return `已等待 ${mins}m ${String(rem).padStart(2, '0')}s`;
-  }
-
-  function syncWaitingStatusDom() {
-    if (!els.companionFeed) return;
-    const stageText = state.activeStageLabel || state.activeThinkingCaption || '正在思考你的问题…';
-    const elapsedText = formatWaitingElapsed(state.waitingStartedAt);
-    els.companionFeed.querySelectorAll('.wb-wait-stage-label').forEach((node) => {
-      node.textContent = stageText;
-    });
-    els.companionFeed.querySelectorAll('.wb-wait-elapsed').forEach((node) => {
-      node.textContent = elapsedText;
-      node.hidden = !elapsedText;
-    });
-  }
-
-  function buildWaitingStatusBubble({ label = '', forTipId = '' } = {}) {
-    const bubble = document.createElement('div');
-    bubble.className = 'wb-typing-bubble wb-deep-thinking-bubble wb-wait-bubble';
-    if (forTipId) bubble.dataset.forTipId = forTipId;
-    const text = String(label || state.activeStageLabel || state.activeThinkingCaption || '正在思考你的问题…').trim();
-    bubble.setAttribute('aria-label', text);
-
-    const dots = document.createElement('span');
-    dots.className = 'wb-thinking-dots';
-    dots.setAttribute('aria-hidden', 'true');
-    for (let i = 0; i < 3; i += 1) {
-      dots.appendChild(document.createElement('i'));
-    }
-
-    const stageSpan = document.createElement('span');
-    stageSpan.className = 'wb-typing-caption wb-wait-stage-label';
-    stageSpan.textContent = text;
-
-    const elapsedSpan = document.createElement('span');
-    elapsedSpan.className = 'wb-wait-elapsed';
-    const elapsedText = formatWaitingElapsed(state.waitingStartedAt);
-    elapsedSpan.textContent = elapsedText;
-    elapsedSpan.hidden = !elapsedText;
-
-    const stopBtn = document.createElement('button');
-    stopBtn.type = 'button';
-    stopBtn.className = 'wb-wait-stop-btn';
-    stopBtn.textContent = '停止生成';
-    stopBtn.addEventListener('click', () => {
-      abortPendingDeepThink({ removeStallTip: true });
-      showToast('已停止生成', 'info', 2000);
-    });
-
-    bubble.append(dots, stageSpan, elapsedSpan, stopBtn);
-    return bubble;
-  }
-
-  function updateRhythmUI() {
-    if (!state.monitor) return;
-    const now = Date.now();
-    const info = (typeof state.monitor.describePhase === 'function' ? state.monitor.describePhase(now) : null) || {};
-    const telemetry = info.telemetry
-      || (typeof state.monitor.telemetry === 'function' ? state.monitor.telemetry(now) : state.monitor.getTelemetry?.(now))
-      || { stroke_count: 0, elapsed_seconds: 0 };
-    const sched = typeof state.monitor.scheduleInfo === 'function' ? state.monitor.scheduleInfo(now) : null;
-    const nodActive = Boolean(state.quietNodText && state.quietNodUntil > now);
-    const modelConnected = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
-    if (els.rhythmPhase) {
-      if (state.companionBusy) {
-        const stageText = state.activeStageLabel || state.activeThinkingCaption || (state.companionBusyBrain === 'deep' ? '正在仔细思考…' : '正在读取你的板书…');
-        const elapsed = formatWaitingElapsed(state.waitingStartedAt);
-        els.rhythmPhase.textContent = elapsed ? `${stageText}（${elapsed.replace('已等待 ', '')}）` : stageText;
-        syncWaitingStatusDom();
-      } else if (state.tutorRoute === 'codex') {
-        els.rhythmPhase.textContent = 'Codex · 按需讲解';
-      } else if (!modelConnected) {
-        els.rhythmPhase.textContent = '未接入模型';
-      } else if (nodActive) {
-        els.rhythmPhase.textContent = `✓ ${state.quietNodText}`;
-      } else {
-        els.rhythmPhase.textContent = info.label || '手动模式';
-      }
-      if (state.tutorRoute === 'codex') {
-        els.rhythmPhase.setAttribute('data-tip', '仅处理主动提问，使用本机 Codex 桥接服务');
-      } else if (!modelConnected && !state.companionBusy) {
-        els.rhythmPhase.setAttribute('data-tip', '尚未配置并测通伴学模型，请先前往设置接入');
-      } else if (state.monitor.getMode() === 'restrained' && info.budget) {
-        const nextHint = sched && sched.hasSchedule && sched.secondsUntilNext !== null
-          ? `约 ${sched.secondsUntilNext}s 后回看`
-          : '等待有新笔迹后自主观察';
-        els.rhythmPhase.setAttribute(
-          'data-tip',
-          `自主伴学 · ${nextHint} · 本页剩余 ${info.budget.remaining}/${info.budget.limit} 次`,
-        );
-      } else {
-        els.rhythmPhase.setAttribute('data-tip', '手动模式 · 随时点下方按钮看进度');
-      }
-    }
-    if (els.strokeMetric) els.strokeMetric.textContent = `${Number(telemetry.stroke_count || 0)} 笔`;
-    if (els.timerMetric) els.timerMetric.textContent = window.WhiteboardCompanion.formatDuration(Number(telemetry.elapsed_seconds || 0));
-
-    if (els.snoozeBtn) {
-      const snoozed = info.code === 'snoozed';
-      els.snoozeBtn.classList.toggle('is-active', snoozed);
-      const label = snoozed ? '免打扰中（点击恢复）' : '免打扰 5 分钟';
-      els.snoozeBtn.setAttribute('data-tip', label);
-      els.snoozeBtn.setAttribute('aria-label', label);
-    }
-
-    const hasUnreadCollapsed = state.companionTips.some((item) => item.collapsed && !item.dismissed);
-    const moodActive = Boolean(state.avatarMood && state.avatarMood !== 'calm' && state.avatarMoodUntil > now);
-    let panelMood = 'calm';
-    if (info.code === 'snoozed') {
-      setCompanionDots('is-snoozed');
-      panelMood = 'snoozed';
-    } else if (state.companionBusy || state.pendingUser) {
-      setCompanionDots('is-watching');
-      panelMood = 'thinking';
-    } else if (nodActive) {
-      setCompanionDots('is-nod');
-      panelMood = 'nod';
-    } else if (moodActive) {
-      setCompanionDots(state.avatarMood === 'shock' ? 'is-tip' : 'is-calm');
-      panelMood = state.avatarMood;
-    } else if (hasUnreadCollapsed || state.spatialPins.length > 0) {
-      setCompanionDots('is-tip');
-      panelMood = 'tip';
-    } else {
-      setCompanionDots('is-calm');
-    }
-    if (els.companionPanel) els.companionPanel.dataset.mood = panelMood;
-  }
-
-  function abortPendingDeepThink({ removeStallTip = false, silent = false } = {}) {
-    state.pendingUser = null;
-    const activeReqId = String(state.activeCompanionRequestId || '').trim();
-    const activeBoardId = String(state.activeCompanionBoardId || state.board?.id || '').trim();
-    state.activeCompanionRequestId = '';
-    state.activeCompanionBoardId = '';
-    if (activeReqId && activeBoardId) {
-      // 同步通知 Django 与伴学 Sidecar 立即强杀在途上游模型 HTTP 连接，避免停止后继续烧算力或写入记忆
+  function emitCompanionEvent(eventName, payload) {
+    const set = companionListeners.get(eventName);
+    if (!set || set.size === 0) return;
+    set.forEach((fn) => {
       try {
-        void fetch(`/api/whiteboards/${encodeURIComponent(activeBoardId)}/companion/cancel`, {
-          method: 'POST',
-          keepalive: true,
-          headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request_id: activeReqId }),
-        }).catch(() => {});
+        fn(payload);
       } catch (_) {
-        /* ignore cancel network error */
-      }
-    }
-    if (state.fastAbortController) {
-      try {
-        state.fastAbortController.abort();
-      } catch (_) {
-        /* ignore abort errors */
-      }
-      state.fastAbortController = null;
-    }
-    if (state.deepAbortController) {
-      try {
-        state.deepAbortController.abort();
-      } catch (_) {
-        /* ignore abort errors */
-      }
-      state.deepAbortController = null;
-    }
-    if (state.streamRafId) {
-      cancelAnimationFrame(state.streamRafId);
-      state.streamRafId = null;
-      state.streamPendingTipId = '';
-    }
-    state.companionSeq += 1;
-    // 永不撤回已有正文或挂有用户提问的气泡，仅清理纯空白占位并熄灭思考指示
-    state.companionTips = state.companionTips.filter((t) => {
-      const hasVisibleText = Boolean(String(t.suggestion || t.headline || '').trim());
-      const hasUserTurn = Boolean(t.user_message || t.user_image_url);
-      if (hasVisibleText || hasUserTurn) {
-        if (t.deepPending) t.deepPending = false;
-        if (t.streaming) t.streaming = false;
-        if (t.thinkingCaption) t.thinkingCaption = '';
-        return true;
-      }
-      return !(removeStallTip || t.deepPending || t.streaming);
-    });
-    state.companionBusy = false;
-    state.companionBusyBrain = '';
-    state.companionBusyIsAuto = false;
-    state.activeThinkingCaption = '';
-    state.activeStageLabel = '';
-    state.waitingStartedAt = 0;
-    if (state.monitor) state.monitor.setInFlight(false);
-    if (!silent) {
-      renderCompanionFeed();
-      updateRhythmUI();
-    }
-  }
-
-  function isCompanionStickersEnabled() {
-    return Boolean(state.companionApi?.stickers_enabled);
-  }
-
-  function syncPersonaUI() {
-    const displayLabel = String(state.companionApi?.custom_persona_name || '').trim() || TEACHER_COPY.label;
-    if (els.personaPillText) els.personaPillText.textContent = displayLabel;
-    syncAvatarUI();
-  }
-
-  function activeCustomAvatarUrl() {
-    return String(state.companionApi?.avatar_url || '').trim();
-  }
-
-  function activeAvatarInfo() {
-    const customUrl = activeCustomAvatarUrl();
-    if (customUrl) {
-      return { mode: 'custom', presetKey: null, url: customUrl };
-    }
-    const url = state.useInlinePresetAvatars ? PRESET_AVATAR_FALLBACK_DATA.gentle : '/whiteboard/avatars/gentle.webp?v=1';
-    return { mode: 'auto', presetKey: 'gentle', url };
-  }
-
-  function applyInlinePresetFallbackToDom() {
-    if (!els.companionPanel) return;
-    els.companionPanel.querySelectorAll('img[data-avatar-preset]').forEach((img) => {
-      const key = String(img.dataset.avatarPreset || '').trim();
-      const fallback = PRESET_AVATAR_FALLBACK_DATA[key];
-      if (fallback && img.getAttribute('src') !== fallback) {
-        img.src = fallback;
+        /* isolate plugin handler errors from core whiteboard */
       }
     });
-  }
-
-  function syncAvatarUI() {
-    const info = activeAvatarInfo();
-    const hasImg = Boolean(info.url);
-    if (els.heroAvatarSvg) {
-      els.heroAvatarSvg.hidden = hasImg;
-    }
-    if (els.heroAvatarImg) {
-      els.heroAvatarImg.hidden = !hasImg;
-      if (hasImg) {
-        if (info.presetKey) {
-          els.heroAvatarImg.dataset.avatarPreset = info.presetKey;
-        } else {
-          delete els.heroAvatarImg.dataset.avatarPreset;
-        }
-        if (els.heroAvatarImg.getAttribute('src') !== info.url) {
-          els.heroAvatarImg.src = info.url;
-        }
-      } else {
-        delete els.heroAvatarImg.dataset.avatarPreset;
-        els.heroAvatarImg.removeAttribute('src');
-      }
-    }
-    if (els.avatarBtn) {
-      els.avatarBtn.classList.toggle('has-custom-avatar', info.mode === 'custom');
-    }
-    if (els.avatarModeBadge) {
-      els.avatarModeBadge.textContent = info.mode === 'custom' ? '自定义图片' : '默认头像';
-    }
-    if (els.resetAvatarBtn) {
-      els.resetAvatarBtn.disabled = info.mode === 'auto';
-    }
-  }
-
-  function toggleAvatarPopover(forceOpen) {
-    if (!els.avatarPopover || !els.avatarBtn) return;
-    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.avatarPopover.hidden;
-    if (willOpen) {
-      toggleBrainDrawer(false);
-    }
-    els.avatarPopover.hidden = !willOpen;
-    els.avatarBtn.setAttribute('aria-expanded', String(willOpen));
-    if (willOpen) syncAvatarUI();
-  }
-
-  async function uploadCompanionAvatar(file) {
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      showToast('头像图片不能超过 4 MB', 'error', 2800);
-      return;
-    }
-    if (els.uploadAvatarBtn) els.uploadAvatarBtn.disabled = true;
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const resp = await fetch('/api/whiteboards/companion/avatar', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) {
-        throw new Error(data.error || `上传失败 (${resp.status})`);
-      }
-      if (data.status) {
-        applyCompanionStatusUI(data.status);
-      } else {
-        state.companionApi = { ...(state.companionApi || {}), avatar_url: data.avatar_url || '' };
-        syncAvatarUI();
-        renderCompanionFeed();
-      }
-      toggleAvatarPopover(false);
-      showToast('已更换伴学头像', 'success', 2000);
-    } catch (err) {
-      showToast(err.message || '更换头像失败', 'error', 3000);
-    } finally {
-      if (els.uploadAvatarBtn) els.uploadAvatarBtn.disabled = false;
-      if (els.avatarFileInput) els.avatarFileInput.value = '';
-    }
-  }
-
-  async function resetCompanionAvatar() {
-    const hasCustom = Boolean(activeCustomAvatarUrl());
-    if (!hasCustom) return;
-    if (els.resetAvatarBtn) els.resetAvatarBtn.disabled = true;
-    try {
-      const data = await apiJson('/api/whiteboards/companion/avatar', { method: 'DELETE' });
-      if (data.status) {
-        applyCompanionStatusUI(data.status);
-      } else {
-        state.companionApi = { ...(state.companionApi || {}), avatar_url: '' };
-        syncAvatarUI();
-        renderCompanionFeed();
-      }
-      toggleAvatarPopover(false);
-      showToast('已恢复老师的默认头像', 'success', 2000);
-    } catch (err) {
-      showToast(err.message || '恢复默认头像失败', 'error', 3000);
-      syncAvatarUI();
-    }
-  }
-
-  function syncBrainPillUI() {
-    if (!els.brainBtn) return;
-    const api = state.companionApi || {};
-    els.brainBtn.classList.toggle('is-unready', state.tutorRoute !== 'codex' && !api.api_ready);
-    els.brainBtn.dataset.tip = state.tutorRoute === 'codex' || api.api_ready ? '模型设置' : '请配置伴学模型';
-  }
-
-  const WB_CUSTOM_MODEL_OPT = '__custom__';
-
-  function wbSettingsHrefWithReturn(hash = '#apiSettingsCredentialPanel') {
-    const ret = `${window.location.pathname}${window.location.search || ''}`;
-    return `/settings?return=${encodeURIComponent(ret)}${hash}`;
-  }
-
-  function syncWhiteboardSettingsLinks() {
-    document.querySelectorAll('a[href^="/settings"]').forEach((anchor) => {
-      const raw = anchor.getAttribute('href') || '';
-      const hashIdx = raw.indexOf('#');
-      const hash = hashIdx >= 0 ? raw.slice(hashIdx) : '#apiSettingsCredentialPanel';
-      anchor.setAttribute('href', wbSettingsHrefWithReturn(hash));
-    });
-  }
-
-  function fillBrainModelSelect(selectEl, inputEl, models, targetValue) {
-    if (!selectEl) return;
-    const clean = Array.from(new Set((models || []).map((m) => String(m || '').trim()).filter(Boolean)));
-    const val = String(targetValue || '').trim();
-    selectEl.innerHTML = '';
-    clean.forEach((name) => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      selectEl.appendChild(opt);
-    });
-    const customOpt = document.createElement('option');
-    customOpt.value = WB_CUSTOM_MODEL_OPT;
-    customOpt.textContent = '自定义模型 ID…';
-    selectEl.appendChild(customOpt);
-
-    const isCustom = Boolean(val) && !clean.includes(val);
-    if (isCustom) {
-      selectEl.value = WB_CUSTOM_MODEL_OPT;
-    } else if (val && clean.includes(val)) {
-      selectEl.value = val;
-    } else if (clean.length) {
-      selectEl.value = clean[0];
-    } else {
-      selectEl.value = WB_CUSTOM_MODEL_OPT;
-    }
-    if (inputEl) {
-      inputEl.value = selectEl.value === WB_CUSTOM_MODEL_OPT ? val : selectEl.value;
-      inputEl.hidden = selectEl.value !== WB_CUSTOM_MODEL_OPT;
-    }
-  }
-
-  function currentBrainModelValue(selectEl, inputEl) {
-    if (selectEl && selectEl.value && selectEl.value !== WB_CUSTOM_MODEL_OPT) {
-      return String(selectEl.value).trim();
-    }
-    return String(inputEl?.value || '').trim();
-  }
-
-  function setBrainStatusText(el, text, tone = '') {
-    if (!el) return;
-    el.textContent = String(text || '');
-    el.className = `wb-brain-status${tone ? ` ${tone}` : ''}`;
-  }
-
-  function renderBrainDrawer({ preserveInputs = false } = {}) {
-    if (!els.brainPopover) return;
-    const settings = state.brainSettings || {};
-    const api = state.companionApi || {};
-    const dualMode = String(settings.dual_mode || api.dual_mode || 'dual');
-
-    if (els.brainDualSeg) {
-      els.brainDualSeg.querySelectorAll('button[data-dual]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.dual === dualMode);
-        btn.disabled = state.brainBusy;
-      });
-    }
-    if (els.brainFastSection) {
-      els.brainFastSection.hidden = dualMode === 'deep_only';
-    }
-    if (els.brainSlowSection) {
-      els.brainSlowSection.hidden = dualMode === 'fast_only';
-    }
-
-    // 快脑区域
-    const fastMode = state.brainFastEditing
-      ? 'custom'
-      : String(settings.fast_mode || api.fast_mode || 'auto');
-    if (els.brainFastModeSeg) {
-      els.brainFastModeSeg.querySelectorAll('button[data-fast-mode]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.fastMode === fastMode);
-        btn.disabled = state.brainBusy;
-      });
-    }
-    if (els.brainFastAutoNote) {
-      els.brainFastAutoNote.hidden = fastMode === 'custom';
-      const fb = api.fast_brain || {};
-      if (fb.ready && fb.model) {
-        const prov = fb.provider_label ? `${fb.provider_label} · ` : '';
-        els.brainFastAutoNote.textContent = `当前自动：${prov}${fb.model}（${fb.mode_label || '极速档'}）`;
-      } else {
-        els.brainFastAutoNote.textContent = '自动优先使用已配置的极速看图模型，或同引擎低思考档';
-      }
-    }
-    if (els.brainFastCustomBox) {
-      els.brainFastCustomBox.hidden = fastMode !== 'custom';
-      const engines = Array.isArray(state.brainEngines) ? state.brainEngines : [];
-      if (els.brainFastProvider && engines.length) {
-        const prevProv = preserveInputs ? els.brainFastProvider.value : '';
-        const targetProv = (prevProv && engines.some((e) => e.provider === prevProv))
-          ? prevProv
-          : (settings.fast_provider && engines.some((e) => e.provider === settings.fast_provider))
-            ? settings.fast_provider
-            : ((engines.find((e) => e.configured) || engines[0])?.provider || '');
-        els.brainFastProvider.innerHTML = '';
-        engines.forEach((eng) => {
-          const opt = document.createElement('option');
-          opt.value = eng.provider;
-          opt.textContent = `${eng.label}${eng.configured ? '' : '（未填密钥）'}`;
-          els.brainFastProvider.appendChild(opt);
-        });
-        els.brainFastProvider.value = targetProv;
-        els.brainFastProvider.disabled = state.brainBusy;
-
-        const selectedEng = engines.find((e) => e.provider === targetProv);
-        if (!preserveInputs) {
-          const savedModel = settings.fast_provider === targetProv ? (settings.fast_model || '') : '';
-          fillBrainModelSelect(
-            els.brainFastModelSelect,
-            els.brainFastModel,
-            selectedEng?.models || [],
-            savedModel || selectedEng?.models?.[0] || '',
-          );
-        }
-        if (els.brainFastModelSelect) els.brainFastModelSelect.disabled = state.brainBusy;
-        if (els.brainFastModel) els.brainFastModel.disabled = state.brainBusy;
-        if (selectedEng && !selectedEng.configured) {
-          setBrainStatusText(els.brainFastStatus, '该服务商还没填密钥，请先点下方去填写', 'is-error');
-        } else if (!preserveInputs) {
-          const fb = api.fast_brain || {};
-          if (settings.fast_mode === 'custom' && fb.ready && fb.model) {
-            setBrainStatusText(els.brainFastStatus, `当前：${fb.model}`, 'is-ok');
-          } else {
-            setBrainStatusText(els.brainFastStatus, '');
-          }
-        }
-        if (els.brainFastSaveBtn) {
-          els.brainFastSaveBtn.disabled = state.brainBusy || Boolean(selectedEng && !selectedEng.configured);
-        }
-        if (els.brainFastTestBtn) {
-          els.brainFastTestBtn.disabled = state.brainBusy || Boolean(selectedEng && !selectedEng.configured);
-        }
-      }
-    }
-
-    // 慢脑区域
-    const intakeEngines = Array.isArray(state.intakeEngines) ? state.intakeEngines : [];
-    const intakeCfg = state.intakeConfig;
-    if (els.brainSlowProvider && intakeEngines.length) {
-      const prevSlowProv = preserveInputs ? els.brainSlowProvider.value : '';
-      const targetSlowProv = (prevSlowProv && intakeEngines.some((e) => e.provider === prevSlowProv))
-        ? prevSlowProv
-        : (intakeCfg?.provider && intakeEngines.some((e) => e.provider === intakeCfg.provider))
-          ? intakeCfg.provider
-          : (intakeEngines[0]?.provider || '');
-      els.brainSlowProvider.innerHTML = '';
-      intakeEngines.forEach((eng) => {
-        const opt = document.createElement('option');
-        opt.value = eng.provider;
-        opt.textContent = `${eng.label}${eng.available || eng.provider === intakeCfg?.provider ? '' : '（缺少 Key）'}`;
-        els.brainSlowProvider.appendChild(opt);
-      });
-      els.brainSlowProvider.value = targetSlowProv;
-      els.brainSlowProvider.disabled = state.brainBusy;
-
-      const selectedSlowEng = intakeEngines.find((e) => e.provider === targetSlowProv);
-      const modelChoices = state.intakeModels?.[targetSlowProv] || selectedSlowEng?.models || [];
-      if (!preserveInputs) {
-        const targetSlowModel = (intakeCfg && intakeCfg.provider === targetSlowProv)
-          ? (intakeCfg.model || '')
-          : (selectedSlowEng?.default_model || modelChoices[0] || '');
-        fillBrainModelSelect(els.brainSlowModelSelect, els.brainSlowModel, modelChoices, targetSlowModel);
-      }
-      if (els.brainSlowModelSelect) els.brainSlowModelSelect.disabled = state.brainBusy;
-      if (els.brainSlowModel) els.brainSlowModel.disabled = state.brainBusy;
-      const currentModel = currentBrainModelValue(els.brainSlowModelSelect, els.brainSlowModel);
-      const sameAsSaved = Boolean(
-        intakeCfg && intakeCfg.provider === targetSlowProv && currentModel === String(intakeCfg.model || '').trim(),
-      );
-      const hasKey = Boolean(selectedSlowEng ? selectedSlowEng.available : intakeCfg?.key_configured);
-      const usingFallback = sameAsSaved && api.deep_brain?.ready &&
-        (api.deep_brain.provider !== targetSlowProv || api.deep_brain.model !== currentModel);
-      if (els.brainSlowBadge) {
-        if (!intakeCfg) {
-          els.brainSlowBadge.textContent = '读取中…';
-          els.brainSlowBadge.className = 'wb-brain-badge';
-        } else if (!hasKey) {
-          els.brainSlowBadge.textContent = '缺 Key';
-          els.brainSlowBadge.className = 'wb-brain-badge is-error';
-        } else if (usingFallback) {
-          els.brainSlowBadge.textContent = '实际使用其他模型';
-          els.brainSlowBadge.className = 'wb-brain-badge is-error';
-        } else if (sameAsSaved && intakeCfg.ready) {
-          els.brainSlowBadge.textContent = '已测通';
-          els.brainSlowBadge.className = 'wb-brain-badge is-ok';
-        } else if (sameAsSaved) {
-          els.brainSlowBadge.textContent = '已保存';
-          els.brainSlowBadge.className = 'wb-brain-badge is-ok';
-        } else {
-          els.brainSlowBadge.textContent = '未保存';
-          els.brainSlowBadge.className = 'wb-brain-badge';
-        }
-      }
-      if (!preserveInputs) {
-        if (!hasKey) {
-          setBrainStatusText(els.brainSlowStatus, '这个引擎还没填密钥，请先点下方填写', 'is-error');
-        } else if (usingFallback) {
-          setBrainStatusText(els.brainSlowStatus, `实际使用 ${api.deep_brain.model}`, 'is-error');
-        } else if (sameAsSaved && intakeCfg?.ready) {
-          setBrainStatusText(els.brainSlowStatus, `已就绪 · ${intakeCfg.resolved_model || intakeCfg.model}`, 'is-ok');
-        } else if (sameAsSaved) {
-          setBrainStatusText(els.brainSlowStatus, `当前：${intakeCfg.model}（可随时测速）`, 'is-ok');
-        } else {
-          setBrainStatusText(els.brainSlowStatus, '选择模型后自动保存');
-        }
-      }
-      if (els.brainSlowTestBtn) {
-        els.brainSlowTestBtn.disabled = state.brainBusy || !hasKey;
-      }
-    } else if (els.brainSlowBadge) {
-      els.brainSlowBadge.textContent = api.deep_brain?.ready ? '已测通' : '读取中…';
-      els.brainSlowBadge.className = `wb-brain-badge${api.deep_brain?.ready ? ' is-ok' : ''}`;
-    }
-  }
-
-  async function loadBrainDrawerData() {
-    const [compRes, intakeRes] = await Promise.allSettled([
-      apiJson('/api/whiteboards/companion/settings'),
-      apiJson('/api/intake-agent/config'),
-    ]);
-    if (compRes.status === 'fulfilled' && compRes.value) {
-      state.brainSettings = compRes.value.settings || state.brainSettings;
-      state.brainEngines = Array.isArray(compRes.value.engines) ? compRes.value.engines : state.brainEngines;
-      if (compRes.value.status) {
-        state.companionApi = compRes.value.status;
-        syncBrainPillUI();
-      }
-    }
-    if (intakeRes.status === 'fulfilled' && intakeRes.value) {
-      state.intakeConfig = intakeRes.value.config || state.intakeConfig;
-      state.intakeEngines = Array.isArray(intakeRes.value.engines) ? intakeRes.value.engines : state.intakeEngines;
-      state.intakeModels = intakeRes.value.models || state.intakeModels;
-    }
-    renderBrainDrawer({ preserveInputs: false });
-  }
-
-  function toggleBrainDrawer(forceOpen) {
-    if (!els.brainPopover || !els.brainBtn) return;
-    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.brainPopover.hidden;
-    if (willOpen) {
-      toggleAvatarPopover(false);
-    } else {
-      state.brainFastEditing = false;
-    }
-    els.brainPopover.hidden = !willOpen;
-    els.brainBtn.setAttribute('aria-expanded', String(willOpen));
-    if (willOpen) {
-      syncWhiteboardSettingsLinks();
-      renderBrainDrawer({ preserveInputs: false });
-      void loadBrainDrawerData();
-    }
-  }
-
-  async function selectBrainDualMode(dualMode) {
-    if (state.brainBusy || !['dual', 'fast_only', 'deep_only'].includes(dualMode)) return;
-    state.brainBusy = true;
-    renderBrainDrawer({ preserveInputs: true });
-    try {
-      const data = await apiJson('/api/whiteboards/companion/settings', {
-        method: 'PUT',
-        body: JSON.stringify({ dual_mode: dualMode }),
-      });
-      if (data.settings) state.brainSettings = data.settings;
-      if (data.status) applyCompanionStatusUI(data.status);
-      const label = dualMode === 'fast_only' ? '仅快脑' : dualMode === 'deep_only' ? '仅慢脑' : '双脑协作';
-      showToast(`已切换为${label}`, 'success', 2000);
-    } catch (err) {
-      showToast(err.message || '切换快慢脑模式失败', 'error', 3000);
-    } finally {
-      state.brainBusy = false;
-      renderBrainDrawer({ preserveInputs: false });
-    }
-  }
-
-  async function selectBrainFastMode(fastMode) {
-    if (state.brainBusy) return;
-    if (fastMode === 'custom') {
-      state.brainFastEditing = true;
-      renderBrainDrawer({ preserveInputs: false });
-      if (els.brainFastModel) els.brainFastModel.focus();
-      return;
-    }
-    if (fastMode !== 'auto') return;
-    state.brainFastEditing = false;
-    state.brainBusy = true;
-    renderBrainDrawer({ preserveInputs: true });
-    try {
-      const data = await apiJson('/api/whiteboards/companion/settings', {
-        method: 'PUT',
-        body: JSON.stringify({ fast_mode: 'auto' }),
-      });
-      if (data.settings) state.brainSettings = data.settings;
-      if (data.status) applyCompanionStatusUI(data.status);
-      showToast('快脑已切回自动极速档', 'success', 2000);
-    } catch (err) {
-      showToast(err.message || '切换快脑模式失败', 'error', 3000);
-    } finally {
-      state.brainBusy = false;
-      renderBrainDrawer({ preserveInputs: false });
-    }
-  }
-
-  async function saveBrainFastCustom() {
-    if (state.brainBusy) return;
-    const provider = String(els.brainFastProvider?.value || '').trim();
-    const model = currentBrainModelValue(els.brainFastModelSelect, els.brainFastModel);
-    if (!provider || !model) {
-      setBrainStatusText(els.brainFastStatus, '请选择服务商并填写模型 ID', 'is-error');
-      return;
-    }
-    state.brainBusy = true;
-    setBrainStatusText(els.brainFastStatus, '正在应用快脑…');
-    renderBrainDrawer({ preserveInputs: true });
-    try {
-      const data = await apiJson('/api/whiteboards/companion/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          fast_mode: 'custom',
-          fast_provider: provider,
-          fast_model: model,
-        }),
-      });
-      state.brainFastEditing = false;
-      if (data.settings) state.brainSettings = data.settings;
-      if (data.status) applyCompanionStatusUI(data.status);
-      setBrainStatusText(els.brainFastStatus, `已应用 · ${model}`, 'is-ok');
-      showToast(`快脑已切换为 ${model}`, 'success', 2200);
-    } catch (err) {
-      setBrainStatusText(els.brainFastStatus, err.message || '保存快脑失败', 'is-error');
-      showToast(err.message || '保存快脑失败', 'error', 3000);
-    } finally {
-      state.brainBusy = false;
-      renderBrainDrawer({ preserveInputs: true });
-    }
-  }
-
-  async function saveBrainSlowModel({ silent = false } = {}) {
-    if (state.brainBusy) return false;
-    const provider = String(els.brainSlowProvider?.value || '').trim();
-    const model = currentBrainModelValue(els.brainSlowModelSelect, els.brainSlowModel);
-    if (!provider || !model) {
-      setBrainStatusText(els.brainSlowStatus, '请选择服务商并填写慢脑模型 ID', 'is-error');
-      return false;
-    }
-    state.brainBusy = true;
-    setBrainStatusText(els.brainSlowStatus, '正在保存慢脑…');
-    renderBrainDrawer({ preserveInputs: true });
-    try {
-      const payload = await apiJson('/api/intake-agent/config', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'save', provider, model }),
-      });
-      state.intakeConfig = payload.config || state.intakeConfig;
-      state.intakeEngines = Array.isArray(payload.engines) ? payload.engines : state.intakeEngines;
-      state.intakeModels = payload.models || state.intakeModels;
-      await refreshCompanionApiStatus();
-      setBrainStatusText(els.brainSlowStatus, `已切换 · ${model}`, 'is-ok');
-      if (!silent) showToast(`慢脑已切换为 ${model}`, 'success', 2000);
-      return true;
-    } catch (err) {
-      setBrainStatusText(els.brainSlowStatus, err.message || '保存慢脑失败', 'is-error');
-      showToast(err.message || '保存慢脑失败', 'error', 3000);
-      return false;
-    } finally {
-      state.brainBusy = false;
-      renderBrainDrawer({ preserveInputs: true });
-    }
-  }
-
-  async function testBrainModelNonBlocking(role) {
-    const isSlow = role === 'slow';
-    const provider = String((isSlow ? els.brainSlowProvider : els.brainFastProvider)?.value || '').trim();
-    const model = currentBrainModelValue(
-      isSlow ? els.brainSlowModelSelect : els.brainFastModelSelect,
-      isSlow ? els.brainSlowModel : els.brainFastModel,
-    );
-    const statusEl = isSlow ? els.brainSlowStatus : els.brainFastStatus;
-    if (!provider || !model) {
-      setBrainStatusText(statusEl, '请先选择服务商与模型 ID', 'is-error');
-      return;
-    }
-    setBrainStatusText(statusEl, '正在测试连通性…');
-    try {
-      const res = await apiJson('/api/whiteboards/companion/test', {
-        method: 'POST',
-        body: JSON.stringify({ provider, model, role: isSlow ? 'slow' : 'fast' }),
-      });
-      if (res.ok) {
-        setBrainStatusText(statusEl, res.message || `测通 · ${res.latency_ms ?? 0}ms`, 'is-ok');
-      } else {
-        setBrainStatusText(statusEl, res.error || '探测未通过（不影响使用）', 'is-warn');
-      }
-    } catch (err) {
-      setBrainStatusText(statusEl, `${err.message || '测试异常'}（不影响使用）`, 'is-warn');
-    }
-  }
-
-  async function saveAndTestBrainSlow() {
-    if (state.brainBusy) return;
-    const saved = await saveBrainSlowModel({ silent: true });
-    if (saved) await testBrainModelNonBlocking('slow');
   }
 
   function loadDynamicScript(src) {
@@ -13450,122 +12130,26 @@
     });
   }
 
-  async function handleCompanionHotInstalled() {
-    const bust = Date.now();
-    const prevTel = state.monitor && typeof state.monitor.telemetry === 'function'
-      ? state.monitor.telemetry(Date.now())
-      : null;
-    const preservedStrokes = Number(prevTel?.stroke_count ?? state.board?.stroke_count ?? 0);
-    try {
-      await loadDynamicScript(`/whiteboard-companion.js?v=${bust}`);
-      await loadDynamicScript(`/whiteboard-stickers.js?v=${bust}`);
-    } catch (_) {
-      /* fallback: still attempt status refresh */
-    }
-    if (window.WhiteboardCompanion?.createCompanionMonitor) {
-      state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
-      state.monitor.reset?.(Date.now(), preservedStrokes);
-    }
-    if (window.TugPlugins?.loadActive) {
-      await window.TugPlugins.loadActive({ force: true }).catch(() => null);
-    }
-    await refreshCompanionApiStatus();
-    if (state.companionPluginActive) {
-      setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));
-      toggleCompanionPanel(true, { persist: true });
-      if (state.board) {
-        scheduleSilentPrethink(state.board);
-        scheduleBoardGreeting(state.board);
+  function loadDynamicStylesheet(id, href) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      let link = document.getElementById(id);
+      if (!link) {
+        link = document.createElement('link');
+        link.id = id;
+        link.rel = 'stylesheet';
+        document.head.appendChild(link);
       }
-    }
-  }
-
-  function applyCompanionPluginAvailability(isActive) {
-    const active = Boolean(isActive);
-    const wasActive = state.companionPluginActive;
-    state.companionPluginActive = active;
-
-    if (els.toggleCompanionBtn) els.toggleCompanionBtn.hidden = !active;
-    if (els.companionDivider) els.companionDivider.hidden = !active;
-
-    if (!active) {
-      stopAutoObservation();
-      state.companionOpen = false;
-      if (els.companionPanel) els.companionPanel.hidden = true;
-      if (els.resizer) els.resizer.hidden = true;
-      if (els.discoverySlot && window.TugPlugins?.renderDiscoveryPrompt) {
-        window.TugPlugins.renderDiscoveryPrompt({
-          pluginId: 'tiyouju-companion',
-          container: els.discoverySlot,
-          onInstalled: () => {
-            void handleCompanionHotInstalled();
-          },
-        });
-      }
-      requestAnimationFrame(() => repositionSpatialPins());
-      return;
-    }
-
-    if (els.discoverySlot) {
-      els.discoverySlot.replaceChildren();
-      els.discoverySlot.hidden = true;
-    }
-    if (!wasActive) {
-      const wantOpen = readPref(STORAGE_KEYS.companionOpen, '1') !== '0';
-      toggleCompanionPanel(wantOpen, { persist: false });
-    }
-  }
-
-  function applyCompanionStatusUI(data) {
-    state.companionApi = data || state.companionApi;
-    const installed = !(data?.engine_installed === false);
-    applyCompanionPluginAvailability(installed);
-    if (!installed) {
-      return;
-    }
-    syncPersonaUI();
-    syncAvatarUI();
-    syncBrainPillUI();
-    if (els.monitorLink) {
-      els.monitorLink.hidden = !data?.monitor_enabled;
-    }
-    if (els.askAttachTeachBtn) {
-      els.askAttachTeachBtn.hidden = !isCompanionStickersEnabled();
-    }
-    if (state.tutorRoute !== 'codex' && (!data?.api_ready || !data?.vision_ready)) {
-      els.apiNotice.hidden = false;
-      els.apiNoticeText.textContent = data?.api_ready ? '当前模型不支持看图' : '未配伴学模型';
-      els.apiNotice.title = data?.reason || '请在「设置 → API 配置」或伴学插件设置中配置看图模型';
-    } else {
-      els.apiNotice.hidden = true;
-    }
-    renderCompanionFeed();
-  }
-
-  async function refreshCompanionApiStatus() {
-    const prevStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
-    try {
-      if (window.TugPlugins?.loadActive) {
-        const snap = await window.TugPlugins.loadActive({ force: true }).catch(() => null);
-        const compInfo = snap?.plugins?.['tiyouju-companion'];
-        if (compInfo && (!compInfo.enabled || !compInfo.installed)) {
-          applyCompanionStatusUI({ engine_installed: false });
-          return;
-        }
-      }
-      const data = await apiJson('/api/whiteboards/companion/status');
-      applyCompanionStatusUI(data);
-      const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
-      if (prevStageW > 0 && nextStageW > 0 && Math.abs(nextStageW - prevStageW) > 12) {
-        requestAnimationFrame(() => reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevStageW }));
-      }
-      if (state.board && state.companionPluginActive) {
-        scheduleSilentPrethink(state.board);
-        scheduleBoardGreeting(state.board);
-      }
-    } catch (_) {
-      applyCompanionPluginAvailability(false);
-    }
+      link.onload = done;
+      link.onerror = done;
+      link.href = href;
+      setTimeout(done, 1500);
+    });
   }
 
   let _companionSettingsLoadPromise = null;
@@ -13579,15 +12163,10 @@
     }
     if (!opts.forceReload && _companionSettingsLoadPromise) return _companionSettingsLoadPromise;
     const bust = Date.now();
-    let cssLink = document.getElementById('tugCompanionSettingsCss');
-    if (!cssLink) {
-      cssLink = document.createElement('link');
-      cssLink.id = 'tugCompanionSettingsCss';
-      cssLink.rel = 'stylesheet';
-      document.head.appendChild(cssLink);
-    }
-    cssLink.href = `/static/companion-plugin-settings.css?v=${bust}`;
-    _companionSettingsLoadPromise = new Promise((resolve) => {
+    _companionSettingsLoadPromise = loadDynamicStylesheet(
+      'tugCompanionSettingsCss',
+      `/static/companion-plugin-settings.css?v=${bust}`,
+    ).then(() => new Promise((resolve) => {
       const script = document.createElement('script');
       script.src = `/static/companion-plugin-settings.js?v=${bust}`;
       script.async = true;
@@ -13601,703 +12180,227 @@
         resolve(null);
       };
       document.head.appendChild(script);
-    });
+    }));
     return _companionSettingsLoadPromise;
   }
 
-  function clearGesturePending() {
-    const g = state.gestureTracker;
-    if (!g) return;
-    clearTimeout(g.pendingTimer);
-    g.pendingTimer = null;
-    clearTimeout(g.askChipTimer);
-    g.askChipTimer = null;
-    if (g.askChipEl) {
-      g.askChipEl.remove();
-      g.askChipEl = null;
-    }
-    g.lastStroke = null;
-    g.points = [];
-    g.pointerId = null;
-  }
-
-  function clearManualGestureChip() {
-    const g = state.gestureTracker;
-    if (!g) return;
-    clearTimeout(g.askChipTimer);
-    g.askChipTimer = null;
-    if (g.askChipEl) {
-      g.askChipEl.remove();
-      g.askChipEl = null;
-    }
-  }
-
-  function showGestureRipple(screenX, screenY) {
-    if (!els.pinLayer) return;
-    const ring = document.createElement('div');
-    ring.className = 'wb-gesture-ripple';
-    ring.style.left = `${Math.round(screenX)}px`;
-    ring.style.top = `${Math.round(screenY)}px`;
-    els.pinLayer.appendChild(ring);
-    setTimeout(() => ring.remove(), 1200);
-  }
-
-  function showManualGestureAskChip(screenX, screenY, gesture) {
-    if (!els.pinLayer) return;
-    clearManualGestureChip();
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'wb-gesture-ask-chip';
-    chip.style.left = `${Math.round(Math.max(76, Math.min((els.canvasStage?.clientWidth || 800) - 76, screenX)))}px`;
-    chip.style.top = `${Math.round(Math.max(92, screenY))}px`;
-    chip.innerHTML = '<span>?</span><span>问伴学这里</span>';
-    chip.addEventListener('pointerdown', (evt) => evt.stopPropagation());
-    chip.addEventListener('click', (evt) => {
-      evt.stopPropagation();
-      clearManualGestureChip();
-      toggleCompanionPanel(true);
-      void requestCompanionCheck({ trigger: 'gesture_question', hintLevel: 1, gesture });
-    });
-    els.pinLayer.appendChild(chip);
-    state.gestureTracker.askChipEl = chip;
-    state.gestureTracker.askChipTimer = setTimeout(() => clearManualGestureChip(), 8500);
-  }
-
-  function setupQuestionMarkGestureTracker() {
-    if (!els.canvasHost || !window.WhiteboardCompanion?.analyzeStroke) return;
-    const tracker = state.gestureTracker;
-    const getRelPos = (evt) => {
-      const rect = tracker.rect || els.canvasStage.getBoundingClientRect();
-      return { x: evt.clientX - rect.left, y: evt.clientY - rect.top };
-    };
-
-    els.canvasHost.addEventListener('pointerdown', (evt) => {
-      clearTimeout(tracker.pendingTimer);
-      tracker.pendingTimer = null;
-      clearManualGestureChip();
-      if (!String(state.activeTool || '').startsWith('pen-')) return;
-      if (evt.pointerType === 'mouse' && evt.button !== 0) return;
-      tracker.rect = els.canvasStage.getBoundingClientRect();
-      tracker.pointerId = evt.pointerId;
-      tracker.startedAt = Date.now();
-      tracker.lastMoveAt = tracker.startedAt;
-      tracker.pauseCount = 0;
-      tracker.points = [getRelPos(evt)];
-    }, { passive: true });
-
-    els.canvasHost.addEventListener('pointermove', (evt) => {
-      if (tracker.pointerId === null || evt.pointerId !== tracker.pointerId) return;
-      const nowMove = Date.now();
-      if (tracker.lastMoveAt && nowMove - tracker.lastMoveAt >= 480) {
-        tracker.pauseCount = (tracker.pauseCount || 0) + 1;
-      }
-      tracker.lastMoveAt = nowMove;
-      const pt = getRelPos(evt);
-      const prev = tracker.points[tracker.points.length - 1];
-      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 3) {
-        tracker.points.push(pt);
-        if (tracker.points.length > 240) tracker.points.shift();
-      }
-    }, { passive: true });
-
-    const finishStroke = (evt) => {
-      if (tracker.pointerId === null || evt.pointerId !== tracker.pointerId) return;
-      const pt = getRelPos(evt);
-      tracker.points.push(pt);
-      const points = tracker.points;
-      const startedAt = tracker.startedAt || Date.now();
-      const pauseCount = tracker.pauseCount || 0;
-      tracker.pointerId = null;
-      tracker.points = [];
-      tracker.rect = null;
-
-      const now = Date.now();
-      if (now - (state.lastConsumedInkAt || 0) < 420) return;
-      if (!window.WhiteboardCompanion || typeof window.WhiteboardCompanion.analyzeStroke !== 'function') return;
-      const analyzed = window.WhiteboardCompanion.analyzeStroke(points, now);
-      if (!analyzed) return;
-      const durationMs = Math.max(1, now - startedAt);
-      const avgSpeed = (analyzed.pathLen / durationMs) * 1000;
-      state.lastStrokeKinematics = {
-        startedAt,
-        endedAt: now,
-        durationMs,
-        pathLen: analyzed.pathLen,
-        avgSpeed,
-        pauseCount,
-        hesitant: Boolean(pauseCount >= 1 || (durationMs >= 1600 && avgSpeed < 95 && analyzed.pathLen >= 24)),
-      };
-
-      const detected = window.WhiteboardCompanion.detectQuestionMarkGesture(tracker.lastStroke, analyzed);
-      if (detected) {
-        tracker.lastStroke = null;
-        const stageW = els.canvasStage.clientWidth || 1000;
-        const stageH = els.canvasStage.clientHeight || 600;
-        const normX = Math.round(Math.max(24, Math.min(976, (detected.centerX / stageW) * 1000)));
-        const normY = Math.round(Math.max(24, Math.min(976, (detected.centerY / stageH) * 1000)));
-        const gesture = { kind: 'question_mark', x: normX, y: normY };
-
-        showGestureRipple(detected.centerX, detected.centerY);
-
-        const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
-        const hasAnyBrain = Boolean(state.companionApi.api_ready || state.companionApi.fast_brain?.ready);
-        if (state.tutorRoute === 'native' && canObserveBoard() && isAutoMode && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
-          if (els.rhythmPhase) els.rhythmPhase.textContent = '收到你的小问号…';
-          clearTimeout(tracker.pendingTimer);
-          tracker.pendingTimer = setTimeout(() => {
-            tracker.pendingTimer = null;
-            if (!canObserveBoard() || state.tutorRoute !== 'native') return;
-            tracker.lastTriggeredAt = Date.now();
-            toggleCompanionPanel(true);
-            void requestCompanionCheck({ trigger: 'gesture_question', hintLevel: 1, gesture });
-          }, 850);
-        } else {
-          showManualGestureAskChip(detected.centerX, detected.centerY, gesture);
+  function buildTugWhiteboardHost(initialStatus = null) {
+    return {
+      version: 2,
+      initialStatus,
+      mountEl: els.companionMount,
+      resizerEl: els.resizer,
+      toggleBtn: els.toggleCompanionBtn,
+      dividerEl: els.companionDivider,
+      topDotEl: els.topCompanionDot,
+      discoverySlotEl: els.discoverySlot,
+      canvasStageEl: els.canvasStage,
+      canvasHostEl: els.canvasHost,
+      pinLayerEl: els.pinLayer,
+      getBoard: () => state.board,
+      getQuestionMeta: () => state.board?.question || null,
+      getQuestionQueue: () => ({ queue: state.questionQueue, index: state.questionIndex }),
+      setQuestionIndex: (idx) => { state.questionIndex = Number(idx) || 0; },
+      openOrCreateForQuestion: (pubId, opts) => openOrCreateForQuestion(pubId, opts),
+      getActiveTool: () => state.activeTool,
+      getLastConsumedInkAt: () => state.lastConsumedInkAt || 0,
+      setLastStrokeKinematics: (k) => { state.lastStrokeKinematics = k; },
+      markStrokesSeen: (capturedEls, newEls) => {
+        if (Array.isArray(newEls) && newEls.length > 0) {
+          state.lastBatchStrokeElements = newEls.slice();
         }
-        return;
+        if (Array.isArray(capturedEls)) {
+          capturedEls.forEach((el) => state.seenStrokeElements.add(el));
+        }
+      },
+      isLanDevice,
+      isCompanionActive: () => Boolean(state.companionPluginActive),
+      isPanelOpen: () => Boolean(state.companionOpen),
+      setPanelOpen: (forceOpen, opts) => toggleCompanionPanel(forceOpen, opts),
+      captureSnapshot: (opts) => captureViewportSnapshotForCompanion(opts || {}),
+      ensureQuestionCardRegions: (opts) => ensureQuestionCardRegions(opts),
+      computeCanvasSpatiotemporalState: (nowMs) => computeCanvasSpatiotemporalState(nowMs),
+      collectCanvasSpatialContext: (...args) => collectCanvasSpatialContext(...args),
+      buildStrokeDiffEntries: () => buildStrokeDiffEntries(),
+      computeCanvasSpatialDiff: (...args) => computeCanvasSpatialDiff(...args),
+      buildTemporalFilmstripDataUrl: (...args) => buildTemporalFilmstripDataUrl(...args),
+      downscaleDataUrl: (...args) => downscaleDataUrl(...args),
+      reframeBoardForStage: (opts) => reframeBoardForStage(opts),
+      addSpatialPin: (pinData, captureInfo, tipId) => addSpatialPin(pinData, captureInfo, tipId),
+      clearSpatialPins: () => clearSpatialPins(),
+      getSpatialPinCount: () => state.spatialPins.length,
+      repositionSpatialPins: () => repositionSpatialPins(),
+      showVisualCues: (rawCues, captureInfo) => showVisualCues(rawCues, captureInfo),
+      replayVisualCues: (mappedCues) => replayVisualCues(mappedCues),
+      clearVisualCues: () => clearVisualCues(),
+      apiJson,
+      showToast,
+      escapeHtml,
+      renderMathText,
+      appendInlineMarkdownMath,
+      readPref,
+      writePref,
+      openCompanionSettings: (opts) => ensureCompanionPluginSettingsLoaded(opts).then((mod) => mod?.openModal?.()),
+      refreshPluginState: () => refreshCompanionApiStatus(),
+      reloadCompanionPlugin: () => handleCompanionHotInstalled(),
+      recordArchiveUserMessage: (payload, opts) => archiveRuntime.client?.record('user_message', payload, opts),
+      saveCodexTurnToArchive: (board, turn, text) => saveCodexTurnToArchive(board, turn, text),
+      getJournalEvents: (board) => journalEvents(board),
+      on: onCompanionEvent,
+      off: offCompanionEvent,
+    };
+  }
+
+  let _companionUiLoadPromise = null;
+
+  function unloadCompanionWhiteboardPlugin() {
+    try {
+      state.companionUiInstance?.unmount?.();
+    } catch (_) {}
+    try {
+      window.TiyoujuCompanionWhiteboardUI?.unmount?.();
+    } catch (_) {}
+    state.companionUiInstance = null;
+    state.companionUiMounted = false;
+    _companionUiLoadPromise = null;
+    if (els.companionMount) els.companionMount.replaceChildren();
+  }
+
+  async function loadCompanionWhiteboardPlugin({ forceReload = false, initialStatus = null } = {}) {
+    if (isLanDevice() || !els.companionMount) return null;
+    const existingApi = window.TiyoujuCompanionWhiteboardUI;
+    if (!forceReload && state.companionUiMounted && existingApi && !existingApi.__stub) {
+      if (initialStatus) emitCompanionEvent('status-refresh', { status: initialStatus });
+      return state.companionUiInstance;
+    }
+    if (!forceReload && _companionUiLoadPromise) return _companionUiLoadPromise;
+
+    const run = async () => {
+      if (forceReload || state.companionUiMounted) {
+        unloadCompanionWhiteboardPlugin();
       }
-      tracker.lastStroke = analyzed;
+      const bust = Date.now();
+      await loadDynamicStylesheet('tugCompanionWhiteboardUiCss', `/whiteboard-companion-ui.css?v=${bust}`);
+      try {
+        await loadDynamicScript(`/whiteboard-companion.js?v=${bust}`);
+        await loadDynamicScript(`/whiteboard-stickers.js?v=${bust}`);
+        await loadDynamicScript(`/whiteboard-companion-ui.js?v=${bust}`);
+      } catch (err) {
+        showToast(err?.message || '伴学侧栏模块加载失败', 'error', 3200);
+        return null;
+      }
+      if (!state.companionPluginActive || isLanDevice()) return null;
+      const mod = window.TiyoujuCompanionWhiteboardUI;
+      if (!mod || typeof mod.mount !== 'function') return null;
+      const host = buildTugWhiteboardHost(initialStatus);
+      window.TugWhiteboardHost = host;
+      state.companionUiInstance = mod.mount(host);
+      state.companionUiMounted = true;
+      return state.companionUiInstance;
     };
 
-    els.canvasHost.addEventListener('pointerup', finishStroke, { passive: true });
-    els.canvasHost.addEventListener('pointercancel', () => {
-      tracker.pointerId = null;
-      tracker.points = [];
-      tracker.rect = null;
-    }, { passive: true });
-    window.addEventListener('resize', () => { tracker.rect = null; }, { passive: true });
+    const p = run().finally(() => {
+      if (_companionUiLoadPromise === p) _companionUiLoadPromise = null;
+    });
+    _companionUiLoadPromise = p;
+    return p;
   }
 
-  function buddyAvatarMarkup(size = 26) {
-    const info = activeAvatarInfo();
-    if (info.url) {
-      const presetAttr = info.presetKey ? ` data-avatar-preset="${escapeHtml(info.presetKey)}"` : '';
-      return `<img class="wb-avatar-img" src="${escapeHtml(info.url)}"${presetAttr} width="${size}" height="${size}" alt="" aria-hidden="true">`;
+  async function handleCompanionHotInstalled() {
+    if (isLanDevice()) return;
+    if (window.TugPlugins?.loadActive) {
+      await window.TugPlugins.loadActive({ force: true }).catch(() => null);
     }
-    return [
-      `<svg class="wb-buddy-svg" viewBox="0 0 48 48" width="${size}" height="${size}" fill="none" aria-hidden="true">`,
-      '  <path class="wb-buddy-stem" d="M24 13.5C24 9.5 25.8 7 27.6 5.8" stroke="#166534" stroke-width="2.4" stroke-linecap="round"/>',
-      '  <path class="wb-buddy-leaf" d="M25.6 10.6C27.2 4.6 34.4 3.4 37.8 6.8C35.8 11.4 30.2 13.2 25.6 10.6Z" fill="#22B573"/>',
-      '  <path d="M27.4 9.8C30 8.6 32.8 7.7 35.4 7.2" stroke="#D1FAE5" stroke-width="1.2" stroke-linecap="round"/>',
-      '  <circle class="wb-buddy-body" cx="24" cy="27.5" r="15.8" fill="#FF842D"/>',
-      '  <ellipse cx="18.2" cy="19.6" rx="5.2" ry="2.7" transform="rotate(-24 18.2 19.6)" fill="#FFF4E6" opacity="0.52"/>',
-      '  <ellipse cx="15.2" cy="29.8" rx="2.7" ry="1.6" fill="#FF5A36" opacity="0.34"/>',
-      '  <ellipse cx="32.8" cy="29.8" rx="2.7" ry="1.6" fill="#FF5A36" opacity="0.34"/>',
-      '  <g class="wb-buddy-eyes">',
-      '    <rect x="17.3" y="23.8" width="3.1" height="4.4" rx="1.55" fill="#2C1A0E"/>',
-      '    <rect x="27.6" y="23.8" width="3.1" height="4.4" rx="1.55" fill="#2C1A0E"/>',
-      '    <circle cx="18.3" cy="25.0" r="0.75" fill="#FFFFFF"/>',
-      '    <circle cx="28.6" cy="25.0" r="0.75" fill="#FFFFFF"/>',
-      '  </g>',
-      '  <g class="wb-buddy-glasses">',
-      '    <circle cx="18.9" cy="26.0" r="4.1" stroke="#3F2A1D" stroke-width="1.4" fill="rgba(255,255,255,0.18)"/>',
-      '    <circle cx="29.1" cy="26.0" r="4.1" stroke="#3F2A1D" stroke-width="1.4" fill="rgba(255,255,255,0.18)"/>',
-      '    <path d="M23.0 26.0H25.0" stroke="#3F2A1D" stroke-width="1.4"/>',
-      '  </g>',
-      '  <path class="wb-buddy-mouth" d="M21.0 31.3Q24 33.9 27.0 31.3" stroke="#2C1A0E" stroke-width="1.8" stroke-linecap="round"/>',
-      '</svg>',
-    ].join('');
+    await refreshCompanionApiStatus({ forceReload: true, autoOpen: true });
   }
 
-  function wrapWithBuddyAvatar(contentNode, { thinking = false, continuation = false } = {}) {
-    const row = document.createElement('div');
-    row.className = `wb-tip-row${thinking ? ' is-thinking' : ''}${continuation ? ' is-followup' : ''}`;
-    const avatar = document.createElement('div');
-    avatar.className = `wb-mini-avatar${continuation ? ' is-spacer' : ''}`;
-    avatar.setAttribute('aria-hidden', 'true');
-    if (!continuation) {
-      avatar.innerHTML = buddyAvatarMarkup(24);
-    }
-    row.append(avatar, contentNode);
-    return row;
-  }
+  async function applyCompanionPluginAvailability(isActive, statusData = null, { forceReload = false, autoOpen = false } = {}) {
+    const active = Boolean(isActive) && !isLanDevice();
+    const wasActive = state.companionPluginActive;
+    state.companionPluginActive = active;
 
-  function renderCompanionFeed() {
-    const feed = els.companionFeed;
-    if (!feed) return;
-    const visibleTips = state.companionTips.filter((t) => !t.dismissed);
-    feed.innerHTML = '';
+    if (els.toggleCompanionBtn) els.toggleCompanionBtn.hidden = !active;
+    if (els.companionDivider) els.companionDivider.hidden = !active;
 
-    if (visibleTips.length === 0 && !state.solutionRevealed && !state.pendingUser) {
-      const card = document.createElement('div');
-      card.id = 'wbCalmEmpty';
-      card.className = 'wb-calm-card';
-      const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
-      const pCopy = TEACHER_COPY;
-      const subText = isAutoMode ? pCopy.calmAuto : pCopy.calmManual;
-      card.innerHTML = [
-        `<div class="wb-calm-mascot" aria-hidden="true">${buddyAvatarMarkup(58)}</div>`,
-        `<div class="wb-calm-title">${escapeHtml(pCopy.calmTitle)}</div>`,
-        `<div id="wbCalmSub" class="wb-calm-sub">${escapeHtml(subText)}</div>`,
-      ].join('');
-      const starters = document.createElement('div');
-      starters.className = 'wb-starter-pills';
-      const s1 = document.createElement('button');
-      s1.type = 'button';
-      s1.className = 'wb-starter-pill';
-      s1.textContent = '这题从哪下手？';
-      s1.addEventListener('click', () => {
-        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 1 });
+    if (!active) {
+      unloadCompanionWhiteboardPlugin();
+      const prevStageW = els.canvasStage ? (els.canvasStage.clientWidth || state.lastStageWidth || 0) : 0;
+      state.companionOpen = false;
+      if (els.companionMount) els.companionMount.hidden = true;
+      if (els.resizer) els.resizer.hidden = true;
+      if (!isLanDevice() && els.discoverySlot && window.TugPlugins?.renderDiscoveryPrompt) {
+        window.TugPlugins.renderDiscoveryPrompt({
+          pluginId: 'tiyouju-companion',
+          container: els.discoverySlot,
+          onInstalled: () => {
+            void handleCompanionHotInstalled();
+          },
+        });
+      }
+      requestAnimationFrame(() => {
+        const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
+        if (nextStageW > 0 && prevStageW > 0 && Math.abs(nextStageW - prevStageW) >= 4) {
+          state.lastStageWidth = nextStageW;
+          reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevStageW });
+        }
+        repositionSpatialPins();
+        repositionVisualCues();
       });
-      const s2 = document.createElement('button');
-      s2.type = 'button';
-      s2.className = 'wb-starter-pill is-sage';
-      s2.textContent = '先看一眼画布';
-      s2.addEventListener('click', () => {
-        void requestCompanionCheck({ trigger: 'manual_check', hintLevel: 1 });
-      });
-      starters.append(s1, s2);
-      card.appendChild(starters);
-      feed.appendChild(card);
       return;
     }
 
-    visibleTips.forEach((tip, tipIdx) => {
-      const isLatestTip = tipIdx === visibleTips.length - 1;
-      if (tip.user_message || tip.user_image_url) {
-        const userBubble = document.createElement('div');
-        userBubble.className = `wb-msg-user${tip.user_image_url ? ' has-image' : ''}`;
-        if (tip.quoted_text) {
-          const qBtn = document.createElement('button');
-          qBtn.type = 'button';
-          qBtn.className = 'wb-msg-quote';
-          qBtn.textContent = `引用：${String(tip.quoted_text).slice(0, 80)}`;
-          qBtn.addEventListener('click', () => scrollToQuotedTip(tip.quoted_tip_id));
-          userBubble.appendChild(qBtn);
+    if (els.discoverySlot) {
+      els.discoverySlot.replaceChildren();
+      els.discoverySlot.hidden = true;
+    }
+    await loadCompanionWhiteboardPlugin({ forceReload, initialStatus: statusData });
+    if (!state.companionPluginActive) return;
+    if (autoOpen) {
+      toggleCompanionPanel(true, { persist: true });
+    } else if (!wasActive) {
+      const wantOpen = readPref(STORAGE_KEYS.companionOpen, '1') !== '0';
+      toggleCompanionPanel(wantOpen, { persist: false });
+    }
+    if (statusData) {
+      emitCompanionEvent('status-refresh', { status: statusData });
+    }
+  }
+
+  async function refreshCompanionApiStatus({ forceReload = false, autoOpen = false } = {}) {
+    if (isLanDevice()) {
+      await applyCompanionPluginAvailability(false);
+      return;
+    }
+    const prevStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
+    let effectiveForceReload = Boolean(forceReload);
+    try {
+      if (window.TugPlugins?.loadActive) {
+        const snap = await window.TugPlugins.loadActive({ force: true }).catch(() => null);
+        const compInfo = snap?.plugins?.['tiyouju-companion'];
+        if (compInfo && (!compInfo.enabled || !compInfo.installed)) {
+          state.lastCompanionPluginVersion = '';
+          await applyCompanionPluginAvailability(false);
+          return;
         }
-        if (tip.user_image_url) {
-          const uImg = document.createElement('img');
-          uImg.className = 'wb-msg-user-img';
-          uImg.src = String(tip.user_image_url);
-          uImg.alt = '我发送的图片';
-          uImg.loading = 'lazy';
-          userBubble.appendChild(uImg);
+        const nextVer = String(compInfo?.version || '').trim();
+        if (nextVer && state.lastCompanionPluginVersion && nextVer !== state.lastCompanionPluginVersion) {
+          effectiveForceReload = true;
         }
-        if (tip.user_message) {
-          const uText = document.createElement('span');
-          uText.textContent = tip.user_message;
-          userBubble.appendChild(uText);
-        }
-        feed.appendChild(userBubble);
+        if (nextVer) state.lastCompanionPluginVersion = nextVer;
       }
-
-      const card = document.createElement('article');
-      const isCelebrate = tip.action === 'celebrate_wrap' || tip.status === 'completed';
-      const statusCls = isCelebrate
-        ? 'is-celebrate'
-        : tip.status === 'minor_slip'
-          ? 'is-minor_slip'
-          : tip.urgency === 'nudge'
-            ? 'is-nudge'
-            : '';
-      const isContinuation = Boolean(
-        tip.is_followup && !tip.user_message && !tip.user_image_url && tipIdx > 0,
-      );
-      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.streaming ? ' is-streaming' : ''}${isContinuation ? ' is-followup' : ''}`;
-      card.dataset.tipId = tip.id;
-
-      if (tip.collapsed) {
-        const row = document.createElement('div');
-        row.className = 'wb-tip-collapsed-row';
-        const preview = document.createElement('span');
-        preview.className = 'wb-tip-collapsed-text';
-        renderMathText(preview, tip.headline || '有个小想法，要听听吗？');
-        row.appendChild(preview);
-        card.appendChild(row);
-
-        const actions = document.createElement('div');
-        actions.className = 'wb-tip-actions';
-        const expandBtn = document.createElement('button');
-        expandBtn.type = 'button';
-        expandBtn.className = 'wb-inline-chip is-primary';
-        expandBtn.dataset.wbTipAction = 'primary';
-        expandBtn.setAttribute('aria-keyshortcuts', 'Q');
-        expandBtn.title = '快捷键：Q';
-        expandBtn.textContent = '听听看';
-        const expandKbd = document.createElement('kbd');
-        expandKbd.className = 'wb-chip-kbd';
-        expandKbd.setAttribute('aria-hidden', 'true');
-        expandKbd.textContent = 'Q';
-        expandBtn.appendChild(expandKbd);
-        expandBtn.addEventListener('click', () => {
-          tip.collapsed = false;
-          state.unansweredAutoTips = 0;
-          state.lastUserActivityAt = Date.now();
-          renderCompanionFeed();
-          updateRhythmUI();
-        });
-        const dismissBtn = document.createElement('button');
-        dismissBtn.type = 'button';
-        dismissBtn.className = 'wb-inline-chip is-quiet';
-        dismissBtn.dataset.wbTipAction = 'later';
-        dismissBtn.setAttribute('aria-keyshortcuts', 'W');
-        dismissBtn.title = '快捷键：W';
-        dismissBtn.textContent = '我再想想';
-        const dismissKbd = document.createElement('kbd');
-        dismissKbd.className = 'wb-chip-kbd';
-        dismissKbd.setAttribute('aria-hidden', 'true');
-        dismissKbd.textContent = 'W';
-        dismissBtn.appendChild(dismissKbd);
-        dismissBtn.addEventListener('click', () => {
-          tip.dismissed = true;
-          if (state.monitor) state.monitor.snooze(5 * 60_000);
-        stopAutoObservation();
-          renderCompanionFeed();
-          updateRhythmUI();
-        });
-        actions.append(expandBtn, dismissBtn);
-        card.appendChild(actions);
-        feed.appendChild(wrapWithBuddyAvatar(card));
-        return;
+      const data = await apiJson('/api/whiteboards/companion/status');
+      const installed = !(data?.engine_installed === false);
+      await applyCompanionPluginAvailability(installed, data, { forceReload: effectiveForceReload, autoOpen });
+      const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
+      if (prevStageW > 0 && nextStageW > 0 && Math.abs(nextStageW - prevStageW) > 12) {
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevStageW }));
       }
-
-      const body = document.createElement('div');
-      body.className = 'wb-tip-body';
-      const msgText = String(tip.suggestion || tip.headline || '').trim();
-      const sg = document.createElement('div');
-      sg.className = 'wb-stream-text';
-      if (tip.streaming) {
-        renderStreamingText(sg, tip.suggestion || '');
-      } else {
-        renderCompanionRichText(sg, msgText);
-      }
-      body.appendChild(sg);
-
-      if (isCompanionStickersEnabled() && !tip.streaming && !tip.deepPending && tip.sticker && window.WhiteboardStickers) {
-        const stickerEl = window.WhiteboardStickers.createStickerElement(tip.sticker);
-        if (stickerEl) body.appendChild(stickerEl);
-      }
-      if (isCompanionStickersEnabled() && !tip.streaming && !tip.deepPending && tip.learned_sticker) {
-        const ls = tip.learned_sticker;
-        const pill = document.createElement('div');
-        pill.className = 'wb-learned-sticker-pill';
-        const emLabel = ls.emotion_label || ls.emotion || '已归类';
-        pill.textContent = ls.duplicate
-          ? `已认识这张表情包 · ${emLabel}`
-          : `已学会表情包 · ${emLabel}`;
-        body.appendChild(pill);
-      }
-
-      const lv = Number(tip.hint_level || 1);
-      const actions = document.createElement('div');
-      actions.className = 'wb-tip-actions';
-      if (tip.streaming) {
-        /* streaming in progress: hold action chips until final done */
-      } else if (tip.isGreetingCheck && !tip.deepPending) {
-        const helpBtn = document.createElement('button');
-        helpBtn.type = 'button';
-        helpBtn.className = 'wb-inline-chip is-primary';
-        helpBtn.dataset.wbTipAction = 'primary';
-        helpBtn.setAttribute('aria-keyshortcuts', 'Q');
-        helpBtn.title = '快捷键：Q';
-        helpBtn.textContent = '给点方向';
-        const helpKbd = document.createElement('kbd');
-        helpKbd.className = 'wb-chip-kbd';
-        helpKbd.setAttribute('aria-hidden', 'true');
-        helpKbd.textContent = 'Q';
-        helpBtn.appendChild(helpKbd);
-        helpBtn.addEventListener('click', () => {
-          tip.isGreetingCheck = false;
-          void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 1 });
-        });
-        const laterBtn = document.createElement('button');
-        laterBtn.type = 'button';
-        laterBtn.className = 'wb-inline-chip is-quiet';
-        laterBtn.dataset.wbTipAction = 'later';
-        laterBtn.setAttribute('aria-keyshortcuts', 'W');
-        laterBtn.title = '快捷键：W';
-        laterBtn.textContent = '我再想想';
-        const laterKbd = document.createElement('kbd');
-        laterKbd.className = 'wb-chip-kbd';
-        laterKbd.setAttribute('aria-hidden', 'true');
-        laterKbd.textContent = 'W';
-        laterBtn.appendChild(laterKbd);
-        laterBtn.addEventListener('click', () => {
-          tip.isGreetingCheck = false;
-          renderCompanionFeed();
-        });
-        actions.append(helpBtn, laterBtn);
-      } else if (isCelebrate) {
-        if (state.questionIndex < state.questionQueue.length - 1) {
-          const nextBtn = document.createElement('button');
-          nextBtn.type = 'button';
-          nextBtn.className = 'wb-inline-chip';
-          nextBtn.textContent = '下一题 ›';
-          nextBtn.addEventListener('click', () => {
-            state.questionIndex += 1;
-            void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
-          });
-          actions.appendChild(nextBtn);
-        }
-      } else if (isLatestTip && lv < 4 && !tip.isLocalSystem && !tip.deepPending && !tip.wasGreeting && !tip.is_bridge) {
-        const nextLv = Math.min(4, Math.max(lv + 1, Number(tip.next_hint_level || lv + 1)));
-        const deeperBtn = document.createElement('button');
-        deeperBtn.type = 'button';
-        deeperBtn.className = 'wb-inline-chip is-quiet';
-        deeperBtn.textContent = '再点拨一步 ›';
-        deeperBtn.addEventListener('click', () => {
-          void requestCompanionCheck({ trigger: 'hint_step', hintLevel: nextLv });
-        });
-        actions.appendChild(deeperBtn);
-      }
-
-      if (Array.isArray(tip.mappedVisualCues) && tip.mappedVisualCues.length > 0 && !tip.deepPending) {
-        const cueBtn = document.createElement('button');
-        cueBtn.type = 'button';
-        cueBtn.className = 'wb-inline-chip';
-        cueBtn.textContent = '重显指引';
-        cueBtn.addEventListener('click', () => replayVisualCues(tip.mappedVisualCues));
-        actions.appendChild(cueBtn);
-      }
-      if (tip.streaming) {
-        const stopStreamBtn = document.createElement('button');
-        stopStreamBtn.type = 'button';
-        stopStreamBtn.className = 'wb-inline-chip is-quiet wb-stop-stream-btn';
-        stopStreamBtn.textContent = '停止生成';
-        stopStreamBtn.addEventListener('click', () => {
-          abortPendingDeepThink({ removeStallTip: false });
-          showToast('已停止生成', 'info', 2000);
-        });
-        actions.appendChild(stopStreamBtn);
-      } else if (msgText && !tip.isLocalSystem) {
-        const quoteBtn = document.createElement('button');
-        quoteBtn.type = 'button';
-        quoteBtn.className = 'wb-inline-chip is-quiet wb-tip-quote-btn';
-        quoteBtn.textContent = '引用';
-        quoteBtn.addEventListener('click', () => {
-          setChatQuote(tip);
-          els.askInput?.focus?.();
-        });
-        actions.appendChild(quoteBtn);
-      }
-      card.appendChild(body);
-      if (actions.childElementCount > 0) card.appendChild(actions);
-      feed.appendChild(
-        wrapWithBuddyAvatar(card, {
-          thinking: Boolean(tip.streaming),
-          continuation: isContinuation,
-        }),
-      );
-      if (tip.deepPending && !tip.streaming) {
-        const thinkBubble = buildWaitingStatusBubble({
-          label: tip.thinkingCaption || state.activeStageLabel || '正在核对这一步…',
-          forTipId: tip.id,
-        });
-        feed.appendChild(wrapWithBuddyAvatar(thinkBubble, { thinking: true, continuation: true }));
-      }
-    });
-
-    if (state.pendingUser) {
-      // 乐观上屏：点发送的瞬间就显示用户气泡（含刚发的图片/表情包）与克制的真实阶段等待反馈
-      if (state.pendingUser.text || state.pendingUser.imageUrl) {
-        const pendingBubble = document.createElement('div');
-        pendingBubble.className = `wb-msg-user${state.pendingUser.imageUrl ? ' has-image' : ''}`;
-        if (state.pendingUser.imageUrl) {
-          const pImg = document.createElement('img');
-          pImg.className = 'wb-msg-user-img';
-          pImg.src = state.pendingUser.imageUrl;
-          pImg.alt = '待发送图片';
-          pendingBubble.appendChild(pImg);
-        }
-        if (state.pendingUser.text) {
-          const pText = document.createElement('span');
-          pText.textContent = state.pendingUser.text;
-          pendingBubble.appendChild(pText);
-        }
-        feed.appendChild(pendingBubble);
-      }
-      const typing = buildWaitingStatusBubble({
-        label: state.activeStageLabel || '正在读取你的板书…',
-      });
-      feed.appendChild(wrapWithBuddyAvatar(typing, { thinking: true }));
-    }
-
-    if (state.solutionRevealed) {
-      renderReferenceSolutionCard(feed);
-    }
-
-    feed.scrollTop = feed.scrollHeight;
-  }
-
-  function renderReferenceSolutionCard(feed) {
-    const q = state.board && state.board.question;
-    const ref = q && q.reference_solution;
-    const box = document.createElement('section');
-    box.className = 'wb-ref-card';
-    const title = document.createElement('div');
-    title.className = 'wb-ref-title';
-    title.innerHTML = `<span>${escapeHtml((ref && ref.source_label) || '参考解析')}</span>`;
-    const hideBtn = document.createElement('button');
-    hideBtn.type = 'button';
-    hideBtn.className = 'wb-btn is-sm is-ghost';
-    hideBtn.textContent = '收起';
-    hideBtn.addEventListener('click', () => {
-      state.solutionRevealed = false;
-      renderCompanionFeed();
-    });
-    title.appendChild(hideBtn);
-    box.appendChild(title);
-
-    if (ref && (ref.answer || ref.analysis || (ref.figures && ref.figures.length))) {
-      if (ref.answer) {
-        const ans = document.createElement('div');
-        ans.className = 'wb-ref-section';
-        renderMathText(ans, `答案：${ref.answer}`);
-        box.appendChild(ans);
-      }
-      if (ref.analysis) {
-        const ana = document.createElement('div');
-        ana.className = 'wb-ref-section';
-        renderMathText(ana, ref.analysis);
-        box.appendChild(ana);
-      }
-      if (Array.isArray(ref.figures) && ref.figures.length) {
-        const figs = document.createElement('div');
-        figs.className = 'wb-ref-figures';
-        ref.figures.forEach((fig) => {
-          if (fig && fig.url) {
-            const img = document.createElement('img');
-            img.src = fig.url;
-            img.alt = '参考解析配图';
-            figs.appendChild(img);
-          }
-        });
-        box.appendChild(figs);
-      }
-    } else {
-      const emptyRef = document.createElement('div');
-      emptyRef.className = 'wb-ref-section';
-      emptyRef.textContent = '这道题目前还没有保存参考解析。可以点击下方「Lv.3 验算」或直接向伴学助手提问。';
-      box.appendChild(emptyRef);
-    }
-    feed.appendChild(box);
-  }
-
-  function hasBalancedInlineMath(text) {
-    const str = String(text || '');
-    if (!str.includes('$')) return false;
-    let count = 0;
-    for (let i = 0; i < str.length; i += 1) {
-      if (str[i] === '\\') {
-        i += 1;
-        continue;
-      }
-      if (str[i] === '$') count += 1;
-    }
-    return count >= 2 && count % 2 === 0;
-  }
-
-  function renderStreamingText(container, text) {
-    if (!container) return;
-    const content = String(text || '');
-    if (content && hasBalancedInlineMath(content)) {
-      renderMathText(container, content);
-    } else {
-      container.textContent = content;
-      container.style.whiteSpace = 'pre-wrap';
-    }
-    const caret = document.createElement('span');
-    caret.className = 'wb-stream-caret';
-    caret.setAttribute('aria-hidden', 'true');
-    container.appendChild(caret);
-  }
-
-  function scheduleStreamingTipPaint(tip) {
-    if (!tip) return;
-    if (typeof tip.streamTarget !== 'string') {
-      tip.streamTarget = String(tip.suggestion || '');
-    }
-    const reducedMotion = Boolean(
-      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    );
-    state.streamPendingTipId = tip.id;
-    if (state.streamRafId) return;
-
-    const stepFrame = () => {
-      state.streamRafId = null;
-      const targetId = state.streamPendingTipId;
-      const activeTip = state.companionTips.find((item) => item.id === targetId);
-      if (!activeTip || !activeTip.streaming || !els.companionFeed) {
-        state.streamPendingTipId = '';
-        return;
-      }
-      const target = String(activeTip.streamTarget || '');
-      const current = String(activeTip.suggestion || '');
-      if (current.length < target.length) {
-        const remaining = target.length - current.length;
-        const step = reducedMotion ? remaining : Math.max(1, Math.min(8, Math.ceil(remaining / 8)));
-        activeTip.suggestion = target.slice(0, current.length + step);
-      }
-      const card = els.companionFeed.querySelector(`.wb-tip-card[data-tip-id="${targetId}"]`);
-      const textEl = card ? card.querySelector('.wb-stream-text') : null;
-      if (textEl) {
-        renderStreamingText(textEl, activeTip.suggestion || '');
-        els.companionFeed.scrollTop = els.companionFeed.scrollHeight;
-      } else {
-        renderCompanionFeed();
-      }
-      if ((activeTip.suggestion || '').length < target.length) {
-        state.streamRafId = requestAnimationFrame(stepFrame);
-      } else {
-        state.streamPendingTipId = '';
-        if (typeof activeTip._onStreamDrain === 'function') {
-          const cb = activeTip._onStreamDrain;
-          activeTip._onStreamDrain = null;
-          cb();
-        }
-      }
-    };
-
-    state.streamRafId = requestAnimationFrame(stepFrame);
-  }
-
-  function waitForStreamReveal(tip, finalText, { maxWaitMs = 420 } = {}) {
-    if (!tip || !tip.streaming) return Promise.resolve();
-    const target = String(finalText || tip.streamTarget || tip.suggestion || '');
-    tip.streamTarget = target;
-    if ((tip.suggestion || '').length >= target.length) return Promise.resolve();
-    scheduleStreamingTipPaint(tip);
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        tip._onStreamDrain = null;
-        resolve();
-      };
-      tip._onStreamDrain = finish;
-      setTimeout(finish, maxWaitMs);
-    });
-  }
-
-  function collectCompanionSocialContext(nowMs, currentStrokeCount) {
-    const visibleTips = Array.isArray(state.companionTips) ? state.companionTips.filter((t) => !t.dismissed) : [];
-    const hasUnreadCollapsed = visibleTips.some((t) => Boolean(t.collapsed));
-    const out = {
-      unanswered_auto_tips: Math.max(0, Number(state.unansweredAutoTips || 0)),
-      has_unread_collapsed: hasUnreadCollapsed,
-    };
-    if (Number(state.lastCompanionSpokenAt || 0) > 0 && nowMs >= state.lastCompanionSpokenAt) {
-      out.last_spoken_age_seconds = Math.max(0, Math.floor((nowMs - state.lastCompanionSpokenAt) / 1000));
-      if (state.strokesAtLastCompanionTip !== null && Number.isFinite(Number(state.strokesAtLastCompanionTip))) {
-        out.strokes_since_last_tip = Math.max(
-          0,
-          Number(currentStrokeCount || 0) - Number(state.strokesAtLastCompanionTip),
-        );
-      }
-    }
-    return out;
-  }
-
-  function recordCompanionSpoken({ nowMs = Date.now(), strokeCount = 0, isAuto = false } = {}) {
-    state.lastCompanionSpokenAt = nowMs;
-    state.strokesAtLastCompanionTip = Math.max(0, Number(strokeCount || 0));
-    if (isAuto) {
-      state.unansweredAutoTips = Number(state.unansweredAutoTips || 0) + 1;
-    } else {
-      state.unansweredAutoTips = 0;
+    } catch (_) {
+      await applyCompanionPluginAvailability(false);
     }
   }
+
+  // ------------------------- 开源思考档案：旧浏览器记录迁移助手 -------------------------
 
   let journalDB;
   function journalKey(board) {
@@ -14334,6 +12437,7 @@
     });
     return entry;
   }
+
   async function journalEvents(board) {
     const db = await openJournalDB();
     return new Promise((resolve, reject) => {
@@ -14349,106 +12453,18 @@
     });
   }
 
-
-  const CODEX_BRIDGE = 'http://127.0.0.1:18768';
-  const CODEX_CLIENT = 'tiyouju-whiteboard-v1';
-  const CODEX_MODE_KEY = 'tiyouju_wb_tutor_v1';
-
-  function wantsCodex(mode, trigger, message, detailed, lastBrain, codexConnected = true) {
-    if (!mode || mode === 'native' || trigger.startsWith('auto_')) return false;
-    if (mode === 'codex') return true;
-    if (mode === 'hybrid' && codexConnected !== true) return false;
-    if (trigger === 'done_check') return true;
-    if (trigger !== 'user_question') return false;
-    return detailed || /为什么|为啥|比较|对比|详[细解]|展开讲|没[听看]懂|反例|完整解|你.{0,5}(错了|不对)|重新核|复盘|证明|深入|等价|讲透|codex/i.test(message)
-      || (lastBrain === 'codex' && /^(继续|那|可是|所以|但是|刚才|这个|这一步|上面|再|还有|怎么|能否|换个|不对)/.test(message));
-  }
-
-  async function restoreCodexTurns(board, seq, rows) {
-    try {
-      if (state.board?.id !== board.id || seq !== state.companionSeq) return;
-      const turns = rows.filter((r) => r.board === board.id && r.turn?.brain === 'codex').slice(-12);
-      if (!turns.length) return;
-      const seen = new Set(state.companionTips.map(item => item.id));
-      const saved = turns.filter(r => !seen.has(r.turn.id)).map((r) => ({
-        ...r.turn, at: r.at, suggestion: r.text, collapsed: false, dismissed: false,
-      }));
-      state.companionTips = [...state.companionTips, ...saved].sort((a, b) =>
-        (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
-      renderCompanionFeed();
-    } catch (_) { /* 记录不可用不阻断白板 */ }
-  }
-
-  async function codexHealth() {
-    const status = $('wbCodexStatus');
-    try {
-      const resp = await fetch(CODEX_BRIDGE + '/health', {
-        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(2500),
-      });
-      const info = await resp.json();
-      if (!resp.ok || info.app !== CODEX_CLIENT || !info.installed) throw new Error();
-      state.codexConnected = true;
-      status.textContent = info.busy ? '服务忙 · 刷新' : '本机已连接';
-      return true;
-    } catch (_) {
-      state.codexConnected = false;
-      status.textContent = '未连接 · 重查';
-      return false;
-    }
-  }
-
-  async function askCodex(board, payload, signal) {
-    if (isLanDevice()) throw new Error('仅限电脑端使用 Codex');
-    if (!await codexHealth()) throw new Error('未连接 Codex，请运行「题有据 · Codex 伴学」后重试。');
-    if (signal.aborted) throw new DOMException('已取消', 'AbortError');
-    const content = board.question?.content || {};
-    const history = state.companionTips.filter((item) => !item.dismissed && !item.streaming &&
-      !item.is_bridge && !item.collapsed && !item.trigger?.startsWith('auto_') && item.suggestion)
-      .slice(-4).map((item) => ({
-        student: String(item.user_message || '').slice(0, 1200),
-        tutor: String(item.suggestion).slice(0, 2300),
-      }));
-    const data = {
-      id: crypto.randomUUID(),
-      action: payload.action, message: payload.message, level: payload.level, gesture: payload.gesture,
-      stem: String(content.stem || '').slice(0, 7000),
-      options: JSON.stringify(content.options || []).slice(0, 3500),
-      history, board: payload.snapshot, closeup: payload.closeup, attachment: payload.attachment,
-    };
-    if (!data.board && !data.attachment && data.action !== 'user_question' && data.action !== 'explain') {
-      throw new Error('未获取到板书，请检查白板后重试。');
-    }
-    let result;
-    try {
-      const resp = await fetch(CODEX_BRIDGE + '/lesson', {
-        method: 'POST', credentials: 'omit', redirect: 'error', signal,
-        headers: { 'Content-Type': 'application/json', 'X-TYJ-Client': CODEX_CLIENT },
-        body: JSON.stringify(data),
-      });
-      result = await resp.json();
-      if (!resp.ok) throw new Error(result.error || 'Codex 核对未完成。');
-    } catch (err) {
-      if (err instanceof TypeError) throw new Error('本机 Codex 服务中断，请重新启动后重试。');
-      throw err;
-    }
-    if (result.app !== CODEX_CLIENT || !result.answer?.trim()) throw new Error('Codex 未返回有效正文。');
-    $('wbCodexStatus').textContent = '本机已连接';
-    return { result: { should_speak: true, action: 'soft_whisper', suggestion: result.answer } };
-  }
-
-  function clearLessonRetry() {
-    state.companionRetry = null;
-    $('wbRetryRow').hidden = true;
-    $('wbRetryText').textContent = '';
-  }
-
   async function copyLocalText(board, row) {
     const text = '【' + row.role + '】\n' + row.text;
     const response = await fetch('/api/whiteboards/' + encodeURIComponent(board.id) + '/archive/notes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-      body: JSON.stringify({ kind: 'private', private: true, at: row.at,
-        journal_key: String(row.at) + ':' + row.key, text }),
+      body: JSON.stringify({
+        kind: 'private',
+        private: true,
+        at: row.at,
+        journal_key: String(row.at) + ':' + row.key,
+        text,
+      }),
     });
     const data = await response.json();
     if (response.ok && data.ok !== false) return true;
@@ -14456,1023 +12472,87 @@
     throw new Error(data.error || '无法写入思考档案');
   }
 
-  async function saveCodexTurn(board, turn, text) {
+  async function saveCodexTurnToArchive(board, turn, text) {
     try {
       const row = await addJournalEvent(board, 'Codex 详解', text, turn);
-      if (state.board?.id === board.id) $('wbLegacyBtn').hidden = false;
+      if (state.board?.id === board.id) {
+        const legacyBtn = $('wbLegacyBtn');
+        if (legacyBtn) legacyBtn.hidden = false;
+      }
       await copyLocalText(board, row);
     } catch (err) {
-      showToast('Codex 记录未完整保存，请备份本页回答。' + err.message, 'error', 5000);
+      showToast('Codex 记录未完整保存，请备份本页回答。' + (err?.message || ''), 'error', 5000);
     }
   }
 
   async function loadLocalHistory(board) {
-    $('wbLegacyBtn').hidden = true;
-    $('wbLegacyDialog').close();
+    const legacyBtn = $('wbLegacyBtn');
+    const legacyDialog = $('wbLegacyDialog');
+    if (legacyBtn) legacyBtn.hidden = true;
+    if (legacyDialog?.open) legacyDialog.close();
     try {
       const rows = await journalEvents(board);
       if (state.board !== board) return;
-      $('wbLegacyBtn').hidden = rows.length === 0;
-      await restoreCodexTurns(board, state.companionSeq, rows);
+      if (legacyBtn) legacyBtn.hidden = rows.length === 0;
     } catch (_) {
-      // An unavailable browser store must not block the board or suppress a manual retry.
-      if (state.board === board) $('wbLegacyBtn').hidden = false;
+      if (state.board === board && legacyBtn) legacyBtn.hidden = false;
     }
   }
 
-  function setupTutorOptions(sendQuestion) {
+  function setupLegacyJournalUI() {
     if (isLanDevice()) return;
-    const route = $('wbTutorRoute');
-    const saved = readPref(CODEX_MODE_KEY, 'native');
-    route.value = ['codex', 'hybrid'].includes(saved) ? saved : 'native';
-    function applyRoute() {
-      state.tutorRoute = route.value;
-      $('wbTutorSummary').textContent = route.selectedOptions[0].textContent;
-      if (route.value === 'codex') stopAutoObservation();
-      if (route.value !== 'native') void codexHealth();
-      const api = state.companionApi || {};
-      if (els.apiNotice) els.apiNotice.hidden = route.value === 'codex' || Boolean(api.api_ready && api.vision_ready);
-      syncBrainPillUI();
-      updateRhythmUI();
-    }
-    applyRoute();
-    route.addEventListener('change', () => {
-      writePref(CODEX_MODE_KEY, route.value);
-      applyRoute();
-    });
-    window.addEventListener('tiyouju-tutor-route', (evt) => {
-      const next = evt?.detail;
-      if (!['native', 'hybrid', 'codex'].includes(next)) return;
-      route.value = next;
-      applyRoute();
-    });
-    $('wbTutorOptions').onclick = () => {
-      toggleToolsPopover(false);
-      $('wbTutorDialog').showModal();
-      if (route.value !== 'native') void codexHealth();
-    };
-    $('wbCodexStatus').onclick = () => void codexHealth();
-    $('wbExplain').onclick = () => {
-      toggleToolsPopover(false);
-      sendQuestion(true);
-    };
-    $('wbRetryCancel').onclick = clearLessonRetry;
-    $('wbRetry').onclick = () => {
-      const retry = state.companionRetry;
-      clearLessonRetry();
-      if (retry && retry.boardId === state.board?.id) void requestCompanionCheck(retry.options);
-    };
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) stopAutoObservation();
-    });
-    $('wbLegacyClose').onclick = () => $('wbLegacyDialog').close();
-    $('wbLegacyBtn').onclick = async () => {
-      const board = state.board;
-      if (!board) return;
-      const dialog = $('wbLegacyDialog');
-      const status = $('wbLegacyStatus');
-      const copy = $('wbLegacyImport');
-      const backup = $('wbLegacyBackup');
-      const list = $('wbLegacyList');
-      status.textContent = '正在读取…';
-      list.textContent = '';
-      copy.disabled = backup.disabled = true;
-      dialog.showModal();
-      try {
-        const rows = await journalEvents(board);
-        if (state.board !== board || !dialog.open) return;
-        const matching = rows.filter(r => r.board === board.id && r.text);
-        list.textContent = rows.map(r => [r.at, r.role, r.text, r.image ? '（含图片）' : ''].join(' ')).join('\n\n');
-        status.textContent = '本题 ' + rows.length + ' 条，本页可导入 ' + matching.length + ' 条。';
-        backup.disabled = !rows.length;
-        copy.disabled = !matching.length;
-        backup.onclick = () => {
-          const a = document.createElement('a');
-          a.download = '题有据-本题旧记录-' + board.id + '.json';
-          a.href = URL.createObjectURL(new Blob([JSON.stringify(rows)], { type: 'application/json' }));
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-        };
-        copy.onclick = async () => {
-          copy.disabled = true;
-          let created = 0, skipped = 0, failed = 0;
-          for (const row of matching) {
-            if (!dialog.open || state.board !== board) return;
-            try {
-              if (await copyLocalText(board, row)) created++;
-              else skipped++;
-            } catch (_) { failed++; }
-          }
-          if (state.board !== board) return;
-          status.textContent = '已导入 ' + created + ' 条，已存在 ' + skipped + ' 条，失败 ' + failed + ' 条。原记录已保留。';
-          copy.disabled = false;
-          if (created) void archiveRuntime.drawer?.refresh?.();
-        };
-      } catch (_) { status.textContent = '无法读取当前浏览器的旧记录，请检查本地存储权限。'; }
-    };
-  }
-
-  function setChatQuote(tip) {
-    if (!tip) return;
-    const raw = String(tip.suggestion || tip.headline || '').replace(/\s+/g, ' ').trim();
-    if (!raw) return;
-    state.chatQuote = { tipId: String(tip.id || ''), text: raw.slice(0, 600) };
-    renderChatQuoteUI();
-  }
-
-  function clearChatQuote() {
-    state.chatQuote = null;
-    renderChatQuoteUI();
-  }
-
-  function renderChatQuoteUI() {
-    if (!els.askQuote || !els.askQuoteText) return;
-    const q = state.chatQuote;
-    if (!q || !q.text) {
-      els.askQuote.hidden = true;
-      els.askQuoteText.textContent = '';
-      return;
-    }
-    els.askQuoteText.textContent = `引用：${q.text.slice(0, 120)}`;
-    els.askQuote.hidden = false;
-  }
-
-  function scrollToQuotedTip(tipId) {
-    if (!tipId || !els.companionFeed) return;
-    const target = els.companionFeed.querySelector(`.wb-tip-card[data-tip-id="${tipId}"]`);
-    if (!target) return;
-    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    target.classList.add('is-quote-highlight');
-    setTimeout(() => target.classList.remove('is-quote-highlight'), 1800);
-  }
-
-  async function requestCompanionCheck({
-    detailed = false,
-    trigger = 'manual_check',
-    hintLevel = 1,
-    userMessage = '',
-    userImageDataUrl = '',
-    quotedTipId = '',
-    quotedText = '',
-    teachSticker = false,
-    blankPrompt = false,
-    gesture = null,
-  } = {}) {
-    if (!state.board) return;
-    const isAuto = trigger.startsWith('auto_');
-    const isSilentAuto = isAuto && trigger !== 'auto_greeting';
-    if (isLanDevice() || (isAuto && (!canObserveBoard() || state.companionBusy))) return;
-    if (!isAuto) {
-      clearLessonRetry();
-      if (trigger === 'done_check') {
-        state.companionReviewRequested = true;
-        stopAutoObservation();
-      }
-    }
-    const lessonBoard = state.board;
-    const lastBrain = state.companionTips.at(-1)?.brain;
-    const codexWanted = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, lastBrain);
-    const useCodex = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, lastBrain, state.codexConnected);
-    if (codexWanted && !useCodex) {
-      showToast('未连接 Codex 伴学，本次由随堂老师继续。', 'info', 2600);
-      void codexHealth();
-    }
-    const retry = (reason) => {
-      if (isAuto || state.board?.id !== boardId || state.companionSeq !== seq) return;
-      state.companionRetry = { boardId, options: { trigger, hintLevel, userMessage, detailed, userImageDataUrl, teachSticker, blankPrompt, gesture } };
-      $('wbRetryText').textContent = reason || '本次讲解未完成';
-      $('wbRetryRow').hidden = false;
-    };
-    const dualMode = state.companionApi.dual_mode || 'dual';
-    const fastReady = Boolean(state.companionApi.fast_brain?.ready);
-    const deepReady = Boolean(state.companionApi.deep_brain?.ready);
-    if (isAuto && !state.companionApi.api_ready && !fastReady) return;
-    // Barge-In：正在流式输出或深度思考时用户主动发新提问/点按钮，中断旧轮次但绝不撤回已说出的旧气泡
-    if (!isAuto && state.companionBusy) {
-      abortPendingDeepThink({ removeStallTip: false });
-    }
-    if (!isAuto && trigger !== 'auto_greeting') {
-      state.lastUserActivityAt = Date.now();
-      state.unansweredGreetingCount = 0;
-      state.unansweredAutoTips = 0;
-    }
-
-    const seq = ++state.companionSeq;
-    const turnId = ++state.companionTurnId;
-    const boardId = state.board.id;
-    const requestId = 'req_' + (window.crypto?.randomUUID?.()?.replace(/-/g, '').slice(0, 14) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
-    state.activeCompanionRequestId = useCodex ? '' : requestId;
-    state.activeCompanionBoardId = boardId;
-    const archiveSendId = 'send-' + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2));
-    if (!isAuto && userMessage.trim()) {
-      archiveRuntime.client?.record('user_message', {
-        text: userMessage, turn_id: turnId, trigger, has_image: Boolean(userImageDataUrl),
-      }, { eventId: archiveSendId, boardId });
-    }
-    const preferDeep = detailed && dualMode === 'dual' && deepReady;
-    const firstBrain = useCodex ? 'codex' : (preferDeep || dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
-    let resolvedBrain = firstBrain;
-    let routeMetaInfo = { brainLabel: '', model: '', provider: '', reason: '' };
-    if ((userMessage || userImageDataUrl) && !isAuto) {
-      state.pendingUser = { seq, text: userMessage, imageUrl: userImageDataUrl };
-      renderCompanionFeed();
-    }
-    const clearPendingUser = () => {
-      if (state.pendingUser && state.pendingUser.seq === seq) {
-        state.pendingUser = null;
-        renderCompanionFeed();
-      }
-    };
-
-    const fastController = new AbortController();
-    state.fastAbortController = fastController;
-    state.companionBusy = true;
-    state.companionBusyBrain = firstBrain;
-    state.companionBusyIsAuto = isAuto;
-    state.activeThinkingCaption = '';
-    state.activeStageLabel = !isAuto
-      ? (trigger === 'done_check' ? '正在读取你的板书…' : '正在准备核对…')
-      : '';
-    state.waitingStartedAt = !isAuto ? Date.now() : 0;
-    if (!isAuto && !state.pendingUser) {
-      // 即使通过按钮触发（无聊天输入文本），也显示克制的真实阶段反馈与停止按钮
-      state.pendingUser = { seq, text: '', imageUrl: '' };
-      renderCompanionFeed();
-    }
-    if (state.monitor) state.monitor.setInFlight(true);
-    if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
-      const b = state.monitor.budgetInfo ? state.monitor.budgetInfo() : null;
-      if (b && b.exhausted) state.monitor.extendBudget(5);
-    }
-    updateRhythmUI();
-
-    let handoffStarted = false;
-    let tip = null;
-    const tipId = `${Date.now()}-${seq}`;
-    try {
-      await ensureQuestionCardRegions();
-      const nowCapture = Date.now();
-      const spatiotemporal = computeCanvasSpatiotemporalState(nowCapture);
-      const captureInfo = await captureViewportSnapshotForCompanion({
-        interactive: !isAuto,
-        fullBoard:
-          trigger === 'done_check' ||
-          trigger === 'user_question' ||
-          trigger === 'manual_check' ||
-          trigger === 'hint_step',
-        spatiotemporal,
-      });
-      const snapshot = captureInfo.dataUrl;
-      const recentCloseupSnapshot = captureInfo.recentCloseupDataUrl || '';
-      const diagnosticOverlaySnapshot = captureInfo.diagnosticOverlayDataUrl || '';
-      const capturedStrokeEls = Array.isArray(captureInfo.capturedStrokeElements) ? captureInfo.capturedStrokeElements : [];
-      const newStrokeEls = Array.isArray(captureInfo.newStrokeElements) ? captureInfo.newStrokeElements : [];
-      const previousSnapshot = state.lastCheckedSnapshot || '';
-      const telemetry = state.monitor ? state.monitor.telemetry(nowCapture) : {};
-      const socialContext = collectCompanionSocialContext(nowCapture, telemetry.stroke_count);
-      const spatialContext = collectCanvasSpatialContext(
-        newStrokeEls,
-        spatiotemporal,
-        Boolean(captureInfo.hasTemporalOverlay),
-        captureInfo.perceptualLayers || null,
-      );
-      if (spatialContext) {
-        telemetry.spatial_context = spatialContext;
-      }
-      const filmstripDataUrl =
-        firstBrain === 'deep' && captureInfo.cleanMainForFilmstrip
-          ? await buildTemporalFilmstripDataUrl(captureInfo.cleanMainForFilmstrip, nowCapture)
-          : '';
-      const currDiffEntries = buildStrokeDiffEntries();
-      const canvasDiff = computeCanvasSpatialDiff(state.lastSentStrokeSnapshot, currDiffEntries, {
-        recentErases: telemetry.recent_erases,
-        recentUndos: telemetry.recent_undos,
-      });
-      const capturedFullBoard = Boolean(captureInfo.capturedFullBoard);
-
-      const markCapturedStrokesSeen = () => {
-        if (trigger === 'auto_greeting') return;
-        if (newStrokeEls.length > 0) {
-          state.lastBatchStrokeElements = newStrokeEls.slice();
-        }
-        capturedStrokeEls.forEach((el) => state.seenStrokeElements.add(el));
-        state.lastSentStrokeSnapshot = currDiffEntries;
-      };
-
-      let payloadGesture = gesture;
-      if (
-        gesture &&
-        captureInfo &&
-        captureInfo.screenW > 0 &&
-        captureInfo.screenH > 0
-      ) {
-        if (captureInfo.canvasBounds && captureInfo.viewport && window.jsdraw?.Vec2) {
-          const gxPx = (Number(gesture.x || 500) / 1000) * captureInfo.screenW;
-          const gyPx = (Number(gesture.y || 500) / 1000) * captureInfo.screenH;
-          const worldPt = captureInfo.viewport.screenToCanvas(window.jsdraw.Vec2.of(gxPx, gyPx));
-          if (worldPt && Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
-            const rx = Math.round(Math.max(0, Math.min(1000, ((worldPt.x - captureInfo.canvasBounds.minX) / captureInfo.canvasBounds.width) * 1000)));
-            const ry = Math.round(Math.max(0, Math.min(1000, ((worldPt.y - captureInfo.canvasBounds.minY) / captureInfo.canvasBounds.height) * 1000)));
-            payloadGesture = { ...gesture, x: rx, y: ry };
-          }
-        } else if (captureInfo.crop && captureInfo.crop.cropped) {
-          const gxPx = (Number(gesture.x || 500) / 1000) * captureInfo.screenW;
-          const gyPx = (Number(gesture.y || 500) / 1000) * captureInfo.screenH;
-          const rx = Math.round(Math.max(0, Math.min(1000, ((gxPx - captureInfo.crop.x) / captureInfo.crop.w) * 1000)));
-          const ry = Math.round(Math.max(0, Math.min(1000, ((gyPx - captureInfo.crop.y) / captureInfo.crop.h) * 1000)));
-          payloadGesture = { ...gesture, x: rx, y: ry };
-        }
-      }
-
-      if (fastController.signal.aborted || state.companionSeq !== seq || state.board?.id !== boardId ||
-          (isAuto && !canObserveBoard())) return;
-      const explanation = '沿原思路展开讲清依据、条件和边界，不补做未要求的小问。';
-      const data = useCodex ? await askCodex(lessonBoard, {
-        action: detailed ? 'explain' : trigger, message: userMessage, level: hintLevel,
-        gesture: payloadGesture, snapshot, closeup: recentCloseupSnapshot, attachment: userImageDataUrl,
-      }, fastController.signal) : await apiStreamCompanion(
-        `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
-        {
-          request_id: requestId,
-          trigger,
-          hint_level: hintLevel,
-          brain: firstBrain,
-          turn_id: turnId,
-          archive_send_id: archiveSendId,
-          user_message: userMessage || (detailed ? '请展开讲上一条回答。' : ''),
-          deep_focus: detailed ? explanation : '',
-          user_image_data_url: userImageDataUrl,
-          quoted_tip_id: quotedTipId || '',
-          quoted_text: quotedText || '',
-          teach_sticker: Boolean(isCompanionStickersEnabled() && teachSticker),
-          gesture: payloadGesture,
-          snapshot_data_url: snapshot,
-          previous_snapshot_data_url: firstBrain === 'deep' ? previousSnapshot : '',
-          recent_strokes_snapshot_data_url: recentCloseupSnapshot,
-          diagnostic_overlay_data_url: diagnosticOverlaySnapshot,
-          temporal_filmstrip_data_url: filmstripDataUrl,
-          canvas_diff: canvasDiff,
-          captured_full_board: capturedFullBoard,
-          social_context: socialContext,
-          telemetry,
-        },
-        {
-          signal: fastController.signal,
-          onStart: (meta) => {
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-            if (meta?.request_id) state.activeCompanionRequestId = String(meta.request_id);
-            const actualBrain = meta?.brain === 'deep' ? 'deep' : (meta?.brain === 'fast' ? 'fast' : firstBrain);
-            resolvedBrain = actualBrain;
-            state.companionBusyBrain = actualBrain;
-            routeMetaInfo = {
-              brainLabel: String(meta?.brain_label || (actualBrain === 'deep' ? '推理脑' : '快脑')),
-              model: String(meta?.model || ''),
-              provider: String(meta?.provider || ''),
-              reason: String(meta?.route_reason || ''),
-            };
-            if (tip) {
-              tip.brain = actualBrain;
-              tip.routeBrainLabel = routeMetaInfo.brainLabel;
-              tip.routeModel = routeMetaInfo.model;
-              tip.routeReason = routeMetaInfo.reason;
-            }
-            updateRhythmUI();
-          },
-          onStage: (stageObj) => {
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-            const label = String(stageObj?.label || '').trim();
-            if (label) {
-              state.activeStageLabel = label;
-              syncWaitingStatusDom();
-              updateRhythmUI();
-            }
-          },
-          onThinking: (caption) => {
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-            state.activeThinkingCaption = caption;
-            if (!state.activeStageLabel) state.activeStageLabel = caption;
-            syncWaitingStatusDom();
-            updateRhythmUI();
-          },
-          onDelta: (piece) => {
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-            if (!tip) {
-              const firstChars = piece.slice(0, 2);
-              tip = {
-                id: tipId,
-                trigger,
-                brain: resolvedBrain,
-                routeBrainLabel: routeMetaInfo.brainLabel,
-                routeModel: routeMetaInfo.model,
-                routeReason: routeMetaInfo.reason,
-                action: 'soft_whisper',
-                hint_level: hintLevel,
-                status: 'on_track',
-                urgency: 'gentle',
-                detected_stage: '沟通中',
-                headline: '',
-                suggestion: firstChars,
-                streamTarget: piece,
-                streaming: true,
-                deepPending: false,
-                is_bridge: false,
-                is_followup: false,
-                thinkingCaption: '',
-                isGreetingCheck: false,
-                wasGreeting: false,
-                next_hint_level: Math.min(4, hintLevel + 1),
-                user_message: userMessage,
-                user_image_url: userImageDataUrl,
-                quoted_tip_id: quotedTipId || '',
-                quoted_text: quotedText || '',
-                collapsed: false,
-                dismissed: false,
-              };
-              if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
-              state.companionTips.push(tip);
-              renderCompanionFeed();
-              updateRhythmUI();
-              if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
-            } else {
-              tip.streamTarget = `${tip.streamTarget ?? tip.suggestion ?? ''}${piece}`;
-              scheduleStreamingTipPaint(tip);
-            }
-          },
-        },
-      );
-      if (state.fastAbortController === fastController) state.fastAbortController = null;
-      if (state.activeCompanionRequestId === requestId) {
-        state.activeCompanionRequestId = '';
-        state.activeCompanionBoardId = '';
-      }
-      if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-
-      const latestStrokeCount = Number(state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0);
-      const boardMutatedDuringWait = latestStrokeCount !== Number(telemetry.stroke_count || 0);
-
-      const now = Date.now();
-      if (state.monitor) {
-        state.monitor.markChecked(now, {
-          countAsBlankPrompt: blankPrompt,
-          isAuto: isAuto && trigger !== 'auto_greeting',
-          isGreeting: trigger === 'auto_greeting',
-        });
-      }
-
-      const res = data.result || {};
-      if (trigger === 'auto_greeting' && !data.skipped && res.should_speak) {
-        state.lastGreetingAt = now;
-        state.unansweredGreetingCount = Number(state.unansweredGreetingCount || 0) + 1;
-      }
-      const actualFinalBrain = useCodex ? 'codex' : data.brain === 'deep' ? 'deep' : (data.brain === 'fast' ? 'fast' : resolvedBrain);
-      resolvedBrain = actualFinalBrain;
-      const shouldHandoff = Boolean(
-        actualFinalBrain === 'fast' &&
-        dualMode === 'dual' &&
-        deepReady &&
-        !data.skipped &&
-        res.need_deep === true,
-      );
-      const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
-
-      if (!shouldHandoff && !data.skipped && !boardMutatedDuringWait) {
-        if (snapshot) {
-          const scaled = await downscaleDataUrl(snapshot, 720);
-          if (seq !== state.companionSeq || state.board?.id !== boardId) return;
-          state.lastCheckedSnapshot = scaled;
-        }
-        markCapturedStrokesSeen();
-      }
-
-      if (trigger !== 'auto_greeting' && state.monitor && typeof state.monitor.applyAgentSchedule === 'function') {
-        state.monitor.applyAgentSchedule(
-          {
-            nextCheckInSeconds: res.next_check_in_seconds,
-            wakeOn: res.wake_on,
-            action: res.action,
-          },
-          now,
-        );
-      }
-      if (data.skipped) {
-        if (tip) {
-          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-          renderCompanionFeed();
-        }
-        return;
-      }
-
-      if (typeof res.progress_percent === 'number' && res.progress_percent > 0) {
-        setProgressPercent(res.progress_percent);
-      }
-
-      const action = String(res.action || (res.should_speak ? 'soft_whisper' : 'stay_silent'));
-
-      if (action === 'stay_silent' && !res.should_speak && !shouldHandoff) {
-        if (tip) {
-          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-          renderCompanionFeed();
-        }
-        return;
-      }
-
-      if (action === 'quiet_nod' && !res.should_speak && !shouldHandoff) {
-        if (tip) {
-          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-          renderCompanionFeed();
-        }
-        state.quietNodText = String(res.headline || '思路很稳').slice(0, 12);
-        state.quietNodUntil = Date.now() + 8_000;
-        if (res.avatar_mood) setTransientAvatarMood(res.avatar_mood, 8_000);
-        updateRhythmUI();
-        return;
-      }
-
-      const hasCardText = Boolean(res.suggestion || res.headline);
-      if (isSilentAuto && shouldHandoff) {
-        if (tip) {
-          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-          tip = null;
-          renderCompanionFeed();
-        }
-      } else if ((res.should_speak || shouldHandoff) && hasCardText) {
-        const finalCollapsed = shouldHandoff || useCodex
-          ? false
-          : window.WhiteboardCompanion.shouldStartCollapsed({
-              trigger,
-              action,
-              knock: typeof res.knock === 'boolean' ? res.knock : undefined,
-              status: res.status || 'on_track',
-              urgency: res.urgency || 'gentle',
-            });
-        if (tip) {
-          const finalText = res.suggestion || (res.pin && res.pin.note) || res.headline || tip.suggestion;
-          if (tip.streaming && !finalCollapsed) {
-            await waitForStreamReveal(tip, finalText);
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-          }
-          tip.streaming = false;
-          tip.streamTarget = finalText;
-          tip.action = action;
-          tip.status = res.status || 'on_track';
-          tip.urgency = res.urgency || 'gentle';
-          tip.detected_stage = res.detected_stage || '';
-          tip.headline = res.headline || '';
-          tip.suggestion = finalText;
-          tip.avatar_mood = res.avatar_mood || '';
-          tip.sticker = !isCompanionStickersEnabled() || shouldHandoff ? null : (res.sticker || null);
-          tip.learned_sticker = isCompanionStickersEnabled() ? (res.learned_sticker || null) : null;
-          if (tip.learned_sticker?.url) tip.user_image_url = tip.learned_sticker.url;
-          else if (userImageDataUrl && !tip.user_image_url) tip.user_image_url = userImageDataUrl;
-          tip.deepPending = shouldHandoff;
-          tip.is_bridge = shouldHandoff;
-          tip.thinkingCaption = shouldHandoff ? thinkingCaption : '';
-          tip.brain = actualFinalBrain;
-          tip.routeBrainLabel = String(data.brain_label || routeMetaInfo.brainLabel || (actualFinalBrain === 'deep' ? '推理脑' : '快脑'));
-          tip.routeModel = String(data.model || routeMetaInfo.model || '');
-          tip.routeReason = String(data.route_reason || routeMetaInfo.reason || '');
-          tip.isGreetingCheck = Boolean(trigger === 'gesture_question' && actualFinalBrain === 'fast' && !shouldHandoff);
-          tip.wasGreeting = Boolean(
-            (trigger === 'gesture_question' && actualFinalBrain === 'fast' && !shouldHandoff) || trigger === 'auto_greeting',
-          );
-          tip.next_hint_level = Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1)));
-          tip.collapsed = finalCollapsed;
-        } else {
-          tip = {
-            id: tipId,
-            trigger,
-            brain: actualFinalBrain,
-            routeBrainLabel: String(data.brain_label || routeMetaInfo.brainLabel || (actualFinalBrain === 'deep' ? '推理脑' : '快脑')),
-            routeModel: String(data.model || routeMetaInfo.model || ''),
-            routeReason: String(data.route_reason || routeMetaInfo.reason || ''),
-            action,
-            hint_level: hintLevel,
-            status: res.status || 'on_track',
-            urgency: res.urgency || 'gentle',
-            detected_stage: res.detected_stage || '',
-            headline: res.headline || '',
-            suggestion: res.suggestion || (res.pin && res.pin.note) || res.headline || '',
-            avatar_mood: res.avatar_mood || '',
-            sticker: !isCompanionStickersEnabled() || shouldHandoff ? null : (res.sticker || null),
-            learned_sticker: isCompanionStickersEnabled() ? (res.learned_sticker || null) : null,
-            streaming: false,
-            deepPending: shouldHandoff,
-            is_bridge: shouldHandoff,
-            thinkingCaption: shouldHandoff ? thinkingCaption : '',
-            isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
-            wasGreeting: Boolean(
-              (trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff) || trigger === 'auto_greeting',
-            ),
-            next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
-            user_message: userMessage,
-            user_image_url: (isCompanionStickersEnabled() ? res.learned_sticker?.url : '') || userImageDataUrl,
-            quoted_tip_id: quotedTipId || '',
-            quoted_text: quotedText || '',
-            collapsed: finalCollapsed,
-            dismissed: false,
+    const closeBtn = $('wbLegacyClose');
+    const openBtn = $('wbLegacyBtn');
+    if (closeBtn) closeBtn.onclick = () => $('wbLegacyDialog')?.close?.();
+    if (openBtn) {
+      openBtn.onclick = async () => {
+        const board = state.board;
+        if (!board) return;
+        const dialog = $('wbLegacyDialog');
+        const status = $('wbLegacyStatus');
+        const copy = $('wbLegacyImport');
+        const backup = $('wbLegacyBackup');
+        const list = $('wbLegacyList');
+        if (!dialog || !status || !copy || !backup || !list) return;
+        status.textContent = '正在读取…';
+        list.textContent = '';
+        copy.disabled = backup.disabled = true;
+        dialog.showModal();
+        try {
+          const rows = await journalEvents(board);
+          if (state.board !== board || !dialog.open) return;
+          const matching = rows.filter((r) => r.board === board.id && r.text);
+          list.textContent = rows.map((r) => [r.at, r.role, r.text, r.image ? '（含图片）' : ''].join(' ')).join('\n\n');
+          status.textContent = '本题 ' + rows.length + ' 条，本页可导入 ' + matching.length + ' 条。';
+          backup.disabled = !rows.length;
+          copy.disabled = !matching.length;
+          backup.onclick = () => {
+            const a = document.createElement('a');
+            a.download = '题有据-本题旧记录-' + board.id + '.json';
+            a.href = URL.createObjectURL(new Blob([JSON.stringify(rows)], { type: 'application/json' }));
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
           };
-          if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
-          state.companionTips.push(tip);
+          copy.onclick = async () => {
+            copy.disabled = true;
+            let created = 0, skipped = 0, failed = 0;
+            for (const row of matching) {
+              if (!dialog.open || state.board !== board) return;
+              try {
+                if (await copyLocalText(board, row)) created++;
+                else skipped++;
+              } catch (_) { failed++; }
+            }
+            if (state.board !== board) return;
+            status.textContent = '已导入 ' + created + ' 条，已存在 ' + skipped + ' 条，失败 ' + failed + ' 条。原记录已保留。';
+            copy.disabled = false;
+            if (created) void archiveRuntime.panel?.refreshIfOpen?.();
+          };
+        } catch (_) {
+          status.textContent = '无法读取当前浏览器的旧记录，请检查本地存储权限。';
         }
-        renderCompanionFeed();
-        if (useCodex && tip) {
-          const turn = { id: tipId, brain: 'codex', user_message: userMessage, trigger, hint_level: hintLevel };
-          void saveCodexTurn(lessonBoard, turn, res.suggestion);
-        }
-        if (!shouldHandoff && res.should_speak) {
-          const curStrokes = state.monitor ? state.monitor.telemetry(now).stroke_count : telemetry.stroke_count || 0;
-          recordCompanionSpoken({ nowMs: now, strokeCount: curStrokes, isAuto });
-        }
-      }
-
-      const suppressAutoOverlay = isSilentAuto && (shouldHandoff || Boolean(tip && tip.collapsed));
-      if (res.pin && res.pin.note && !suppressAutoOverlay) {
-        addSpatialPin(res.pin, captureInfo, hasCardText ? tipId : '');
-      }
-      if (Array.isArray(res.visual_cues) && res.visual_cues.length > 0 && !suppressAutoOverlay) {
-        const mappedCues = showVisualCues(res.visual_cues, captureInfo);
-        if (tip && mappedCues.length > 0) {
-          tip.mappedVisualCues = mappedCues;
-          renderCompanionFeed();
-        }
-      }
-      if (!shouldHandoff) {
-        if (res.avatar_mood) setTransientAvatarMood(res.avatar_mood);
-        if (!useCodex) state.memoryInteractionEpoch += 1;
-        if (action === 'celebrate_wrap' || res.status === 'completed') {
-          triggerSilentDream('wrap_up', boardId);
-        }
-      }
-      updateRhythmUI();
-
-      // Stage 2：快脑判断需要认真推演时，后台接力推理脑并以紧邻新气泡流式续说（绝不撤回或覆写第一条气泡）
-      if (shouldHandoff) {
-        if (seq !== state.companionSeq || state.board?.id !== boardId || (isAuto && !canObserveBoard())) return;
-        handoffStarted = true;
-        state.companionBusyBrain = 'deep';
-        state.companionBusyIsAuto = isAuto;
-        state.activeThinkingCaption = thinkingCaption;
-        state.deepStartedStrokeCount = Number(
-          state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0,
-        );
-        const deepController = new AbortController();
-        state.deepAbortController = deepController;
-        updateRhythmUI();
-        const fastTip = isSilentAuto ? null : tip;
-        const fastSummary = String(res.suggestion || res.headline || '').trim();
-        const deepFocus = String(res.deep_focus || '').trim();
-        void (async () => {
-          let deepStreamStarted = false;
-          let deepTip = null;
-          try {
-            const deepFilmstripUrl =
-              captureInfo.cleanMainForFilmstrip
-                ? await buildTemporalFilmstripDataUrl(captureInfo.cleanMainForFilmstrip, Date.now())
-                : '';
-            const deepData = await apiStreamCompanion(
-              `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
-              {
-                trigger,
-                hint_level: hintLevel,
-                brain: 'deep',
-                turn_id: turnId,
-                archive_send_id: archiveSendId,
-                deep_focus: deepFocus,
-                user_message: userMessage,
-                user_image_data_url: userImageDataUrl,
-                teach_sticker: Boolean(isCompanionStickersEnabled() && teachSticker && !res.learned_sticker),
-                fast_reply: isSilentAuto ? '' : fastSummary,
-                gesture: payloadGesture,
-                snapshot_data_url: snapshot,
-                previous_snapshot_data_url: previousSnapshot,
-                recent_strokes_snapshot_data_url: recentCloseupSnapshot,
-                diagnostic_overlay_data_url: diagnosticOverlaySnapshot,
-                temporal_filmstrip_data_url: deepFilmstripUrl,
-                canvas_diff: canvasDiff,
-                captured_full_board: capturedFullBoard,
-                social_context: socialContext,
-                telemetry,
-              },
-              {
-                signal: deepController.signal,
-                onStage: (stageObj) => {
-                  if (seq !== state.companionSeq) return;
-                  const label = String(stageObj?.label || '').trim();
-                  if (label) {
-                    state.activeStageLabel = label;
-                    if (fastTip && fastTip.deepPending && !deepStreamStarted) {
-                      fastTip.thinkingCaption = label;
-                    }
-                    syncWaitingStatusDom();
-                    updateRhythmUI();
-                  }
-                },
-                onThinking: (caption) => {
-                  if (seq !== state.companionSeq) return;
-                  state.activeThinkingCaption = caption;
-                  state.activeStageLabel = caption;
-                  if (fastTip && fastTip.deepPending && !deepStreamStarted) {
-                    fastTip.thinkingCaption = caption;
-                  }
-                  syncWaitingStatusDom();
-                  updateRhythmUI();
-                },
-                onDelta: (piece) => {
-                  if (isSilentAuto) return;
-                  if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-                  if (!deepStreamStarted) {
-                    deepStreamStarted = true;
-                    const firstChars = piece.slice(0, 2);
-                    if (fastTip) {
-                      fastTip.deepPending = false;
-                      fastTip.thinkingCaption = '';
-                    }
-                    deepTip = {
-                      id: `${Date.now()}-${seq}-d`,
-                      trigger,
-                      brain: 'deep',
-                      is_bridge: false,
-                      is_followup: Boolean(fastTip),
-                      action: 'soft_whisper',
-                      hint_level: hintLevel,
-                      status: 'on_track',
-                      urgency: 'gentle',
-                      detected_stage: '推导中',
-                      headline: '',
-                      suggestion: firstChars,
-                      streamTarget: piece,
-                      streaming: true,
-                      deepPending: false,
-                      thinkingCaption: '',
-                      isGreetingCheck: false,
-                      next_hint_level: Math.min(4, hintLevel + 1),
-                      user_message: fastTip ? '' : userMessage,
-                      user_image_url: fastTip ? '' : userImageDataUrl,
-                      collapsed: false,
-                      dismissed: false,
-                    };
-                    state.companionTips.push(deepTip);
-                    renderCompanionFeed();
-                    if (piece.length > firstChars.length) scheduleStreamingTipPaint(deepTip);
-                    updateRhythmUI();
-                  } else if (deepTip) {
-                    deepTip.streamTarget = `${deepTip.streamTarget ?? deepTip.suggestion ?? ''}${piece}`;
-                    scheduleStreamingTipPaint(deepTip);
-                  }
-                },
-              },
-            );
-            if (state.deepAbortController === deepController) state.deepAbortController = null;
-            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-            if (deepData.skipped) {
-              if (fastTip) {
-                fastTip.deepPending = false;
-                fastTip.thinkingCaption = '';
-              }
-              if (deepTip) {
-                deepTip.streaming = false;
-                if (!String(deepTip.suggestion || '').trim()) {
-                  state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
-                  deepTip = null;
-                }
-              }
-              renderCompanionFeed();
-              return;
-            }
-            if (snapshot) {
-              state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
-            }
-            markCapturedStrokesSeen();
-            const deepRes = deepData.result || {};
-            if (state.monitor && typeof state.monitor.applyAgentSchedule === 'function') {
-              state.monitor.applyAgentSchedule(
-                {
-                  nextCheckInSeconds: deepRes.next_check_in_seconds,
-                  wakeOn: deepRes.wake_on,
-                  action: deepRes.action,
-                },
-                Date.now(),
-              );
-            }
-            if (typeof deepRes.progress_percent === 'number' && deepRes.progress_percent > 0) {
-              setProgressPercent(deepRes.progress_percent);
-            }
-            const deepAction = String(deepRes.action || 'soft_whisper');
-            const deepCollapsed = window.WhiteboardCompanion.shouldStartCollapsed({
-              trigger,
-              action: deepAction,
-              knock: typeof deepRes.knock === 'boolean' ? deepRes.knock : undefined,
-              status: deepRes.status || 'on_track',
-              urgency: deepRes.urgency || 'gentle',
-            });
-            if (fastTip) {
-              fastTip.deepPending = false;
-              fastTip.thinkingCaption = '';
-            }
-            if (isSilentAuto && !deepRes.should_speak && (deepAction === 'stay_silent' || deepAction === 'quiet_nod')) {
-              if (deepTip) {
-                state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
-                deepTip = null;
-                renderCompanionFeed();
-              }
-              if (deepAction === 'quiet_nod') {
-                state.quietNodText = String(deepRes.headline || '思路很稳').slice(0, 12);
-                state.quietNodUntil = Date.now() + 8_000;
-                if (deepRes.avatar_mood) setTransientAvatarMood(deepRes.avatar_mood, 8_000);
-                updateRhythmUI();
-              }
-            } else if (deepTip) {
-              const deepFinalText = deepRes.should_speak
-                ? (deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepTip.suggestion)
-                : deepTip.suggestion;
-              if (deepTip.streaming) {
-                await waitForStreamReveal(deepTip, deepFinalText);
-                if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
-              }
-              deepTip.deepPending = false;
-              deepTip.streaming = false;
-              deepTip.streamTarget = deepFinalText;
-              deepTip.thinkingCaption = '';
-              deepTip.isGreetingCheck = false;
-              if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
-                deepTip.brain = 'deep';
-                deepTip.action = deepAction;
-                deepTip.status = deepRes.status || deepTip.status;
-                deepTip.urgency = deepRes.urgency || deepTip.urgency;
-                deepTip.detected_stage = deepRes.detected_stage || deepTip.detected_stage;
-                deepTip.headline = deepRes.headline || deepTip.headline;
-                deepTip.suggestion = deepFinalText;
-                deepTip.avatar_mood = deepRes.avatar_mood || deepTip.avatar_mood || '';
-                deepTip.sticker = isCompanionStickersEnabled() ? (deepRes.sticker || null) : null;
-                if (isCompanionStickersEnabled() && deepRes.learned_sticker) {
-                  deepTip.learned_sticker = deepRes.learned_sticker;
-                  if (deepRes.learned_sticker.url) {
-                    if (fastTip && !fastTip.user_image_url) fastTip.user_image_url = deepRes.learned_sticker.url;
-                    else if (!fastTip) deepTip.user_image_url = deepRes.learned_sticker.url;
-                  }
-                }
-                deepTip.next_hint_level = Math.min(
-                  4,
-                  Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
-                );
-                if (isSilentAuto) deepTip.collapsed = deepCollapsed;
-              }
-              renderCompanionFeed();
-            } else if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
-              const newTipId = `${Date.now()}-${seq}-d`;
-              if (isCompanionStickersEnabled() && deepRes.learned_sticker?.url && fastTip && !fastTip.user_image_url) {
-                fastTip.user_image_url = deepRes.learned_sticker.url;
-              }
-              deepTip = {
-                id: newTipId,
-                trigger,
-                brain: 'deep',
-                is_bridge: false,
-                is_followup: Boolean(fastTip),
-                action: deepAction,
-                hint_level: hintLevel,
-                status: deepRes.status || 'on_track',
-                urgency: deepRes.urgency || 'gentle',
-                detected_stage: deepRes.detected_stage || '',
-                headline: deepRes.headline || '',
-                suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepRes.headline || '',
-                avatar_mood: deepRes.avatar_mood || '',
-                sticker: isCompanionStickersEnabled() ? (deepRes.sticker || null) : null,
-                learned_sticker: isCompanionStickersEnabled() ? (deepRes.learned_sticker || null) : null,
-                streaming: false,
-                deepPending: false,
-                thinkingCaption: '',
-                isGreetingCheck: false,
-                next_hint_level: Math.min(
-                  4,
-                  Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
-                ),
-                user_message: fastTip ? '' : userMessage,
-                user_image_url: fastTip ? '' : ((isCompanionStickersEnabled() ? deepRes.learned_sticker?.url : '') || userImageDataUrl),
-                collapsed: isSilentAuto ? deepCollapsed : false,
-                dismissed: false,
-              };
-              state.companionTips.push(deepTip);
-              renderCompanionFeed();
-            } else if (fastTip) {
-              renderCompanionFeed();
-            }
-            const activeDeepTip = deepTip || fastTip;
-            if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
-              const nowDeep = Date.now();
-              const curStrokes = state.monitor ? state.monitor.telemetry(nowDeep).stroke_count : telemetry.stroke_count || 0;
-              recordCompanionSpoken({ nowMs: nowDeep, strokeCount: curStrokes, isAuto });
-            }
-            if (deepRes.pin && deepRes.pin.note && !(isSilentAuto && deepCollapsed)) {
-              addSpatialPin(deepRes.pin, captureInfo, activeDeepTip ? activeDeepTip.id : '');
-            }
-            if (Array.isArray(deepRes.visual_cues) && deepRes.visual_cues.length > 0 && !(isSilentAuto && deepCollapsed)) {
-              const mappedCues = showVisualCues(deepRes.visual_cues, captureInfo);
-              if (activeDeepTip && mappedCues.length > 0) {
-                activeDeepTip.mappedVisualCues = mappedCues;
-                renderCompanionFeed();
-              }
-            }
-            if (deepRes.avatar_mood) setTransientAvatarMood(deepRes.avatar_mood);
-            state.memoryInteractionEpoch += 1;
-            if (deepAction === 'celebrate_wrap' || deepRes.status === 'completed') {
-              triggerSilentDream('wrap_up', boardId);
-            }
-          } catch (err) {
-            if (err && err.name === 'AbortError') return;
-            if (seq === state.companionSeq) {
-              if (fastTip) {
-                fastTip.deepPending = false;
-                fastTip.thinkingCaption = '';
-              }
-              if (deepTip) {
-                deepTip.streaming = false;
-                if (!String(deepTip.suggestion || '').trim()) {
-                  state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
-                }
-              }
-              renderCompanionFeed();
-              if (!isAuto) {
-                retry(err.message);
-                showToast(err.message || '深入核查暂时未完成，可稍后再试', 'error', 3400);
-              }
-            }
-          } finally {
-            if (state.deepAbortController === deepController) state.deepAbortController = null;
-            if (seq === state.companionSeq) {
-              state.companionBusy = false;
-              state.companionBusyBrain = '';
-              state.companionBusyIsAuto = false;
-              state.activeThinkingCaption = '';
-              state.activeStageLabel = '';
-              state.waitingStartedAt = 0;
-              if (state.monitor) state.monitor.setInFlight(false);
-              updateRhythmUI();
-            }
-          }
-        })();
-      }
-    } catch (err) {
-      if (state.fastAbortController === fastController) state.fastAbortController = null;
-      if (err && err.name === 'AbortError') return;
-      if (tip) {
-        tip.streaming = false;
-        if (!String(tip.suggestion || '').trim()) {
-          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-        }
-        renderCompanionFeed();
-      }
-      if (!isAuto) {
-        retry(err.message);
-        showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
-      }
-      if (state.monitor) {
-        state.monitor.markChecked(Date.now(), {
-          countAsBlankPrompt: blankPrompt,
-          isAuto: isAuto && trigger !== 'auto_greeting',
-          isGreeting: trigger === 'auto_greeting',
-        });
-      }
-    } finally {
-      if (state.fastAbortController === fastController) state.fastAbortController = null;
-      clearPendingUser();
-      if (!handoffStarted && seq === state.companionSeq) {
-        state.companionBusy = false;
-        state.companionBusyBrain = '';
-        state.companionBusyIsAuto = false;
-        state.activeThinkingCaption = '';
-        state.activeStageLabel = '';
-        state.waitingStartedAt = 0;
-        if (state.monitor) state.monitor.setInFlight(false);
-        updateRhythmUI();
-      }
+      };
     }
-  }
-
-  function startCompanionTicker() {
-    clearInterval(state.tickTimer);
-    state.tickTimer = setInterval(() => {
-      updateRhythmUI();
-      if (!canObserveBoard() || state.companionBusy) return;
-      const tel = typeof state.monitor.telemetry === 'function'
-        ? state.monitor.telemetry(Date.now())
-        : state.monitor.getTelemetry?.(Date.now());
-      if (
-        state.memoryInteractionEpoch > state.memoryDreamedEpoch &&
-        Number(tel?.idle_seconds || 0) >= 180
-      ) {
-        triggerSilentDream('idle', state.board.id);
-      }
-      if (state.unansweredAutoTips >= 2 || Number(tel?.stroke_delta || 0) <= 0) return;
-      const decision = typeof state.monitor.evaluateTick === 'function' ? state.monitor.evaluateTick(Date.now()) : null;
-      if (decision) {
-        void requestCompanionCheck({
-          trigger: decision.trigger,
-          hintLevel: decision.hintLevel,
-          blankPrompt: Boolean(decision.blankPrompt),
-        });
-      }
-    }, 1000);
   }
 
   // ------------------------- 导出与题库回写 -------------------------
@@ -15627,8 +12707,8 @@
     const rawSaved = readPref(STORAGE_KEYS.companionWidth, '');
     const savedWidth = rawSaved ? Number(rawSaved) : 324;
     const initialWidth = rawSaved === '266' || rawSaved === '308' ? 324 : savedWidth;
-    if (Number.isFinite(initialWidth) && initialWidth >= 256 && initialWidth <= 460) {
-      els.companionPanel.style.width = `${initialWidth}px`;
+    if (els.companionMount && Number.isFinite(initialWidth) && initialWidth >= 256 && initialWidth <= 460) {
+      els.companionMount.style.width = `${initialWidth}px`;
     }
     state.lastStageWidth = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
     let dragging = false;
@@ -15639,37 +12719,39 @@
       els.resizer.setPointerCapture(evt.pointerId);
     });
     els.resizer.addEventListener('pointermove', (evt) => {
-      if (!dragging) return;
+      if (!dragging || !els.companionMount) return;
       const prevW = els.canvasStage ? (els.canvasStage.clientWidth || state.lastStageWidth) : state.lastStageWidth;
       const next = Math.max(256, Math.min(460, window.innerWidth - evt.clientX));
-      els.companionPanel.style.width = `${Math.round(next)}px`;
+      els.companionMount.style.width = `${Math.round(next)}px`;
       const nextW = els.canvasStage ? (els.canvasStage.clientWidth || prevW) : prevW;
       if (Math.abs(nextW - prevW) >= 2) {
         reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevW });
         state.lastStageWidth = nextW;
       }
-      if (els.toolsPopover && !els.toolsPopover.hidden) positionToolsPopover();
+      emitCompanionEvent('panel-resize', {});
     });
     const finish = () => {
       if (!dragging) return;
       dragging = false;
       state.resizingPanel = false;
       els.resizer.classList.remove('is-dragging');
-      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 324);
+      if (els.companionMount) {
+        writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionMount.style.width, 10) || 324);
+      }
       const nextW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextW > 0 && nextW !== state.lastStageWidth) {
         reframeBoardForStage({ mode: 'reflow', prevStageWidth: state.lastStageWidth });
         state.lastStageWidth = nextW;
       }
-      if (els.toolsPopover && !els.toolsPopover.hidden) positionToolsPopover();
+      emitCompanionEvent('panel-resize', {});
     };
     els.resizer.addEventListener('pointerup', finish);
     els.resizer.addEventListener('pointercancel', finish);
-    if (typeof ResizeObserver === 'function' && els.companionPanel) {
+    if (typeof ResizeObserver === 'function' && els.companionMount) {
       const ro = new ResizeObserver(() => {
-        if (els.toolsPopover && !els.toolsPopover.hidden) positionToolsPopover();
+        emitCompanionEvent('panel-resize', {});
       });
-      ro.observe(els.companionPanel);
+      ro.observe(els.companionMount);
     }
     if (typeof ResizeObserver === 'function' && els.canvasStage) {
       const stageRo = new ResizeObserver(() => {
@@ -15687,101 +12769,11 @@
     }
   }
 
-  function focusAskInput() {
-    if (els.companionPanel?.hidden) {
-      toggleCompanionPanel(true);
-    }
-    if (!els.askInput) return;
-    els.askInput.focus();
-    const len = els.askInput.value.length;
-    try {
-      els.askInput.setSelectionRange(len, len);
-    } catch {}
-  }
-
-  function computeUpwardPopoverPosition(triggerRect, popSize, viewportSize, { margin = 8, gap = 6 } = {}) {
-    const vw = Math.max(margin * 2 + 1, Number(viewportSize?.width) || 0);
-    const vh = Math.max(margin * 2 + 1, Number(viewportSize?.height) || 0);
-    const pw = Math.min(Math.max(1, Number(popSize?.width) || 0), vw - margin * 2);
-    const rawPh = Math.max(1, Number(popSize?.height) || 0);
-
-    let left = Number(triggerRect?.left);
-    if (!Number.isFinite(left)) left = margin;
-    if (left + pw > vw - margin) {
-      left = vw - margin - pw;
-    }
-    left = Math.max(margin, left);
-
-    const trigTop = Number(triggerRect?.top) || 0;
-    const trigBottom = Number(triggerRect?.bottom) || trigTop;
-    const availAbove = Math.max(0, trigTop - gap - margin);
-    const availBelow = Math.max(0, vh - margin - (trigBottom + gap));
-
-    let placement = 'top';
-    let maxHeight = Math.max(60, Math.floor(vh - margin * 2));
-    let top = margin;
-
-    if (rawPh <= availAbove) {
-      placement = 'top';
-      maxHeight = Math.max(60, Math.floor(availAbove));
-      top = trigTop - gap - rawPh;
-    } else if (rawPh <= availBelow) {
-      placement = 'bottom';
-      maxHeight = Math.max(60, Math.floor(availBelow));
-      top = trigBottom + gap;
-    } else if (availAbove >= availBelow) {
-      placement = 'top';
-      maxHeight = Math.max(60, Math.floor(availAbove));
-      const usedH = Math.min(rawPh, maxHeight);
-      top = Math.max(margin, trigTop - gap - usedH);
-    } else {
-      placement = 'bottom';
-      maxHeight = Math.max(60, Math.floor(availBelow));
-      top = trigBottom + gap;
-    }
-    return {
-      left: Math.round(left),
-      top: Math.round(top),
-      placement,
-      maxHeight,
-    };
-  }
-
-  function positionToolsPopover() {
-    if (!els.toolsPopover || !els.toolsToggleBtn || els.toolsPopover.hidden) return;
-    const tRect = els.toolsToggleBtn.getBoundingClientRect();
-    const pRect = els.toolsPopover.getBoundingClientRect();
-    const pos = computeUpwardPopoverPosition(
-      tRect,
-      { width: pRect.width || 204, height: pRect.height || 220 },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    els.toolsPopover.style.left = `${pos.left}px`;
-    els.toolsPopover.style.top = `${pos.top}px`;
-    els.toolsPopover.style.maxHeight = `${pos.maxHeight}px`;
-  }
-
-  function toggleToolsPopover(forceOpen) {
-    if (!els.toolsPopover || !els.toolsToggleBtn) return;
-    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.toolsPopover.hidden;
-    if (willOpen) {
-      toggleAvatarPopover(false);
-      toggleBrainDrawer(false);
-      els.toolsPopover.hidden = false;
-      els.toolsToggleBtn.setAttribute('aria-expanded', 'true');
-      positionToolsPopover();
-      requestAnimationFrame(positionToolsPopover);
-    } else {
-      els.toolsPopover.hidden = true;
-      els.toolsToggleBtn.setAttribute('aria-expanded', 'false');
-    }
-  }
-
   function toggleCompanionPanel(forceOpen, { persist = true } = {}) {
     const prevStageW = els.canvasStage ? (els.canvasStage.clientWidth || state.lastStageWidth || 0) : 0;
     if (!state.companionPluginActive) {
       state.companionOpen = false;
-      if (els.companionPanel) els.companionPanel.hidden = true;
+      if (els.companionMount) els.companionMount.hidden = true;
       if (els.resizer) els.resizer.hidden = true;
       const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextStageW > 0 && prevStageW > 0 && Math.abs(nextStageW - prevStageW) >= 4) {
@@ -15792,17 +12784,14 @@
     }
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.companionOpen;
     state.companionOpen = next;
-    if (!next) stopAutoObservation();
-    els.companionPanel.hidden = !next;
-    els.resizer.hidden = !next;
-    els.toggleCompanionBtn.classList.toggle('is-active', next);
-    els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
-    if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
-    if (!next) {
-      toggleToolsPopover(false);
-    } else if (state.board) {
-      scheduleBoardGreeting(state.board);
+    if (els.companionMount) els.companionMount.hidden = !next;
+    if (els.resizer) els.resizer.hidden = !next;
+    if (els.toggleCompanionBtn) {
+      els.toggleCompanionBtn.classList.toggle('is-active', next);
+      els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
     }
+    if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
+    emitCompanionEvent('panel-toggle', { open: next });
     const syncLayoutViewport = () => {
       const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextStageW > 0) {
@@ -16241,6 +13230,9 @@
         if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
         setInputMode('mouse');
       }
+      if (els.canvasStage) {
+        state.stagePointerRect = els.canvasStage.getBoundingClientRect();
+      }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
         const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         if (sp) {
@@ -16249,7 +13241,6 @@
         }
       }
       closeToolPopover();
-      toggleToolsPopover(false);
       state.spatialPins.forEach((pin) => { pin.open = false; });
       if (els.pinLayer) {
         els.pinLayer.querySelectorAll('.wb-spot-pin.is-open').forEach((node) => node.classList.remove('is-open'));
@@ -16259,9 +13250,7 @@
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
         els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
       }
-      toggleAvatarPopover(false);
-      toggleBrainDrawer(false);
-      toggleToolsPopover(false);
+      emitCompanionEvent('close-popovers', {});
       hideAxesPrompt();
 
       // 右键按下：命中规整图形/坐标系时截停画布平移，按住直接拖动图形位置，松手未拖则交由 contextmenu 弹出微调菜单
@@ -16395,9 +13384,7 @@
       if (hit) {
         evt.stopPropagation();
         closeToolPopover();
-        toggleAvatarPopover(false);
-        toggleBrainDrawer(false);
-        toggleToolsPopover(false);
+        emitCompanionEvent('close-popovers', {});
         hideCardFigBar();
         clearCanvasImageOverlay();
         showSnapPill(hit, { anchorScreen });
@@ -16407,9 +13394,7 @@
         if (hitImg) {
           evt.stopPropagation();
           closeToolPopover();
-          toggleAvatarPopover(false);
-          toggleBrainDrawer(false);
-          toggleToolsPopover(false);
+          emitCompanionEvent('close-popovers', {});
           selectCanvasImage(hitImg, { showPill: true, subtle: false, armedMove: false });
           return;
         }
@@ -16417,9 +13402,7 @@
         if (hitCardFig) {
           evt.stopPropagation();
           closeToolPopover();
-          toggleAvatarPopover(false);
-          toggleBrainDrawer(false);
-          toggleToolsPopover(false);
+          emitCompanionEvent('close-popovers', {});
           openCardFigBar(hitCardFig.hitFigureIdx);
         } else {
           hideCardFigBar();
@@ -16434,6 +13417,9 @@
       } else if (evt.pointerType === 'mouse') {
         if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
         setInputMode('mouse');
+      }
+      if (els.canvasStage) {
+        state.stagePointerRect = els.canvasStage.getBoundingClientRect();
       }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
         const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
@@ -16479,7 +13465,7 @@
         }
       }
       if (!state.activePenRawMove || !els.canvasStage) return;
-      const rect = state.gestureTracker?.rect || els.canvasStage.getBoundingClientRect();
+      const rect = state.stagePointerRect || els.canvasStage.getBoundingClientRect();
       state.activePenRawMove({ x: evt.clientX - rect.left, y: evt.clientY - rect.top });
     }, { passive: true });
 
@@ -16542,6 +13528,7 @@
     window.addEventListener('pointercancel', (evt) => {
       els.canvasStage?.classList.remove('is-ink-drawing');
       state.isStrokeActive = false;
+      state.stagePointerRect = null;
       state.selectClickDown = null;
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
         cancelCardFigDrag();
@@ -16569,6 +13556,7 @@
       els.canvasStage?.classList.remove('is-ink-drawing');
       const hadPendingPenSwitch = Boolean(state.pendingPenSwitch);
       state.isStrokeActive = false;
+      state.stagePointerRect = null;
       if (hadPendingPenSwitch) {
         // 延后到当前抬笔事件被 js-draw 完成提交后再切换笔，保证这一笔完整使用原来的笔
         setTimeout(() => flushPendingPenCycle(), 0);
@@ -16723,7 +13711,7 @@
       evt.stopPropagation();
       closeToolPopover();
       closeAidsMenu();
-      toggleToolsPopover(false);
+      emitCompanionEvent('close-popovers', {});
       const willOpen = els.exportMenu.hidden;
       els.exportMenu.hidden = !willOpen;
       els.exportMenuBtn.setAttribute('aria-expanded', String(willOpen));
@@ -16756,9 +13744,7 @@
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
         els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
       }
-      toggleAvatarPopover(false);
-      toggleBrainDrawer(false);
-      toggleToolsPopover(false);
+      emitCompanionEvent('close-popovers', {});
     });
     els.exportPngBtn.addEventListener('click', () => {
       els.exportMenu.hidden = true;
@@ -16784,17 +13770,7 @@
     });
 
     els.toggleCompanionBtn.addEventListener('click', () => toggleCompanionPanel());
-    if (els.closeCompanionBtn) {
-      els.closeCompanionBtn.addEventListener('click', () => toggleCompanionPanel(false));
-    }
-    if (els.companionSettingsBtn) {
-      els.companionSettingsBtn.addEventListener('click', async () => {
-        const mod = await ensureCompanionPluginSettingsLoaded();
-        if (mod && typeof mod.openModal === 'function') {
-          mod.openModal();
-        }
-      });
-    }
+
     window.addEventListener('tug:companion-settings-changed', () => {
       void refreshCompanionApiStatus();
     });
@@ -16831,475 +13807,7 @@
       }
     });
 
-    els.companionModeSeg.addEventListener('click', (evt) => {
-      const btn = evt.target.closest('button[data-mode]');
-      if (!btn) return;
-      setCompanionMode(btn.dataset.mode);
-    });
-
-    els.snoozeBtn.addEventListener('click', () => {
-      if (!state.monitor) return;
-      if (state.monitor.isSnoozed()) {
-        state.monitor.clearSnooze();
-        showToast('已恢复伴学轻巡检', 'info', 1800);
-      } else {
-        state.monitor.snooze(5 * 60_000);
-        stopAutoObservation();
-        showToast('已开启免打扰 5 分钟，专心做题吧', 'info', 2200);
-      }
-      updateRhythmUI();
-    });
-
-    if (els.doneCheckBtn) {
-      els.doneCheckBtn.addEventListener('click', () => {
-        toggleToolsPopover(false);
-        void requestCompanionCheck({ trigger: 'done_check', hintLevel: 3 });
-      });
-    }
-
-    const getToolsMenuItems = () => (
-      els.toolsPopover
-        ? Array.from(els.toolsPopover.querySelectorAll('button[role="menuitem"]:not(:disabled)'))
-        : []
-    );
-
-    if (els.toolsToggleBtn) {
-      els.toolsToggleBtn.addEventListener('click', (evt) => {
-        evt.stopPropagation();
-        toggleToolsPopover();
-      });
-      els.toolsToggleBtn.addEventListener('keydown', (evt) => {
-        if (evt.key === 'ArrowDown' || evt.key === 'ArrowUp') {
-          evt.preventDefault();
-          toggleToolsPopover(true);
-          const items = getToolsMenuItems();
-          if (items.length > 0) {
-            (evt.key === 'ArrowUp' ? items[items.length - 1] : items[0]).focus();
-          }
-        }
-      });
-    }
-    if (els.toolsPopover) {
-      els.toolsPopover.addEventListener('click', (evt) => evt.stopPropagation());
-      els.toolsPopover.addEventListener('keydown', (evt) => {
-        const items = getToolsMenuItems();
-        if (evt.key === 'Escape') {
-          evt.preventDefault();
-          evt.stopPropagation();
-          toggleToolsPopover(false);
-          els.toolsToggleBtn?.focus();
-          return;
-        }
-        if (items.length === 0) return;
-        const curIdx = items.indexOf(document.activeElement);
-        if (evt.key === 'ArrowDown') {
-          evt.preventDefault();
-          items[(curIdx + 1) % items.length].focus();
-        } else if (evt.key === 'ArrowUp') {
-          evt.preventDefault();
-          items[(curIdx - 1 + items.length) % items.length].focus();
-        } else if (evt.key === 'Home') {
-          evt.preventDefault();
-          items[0].focus();
-        } else if (evt.key === 'End') {
-          evt.preventDefault();
-          items[items.length - 1].focus();
-        }
-      });
-    }
-    window.addEventListener('resize', () => {
-      if (els.toolsPopover && !els.toolsPopover.hidden) positionToolsPopover();
-    });
-
-    if (els.manualCheckBtn) {
-      els.manualCheckBtn.addEventListener('click', () => {
-        toggleToolsPopover(false);
-        void requestCompanionCheck({ trigger: 'manual_check', hintLevel: 1 });
-      });
-    }
-
-    document.querySelectorAll('.wb-ladder-btn[data-hint-level]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        toggleToolsPopover(false);
-        const level = Number(btn.dataset.hintLevel || 1);
-        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: level });
-      });
-    });
-
-    if (els.avatarBtn) {
-      els.avatarBtn.addEventListener('click', (evt) => {
-        evt.stopPropagation();
-        toggleAvatarPopover();
-      });
-    }
-    if (els.avatarPopover) {
-      els.avatarPopover.addEventListener('click', (evt) => evt.stopPropagation());
-    }
-    if (els.companionPanel) {
-      // 兼容 --noreload 尚未重启后端时，默认头像自动切换至内联 WebP 兜底
-      els.companionPanel.addEventListener('error', (evt) => {
-        const target = evt.target;
-        if (!target || target.tagName !== 'IMG') return;
-        const presetKey = String(target.dataset?.avatarPreset || '').trim();
-        if (!presetKey || !PRESET_AVATAR_FALLBACK_DATA[presetKey]) return;
-        if (target.getAttribute('src') === PRESET_AVATAR_FALLBACK_DATA[presetKey]) return;
-        state.useInlinePresetAvatars = true;
-        applyInlinePresetFallbackToDom();
-      }, true);
-    }
-    if (els.uploadAvatarBtn && els.avatarFileInput) {
-      els.uploadAvatarBtn.addEventListener('click', () => {
-        els.avatarFileInput.click();
-      });
-      els.avatarFileInput.addEventListener('change', () => {
-        const file = els.avatarFileInput.files && els.avatarFileInput.files[0];
-        if (file) void uploadCompanionAvatar(file);
-      });
-    }
-    if (els.resetAvatarBtn) {
-      els.resetAvatarBtn.addEventListener('click', () => {
-        void resetCompanionAvatar();
-      });
-    }
-
-    if (els.brainBtn) {
-      els.brainBtn.addEventListener('click', (evt) => {
-        evt.stopPropagation();
-        toggleBrainDrawer();
-      });
-    }
-    if (els.brainPopover) {
-      els.brainPopover.addEventListener('click', (evt) => evt.stopPropagation());
-    }
-    if (els.brainDualSeg) {
-      els.brainDualSeg.addEventListener('click', (evt) => {
-        const btn = evt.target.closest('button[data-dual]');
-        if (!btn) return;
-        void selectBrainDualMode(btn.dataset.dual);
-      });
-    }
-    if (els.brainFastModeSeg) {
-      els.brainFastModeSeg.addEventListener('click', (evt) => {
-        const btn = evt.target.closest('button[data-fast-mode]');
-        if (!btn) return;
-        void selectBrainFastMode(btn.dataset.fastMode);
-      });
-    }
-    if (els.brainFastProvider) {
-      els.brainFastProvider.addEventListener('change', () => {
-        const prov = els.brainFastProvider.value;
-        const eng = (state.brainEngines || []).find((e) => e.provider === prov);
-        fillBrainModelSelect(els.brainFastModelSelect, els.brainFastModel, eng?.models || [], eng?.models?.[0] || '');
-        if (eng && !eng.configured) {
-          setBrainStatusText(els.brainFastStatus, '该服务商还没填密钥，请先点下方去填写', 'is-error');
-        } else if (eng?.models?.[0]) {
-          void saveBrainFastCustom();
-        }
-        if (els.brainFastSaveBtn) {
-          els.brainFastSaveBtn.disabled = state.brainBusy || Boolean(eng && !eng.configured);
-        }
-        if (els.brainFastTestBtn) {
-          els.brainFastTestBtn.disabled = state.brainBusy || Boolean(eng && !eng.configured);
-        }
-      });
-    }
-    if (els.brainFastModelSelect) {
-      els.brainFastModelSelect.addEventListener('change', () => {
-        if (els.brainFastModelSelect.value === WB_CUSTOM_MODEL_OPT) {
-          if (els.brainFastModel) {
-            els.brainFastModel.hidden = false;
-            els.brainFastModel.focus();
-          }
-        } else {
-          if (els.brainFastModel) {
-            els.brainFastModel.hidden = true;
-            els.brainFastModel.value = els.brainFastModelSelect.value;
-          }
-          void saveBrainFastCustom();
-        }
-      });
-    }
-    if (els.brainFastModel) {
-      els.brainFastModel.addEventListener('keydown', (evt) => {
-        if (evt.isComposing || evt.keyCode === 229) return;
-        if (evt.key === 'Enter') {
-          evt.preventDefault();
-          void saveBrainFastCustom();
-        }
-      });
-    }
-    if (els.brainFastSaveBtn) {
-      els.brainFastSaveBtn.addEventListener('click', () => {
-        void saveBrainFastCustom();
-      });
-    }
-    if (els.brainFastTestBtn) {
-      els.brainFastTestBtn.addEventListener('click', () => {
-        void testBrainModelNonBlocking('fast');
-      });
-    }
-    if (els.brainSlowProvider) {
-      els.brainSlowProvider.addEventListener('change', () => {
-        const prov = els.brainSlowProvider.value;
-        const eng = (state.intakeEngines || []).find((e) => e.provider === prov);
-        const choices = state.intakeModels?.[prov] || eng?.models || [];
-        const nextModel = eng?.default_model || choices[0] || '';
-        fillBrainModelSelect(els.brainSlowModelSelect, els.brainSlowModel, choices, nextModel);
-        renderBrainDrawer({ preserveInputs: true });
-        if (eng && !eng.available) {
-          setBrainStatusText(els.brainSlowStatus, '这个引擎还没填密钥，请先点下方填写', 'is-error');
-        } else if (nextModel) {
-          void saveBrainSlowModel();
-        }
-      });
-    }
-    if (els.brainSlowModelSelect) {
-      els.brainSlowModelSelect.addEventListener('change', () => {
-        if (els.brainSlowModelSelect.value === WB_CUSTOM_MODEL_OPT) {
-          if (els.brainSlowModel) {
-            els.brainSlowModel.hidden = false;
-            els.brainSlowModel.focus();
-          }
-          renderBrainDrawer({ preserveInputs: true });
-        } else {
-          if (els.brainSlowModel) {
-            els.brainSlowModel.hidden = true;
-            els.brainSlowModel.value = els.brainSlowModelSelect.value;
-          }
-          void saveBrainSlowModel();
-        }
-      });
-    }
-    if (els.brainSlowModel) {
-      els.brainSlowModel.addEventListener('input', () => {
-        renderBrainDrawer({ preserveInputs: true });
-      });
-      els.brainSlowModel.addEventListener('keydown', (evt) => {
-        if (evt.isComposing || evt.keyCode === 229) return;
-        if (evt.key === 'Enter') {
-          evt.preventDefault();
-          void saveBrainSlowModel();
-        }
-      });
-      els.brainSlowModel.addEventListener('blur', () => {
-        if (!els.brainSlowModel.hidden && String(els.brainSlowModel.value || '').trim()) {
-          void saveBrainSlowModel({ silent: true });
-        }
-      });
-    }
-    if (els.brainSlowTestBtn) {
-      els.brainSlowTestBtn.addEventListener('click', () => {
-        void saveAndTestBrainSlow();
-      });
-    }
-
-    els.personaPill?.addEventListener('click', () => els.companionSettingsBtn?.click());
-
-    els.revealSolutionBtn.addEventListener('click', () => {
-      toggleToolsPopover(false);
-      const q = state.board && state.board.question;
-      if (q && q.has_reference_solution) {
-        state.solutionRevealed = true;
-        renderCompanionFeed();
-      } else {
-        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 4 });
-      }
-    });
-
-    const renderChatAttachmentUI = () => {
-      const att = state.chatAttachment;
-      if (!els.askAttachment) return;
-      if (!att) {
-        els.askAttachment.hidden = true;
-        if (els.askAttachPreview) els.askAttachPreview.removeAttribute('src');
-        return;
-      }
-      els.askAttachment.hidden = false;
-      if (els.askAttachPreview) els.askAttachPreview.src = att.dataUrl;
-      const stickersEnabled = isCompanionStickersEnabled();
-      if (els.askAttachTeachBtn) {
-        els.askAttachTeachBtn.hidden = !stickersEnabled;
-        els.askAttachTeachBtn.classList.toggle('is-active', Boolean(stickersEnabled && att.teachSticker));
-        els.askAttachTeachBtn.setAttribute('aria-pressed', String(Boolean(stickersEnabled && att.teachSticker)));
-      }
-      if (els.askAttachHint) {
-        els.askAttachHint.textContent = stickersEnabled
-          ? (att.teachSticker
-              ? '发给她就会记住并用上这张表情包'
-              : '直接发图聊天（点上方可教她收为表情包）')
-          : '发送图片，陪你一起看图解答';
-      }
-    };
-
-    const clearChatAttachment = () => {
-      state.chatAttachment = null;
-      renderChatAttachmentUI();
-    };
-
-    const attachChatImageFile = (file) => {
-      if (!file) return;
-      const mime = String(file.type || '').toLowerCase();
-      if (!/^image\/(png|gif|webp|jpeg|jpg)$/.test(mime)) {
-        showToast(
-          isCompanionStickersEnabled() ? '仅支持 PNG、GIF、WebP 或 JPG 图片/表情包' : '仅支持 PNG、GIF、WebP 或 JPG 图片',
-          'error',
-          2600,
-        );
-        return;
-      }
-      if (file.size > 4 * 1024 * 1024) {
-        showToast('单张聊天图片不能超过 4 MB', 'error', 2600);
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        if (!dataUrl.startsWith('data:image/')) return;
-        const isAnimatedLike = mime === 'image/gif' || mime === 'image/webp';
-        const setAttachment = (autoTeach) => {
-          state.chatAttachment = {
-            dataUrl,
-            teachSticker: Boolean(isCompanionStickersEnabled() && autoTeach),
-            isAnimated: isAnimatedLike,
-            name: String(file.name || ''),
-          };
-          renderChatAttachmentUI();
-          if (els.askInput) els.askInput.focus();
-        };
-        if (!isCompanionStickersEnabled()) {
-          setAttachment(false);
-          return;
-        }
-        if (isAnimatedLike) {
-          setAttachment(true);
-          return;
-        }
-        // 静态小方图（常见表情包尺寸）自动高亮「收为表情包」，宽幅题目截图默认不勾
-        const probe = new Image();
-        probe.onload = () => {
-          const ratio = probe.width && probe.height ? Math.max(probe.width, probe.height) / Math.min(probe.width, probe.height) : 2;
-          const looksLikeSticker = probe.width <= 540 && probe.height <= 540 && ratio <= 1.45;
-          setAttachment(looksLikeSticker);
-        };
-        probe.onerror = () => setAttachment(false);
-        probe.src = dataUrl;
-      };
-      reader.readAsDataURL(file);
-    };
-
-    if (els.askImageBtn && els.askImageInput) {
-      els.askImageBtn.addEventListener('click', () => els.askImageInput.click());
-      els.askImageInput.addEventListener('change', () => {
-        const file = els.askImageInput.files && els.askImageInput.files[0];
-        if (file) attachChatImageFile(file);
-        els.askImageInput.value = '';
-      });
-    }
-    if (els.askAttachTeachBtn) {
-      els.askAttachTeachBtn.addEventListener('click', () => {
-        if (!isCompanionStickersEnabled() || !state.chatAttachment) return;
-        state.chatAttachment.teachSticker = !state.chatAttachment.teachSticker;
-        renderChatAttachmentUI();
-      });
-    }
-    if (els.askAttachClearBtn) {
-      els.askAttachClearBtn.addEventListener('click', clearChatAttachment);
-    }
-
-    // Native sizing also follows changes to the sidebar width and zoom.
-    // Older WebViews still need a measurement. CSS sets the whole-line limits.
-    const nativeAskSizing = window.CSS?.supports?.('field-sizing', 'content');
-    const autoGrowAskInput = () => {
-      const input = els.askInput;
-      if (!input || nativeAskSizing) return;
-      input.style.height = 'auto';
-      input.style.height = `${input.scrollHeight}px`;
-    };
-    if (!nativeAskSizing && typeof ResizeObserver === 'function') {
-      let lastWidth = 0;
-      const observer = new ResizeObserver(([entry]) => {
-        const width = entry.contentRect.width;
-        if (width === lastWidth) return;
-        lastWidth = width;
-        if (width > 0) autoGrowAskInput();
-      });
-      observer.observe(els.composerBox);
-    }
-    const sendQuestion = (detailed = false) => {
-      const text = String(els.askInput.value || '');
-      const att = state.chatAttachment;
-      if ((!text.trim() && !att && !detailed) || !state.board) return;
-      if (text.length > 200000) {
-        showToast('这段原话超过 20 万字，请分段发送。内容已保留在输入框。', 'error');
-        return;
-      }
-      els.askInput.value = '';
-      autoGrowAskInput();
-      const q = state.chatQuote;
-      clearChatQuote();
-      clearChatAttachment();
-      const wantsTeach = Boolean(
-        isCompanionStickersEnabled() &&
-          att &&
-          (att.teachSticker || /表情包|收下|学会|以后.*发这个|存下来/.test(text)),
-      );
-      void requestCompanionCheck({
-        trigger: 'user_question',
-        hintLevel: 2,
-        userMessage: text, detailed,
-        userImageDataUrl: att ? att.dataUrl : '',
-        quotedTipId: q?.tipId || '',
-        quotedText: q?.text || '',
-        teachSticker: wantsTeach,
-      });
-    };
-    els.askSendBtn.addEventListener('click', () => sendQuestion());
-    setupTutorOptions(sendQuestion);
-    els.askInput.addEventListener('input', autoGrowAskInput);
-    els.askInput.addEventListener('paste', (evt) => {
-      const items = evt.clipboardData && evt.clipboardData.items;
-      if (!items) return;
-      for (const item of items) {
-        if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) {
-            evt.preventDefault();
-            evt.stopPropagation();
-            attachChatImageFile(file);
-            return;
-          }
-        }
-      }
-    });
-    if (els.composerBox) {
-      els.composerBox.addEventListener('dragover', (evt) => {
-        if (evt.dataTransfer && Array.from(evt.dataTransfer.types || []).includes('Files')) {
-          evt.preventDefault();
-          els.composerBox.classList.add('is-dragover');
-        }
-      });
-      els.composerBox.addEventListener('dragleave', () => {
-        els.composerBox.classList.remove('is-dragover');
-      });
-      els.composerBox.addEventListener('drop', (evt) => {
-        els.composerBox.classList.remove('is-dragover');
-        const files = evt.dataTransfer && evt.dataTransfer.files;
-        if (!files || !files.length) return;
-        const imgFile = Array.from(files).find((f) => String(f.type || '').startsWith('image/'));
-        if (imgFile) {
-          evt.preventDefault();
-          evt.stopPropagation();
-          attachChatImageFile(imgFile);
-        }
-      });
-    }
-    els.askInput.addEventListener('keydown', (evt) => {
-      if (evt.isComposing || evt.keyCode === 229) return;
-      if (evt.key === 'Enter' && !evt.shiftKey) {
-        evt.preventDefault();
-        sendQuestion();
-      }
-    });
+    setupLegacyJournalUI();
 
     const releaseTempHoldTool = ({ force = false } = {}) => {
       const kh = state.keyHold;
@@ -17339,15 +13847,9 @@
         return;
       }
       if (evt.key === 'Escape') {
-        if (state.chatQuote) {
-          clearChatQuote();
-        }
         if (state.selectedSharedNodeId) {
           state.selectedSharedNodeId = null;
           hideSharedNodeSplitPill();
-        }
-        if (document.activeElement === els.askInput) {
-          els.askInput.blur();
         }
         toggleShortcutsModal(false);
         closeToolPopover();
@@ -17361,12 +13863,7 @@
         hideAxesPrompt();
         hideSnapPill();
         closeAidsMenu();
-        toggleAvatarPopover(false);
-        toggleBrainDrawer(false);
-        const toolsWasOpen = Boolean(els.toolsPopover && !els.toolsPopover.hidden);
-        const focusInTools = Boolean(toolsWasOpen && els.toolsPopover.contains(document.activeElement));
-        toggleToolsPopover(false);
-        if (focusInTools) els.toolsToggleBtn?.focus();
+        emitCompanionEvent('escape', {});
         if (!els.exportMenu.hidden) {
           els.exportMenu.hidden = true;
           els.exportMenuBtn.setAttribute('aria-expanded', 'false');
@@ -17378,26 +13875,18 @@
 
       const hasBlockingWhiteboardOverlay = () => {
         if (els.shortcutsModal && !els.shortcutsModal.hidden) return true;
-        if (els.toolsPopover && !els.toolsPopover.hidden) return true;
         if (els.toolPopover && !els.toolPopover.hidden) return true;
         if (els.aidsPopover && !els.aidsPopover.hidden) return true;
-        if (els.avatarPopover && !els.avatarPopover.hidden) return true;
-        if (els.brainPopover && !els.brainPopover.hidden) return true;
         if (els.exportMenu && !els.exportMenu.hidden) return true;
+        const overlayCheck = { blocked: false };
+        emitCompanionEvent('has-blocking-overlay', overlayCheck);
+        if (overlayCheck.blocked) return true;
         return Boolean(document.querySelector('[role="dialog"]:not([hidden]), dialog[open]'));
       };
       const triggerCompanionTipShortcut = (action) => {
-        const feed = els.companionFeed;
-        if (!feed) return false;
-        const buttons = Array.from(feed.querySelectorAll(`[data-wb-tip-action="${action}"]`)).filter((btn) => {
-          if (btn.disabled || btn.hidden) return false;
-          const rects = typeof btn.getClientRects === 'function' ? btn.getClientRects() : null;
-          return rects ? rects.length > 0 : btn.offsetParent !== null;
-        });
-        const target = buttons[buttons.length - 1];
-        if (!target) return false;
-        target.click();
-        return true;
+        const evtObj = { action, consumed: false };
+        emitCompanionEvent('tip-shortcut', evtObj);
+        return Boolean(evtObj.consumed);
       };
 
       const consume = () => {
@@ -17530,9 +14019,9 @@
             return;
           }
         }
-        if (lower === 'c') {
+        if (lower === 'c' && state.companionPluginActive) {
           consume();
-          focusAskInput();
+          emitCompanionEvent('focus-ask', {});
           return;
         }
       }
@@ -17583,6 +14072,7 @@
     });
 
     window.addEventListener('resize', () => {
+      state.stagePointerRect = null;
       const nextW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextW > 0 && Math.abs(nextW - (state.lastStageWidth || 0)) >= 4) {
         const prevW = state.lastStageWidth || nextW;
@@ -17758,7 +14248,6 @@
     els.lanReadOnlyText = $('wbLanReadOnlyText');
     els.lanNewDraftBtn = $('wbLanNewDraftBtn');
     els.toggleCompanionBtn = $('wbToggleCompanionBtn');
-    els.closeCompanionBtn = $('wbCloseCompanionBtn');
     els.topCompanionDot = $('wbTopCompanionDot');
     els.questionBar = $('wbQuestionBar');
     els.questionNumberChip = $('wbQuestionNumberChip');
@@ -17775,77 +14264,12 @@
     els.cueOverlay = $('wbCueOverlay');
     els.pinLayer = $('wbPinLayer');
     els.resizer = $('wbResizer');
-    els.companionPanel = $('wbCompanionPanel');
+    els.companionMount = $('wbCompanionMount');
     els.companionDivider = $('wbCompanionDivider');
     els.discoverySlot = $('wbCompanionDiscoverySlot');
-    els.companionSettingsBtn = $('wbCompanionSettingsBtn');
-    els.companionDot = $('wbCompanionDot');
-    els.snoozeBtn = $('wbSnoozeBtn');
-    els.companionModeSeg = $('wbCompanionModeSeg');
-    els.doneCheckBtn = $('wbDoneCheckBtn');
-    els.toolsToggleBtn = $('wbToolsToggleBtn');
-    els.toolsPopover = $('wbToolsPopover');
-    els.manualCheckBtn = $('wbManualCheckBtn');
-    els.rhythmPhase = $('wbRhythmPhase');
-    els.strokeMetric = $('wbStrokeMetric');
-    els.timerMetric = $('wbTimerMetric');
-    els.avatarBtn = $('wbAvatarBtn');
-    els.heroAvatarSvg = $('wbHeroAvatarSvg');
-    els.heroAvatarImg = $('wbHeroAvatarImg');
-    els.avatarFileInput = $('wbAvatarFileInput');
-    els.avatarPopover = $('wbAvatarPopover');
-    els.avatarModeBadge = $('wbAvatarModeBadge');
-    els.uploadAvatarBtn = $('wbUploadAvatarBtn');
-    els.resetAvatarBtn = $('wbResetAvatarBtn');
-    els.personaPill = $('wbPersonaPill');
-    els.personaPillText = $('wbPersonaPillText');
-    els.brainBtn = $('wbBrainBtn');
-    els.brainPillText = $('wbBrainPillText');
-    els.brainPopover = $('wbBrainPopover');
-    els.brainDualSeg = $('wbBrainDualSeg');
-    els.brainFastSection = $('wbBrainFastSection');
-    els.brainFastModeSeg = $('wbBrainFastModeSeg');
-    els.brainFastAutoNote = $('wbBrainFastAutoNote');
-    els.brainFastCustomBox = $('wbBrainFastCustomBox');
-    els.brainFastProvider = $('wbBrainFastProvider');
-    els.brainFastModelSelect = $('wbBrainFastModelSelect');
-    els.brainFastModel = $('wbBrainFastModel');
-    els.brainFastStatus = $('wbBrainFastStatus');
-    els.brainFastTestBtn = $('wbBrainFastTestBtn');
-    els.brainFastSaveBtn = $('wbBrainFastSaveBtn');
-    els.brainSlowSection = $('wbBrainSlowSection');
-    els.brainSlowBadge = $('wbBrainSlowBadge');
-    els.brainSlowProvider = $('wbBrainSlowProvider');
-    els.brainSlowModelSelect = $('wbBrainSlowModelSelect');
-    els.brainSlowModel = $('wbBrainSlowModel');
-    els.brainSlowStatus = $('wbBrainSlowStatus');
-    els.brainSlowTestBtn = $('wbBrainSlowTestBtn');
-    els.monitorLink = $('wbMonitorLink');
-    els.progressFill = $('wbProgressFill');
-    els.apiNotice = $('wbApiNotice');
-    els.apiNoticeText = $('wbApiNoticeText');
-    els.companionFeed = $('wbCompanionFeed');
-    els.revealSolutionBtn = $('wbRevealSolutionBtn');
-    els.composerBox = $('wbComposerBox');
-    els.askQuote = $('wbAskQuote');
-    els.askQuoteText = $('wbAskQuoteText');
-    els.askQuoteClearBtn = $('wbAskQuoteClearBtn');
-    if (els.askQuoteClearBtn) {
-      els.askQuoteClearBtn.addEventListener('click', clearChatQuote);
-    }
-    els.askAttachment = $('wbAskAttachment');
-    els.askAttachPreview = $('wbAskAttachPreview');
-    els.askAttachTeachBtn = $('wbAskAttachTeachBtn');
-    els.askAttachHint = $('wbAskAttachHint');
-    els.askAttachClearBtn = $('wbAskAttachClearBtn');
-    els.askImageInput = $('wbAskImageInput');
-    els.askImageBtn = $('wbAskImageBtn');
-    els.askInput = $('wbAskInput');
-    els.askSendBtn = $('wbAskSendBtn');
     els.tooltip = $('wbTooltip');
     els.toast = $('wbToast');
 
-    state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
     state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
     state.gridSnap = readPref(STORAGE_KEYS.gridSnap, '0') === '1';
@@ -17853,24 +14277,10 @@
     if (Number.isFinite(savedCardFigW) && savedCardFigW >= CARD_FIGURE_WIDTH_MIN && savedCardFigW <= CARD_FIGURE_WIDTH_MAX) {
       state.cardFigureWidth = Math.round(savedCardFigW);
     }
-    syncAvatarUI();
-    try {
-      setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));
-    } catch (_) {
-      /* never block board loading if companion stub differs */
-    }
-    // 默认无侧栏全宽画布；仅在确认伴学插件已安装并启用后再展开侧栏
+    // 默认无侧栏全宽画布；仅在确认伴学插件已安装并启用后再按需加载并展开侧栏
     toggleCompanionPanel(false, { persist: false });
 
-    window.TugWhiteboardHost = {
-      captureSnapshot: (opts) => captureViewportSnapshotForCompanion(opts || {}),
-      getQuestionMeta: () => state.board?.question || null,
-      isCompanionActive: () => Boolean(state.companionPluginActive),
-      openCompanionSettings: () => {
-      void ensureCompanionPluginSettingsLoaded().then((mod) => mod?.openModal?.());
-    },
-      refreshPluginState: () => refreshCompanionApiStatus(),
-    };
+    window.TugWhiteboardHost = buildTugWhiteboardHost();
 
     loadSavedPenConfigs();
     syncAllPenBarSamples();
@@ -17924,7 +14334,7 @@
       els.deleteBoardBtn?.remove();
       els.saveSolutionImgBtn?.remove();
       document.querySelector('[data-lasso-action="save-solution-fig"]')?.remove();
-      applyCompanionPluginAvailability(false);
+      void applyCompanionPluginAvailability(false);
     }
     syncLanReadOnlyUI();
 
@@ -17944,9 +14354,7 @@
       setupClassroomCurtain();
       setupLassoMagicBar();
       setupPhotoResizeInteractions();
-      setupQuestionMarkGestureTracker();
       if (!isLanDevice()) {
-        startCompanionTicker();
         void refreshCompanionApiStatus();
       }
     }, { timeout: 600, fallbackDelay: 32 });

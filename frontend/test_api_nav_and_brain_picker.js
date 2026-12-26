@@ -6,22 +6,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
 const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
 const apiJs = fs.readFileSync(path.join(__dirname, "api-settings.js"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
-// 1. 白板页顶部提供快脑 / 慢脑选择入口与弹层，并直达 API 密钥管理
-assert.match(wbHtml, /id="wbBrainBtn"/, "whiteboard exposes fast/slow brain trigger button");
-assert.match(wbHtml, /id="wbBrainPopover"/, "whiteboard exposes fast/slow brain popover");
-assert.match(wbHtml, /id="wbBrainDualSeg"/, "whiteboard popover supports dual/fast_only/deep_only switch");
-assert.match(wbHtml, /id="wbBrainFastModeSeg"/, "whiteboard popover supports fast brain auto/custom switch");
-assert.match(wbHtml, /id="wbBrainFastSaveBtn"/, "whiteboard popover can apply custom fast brain");
-assert.match(wbHtml, /id="wbBrainSlowTestBtn"/, "whiteboard popover can save & test slow brain");
-assert.match(wbHtml, /href="\/settings#apiSettingsCredentialPanel"/, "whiteboard popover links straight to API key pool");
-assert.match(wbJs, /function toggleBrainDrawer\(/, "whiteboard.js toggles brain drawer");
-assert.match(wbJs, /function saveBrainFastCustom\(/, "whiteboard.js persists custom fast brain");
-assert.match(wbJs, /function saveAndTestBrainSlow\(/, "whiteboard.js saves & tests slow brain");
+// 1. 设置页深链跳转（白板内快慢脑弹窗控件已随伴学侧栏迁入闭源侧车仓 tiyouju-companion，宿主仅保留按需加载协议）
+assert.match(wbJs, /\/whiteboard-companion-ui\.js/, "whiteboard host lazy-loads companion UI bundle from sidecar");
 assert.match(appJs, /apiSettingsCredentialPanel:\s*\{\s*id:\s*"apiSettingsCredentialPanel",\s*openDetailsKey:\s*"more-credentials"/, "app.js deep-links #apiSettingsCredentialPanel and expands details");
 assert.match(appJs, /apiIntakeTitle:\s*\{\s*id:\s*"apiIntakeTitle"/, "app.js deep-links #apiIntakeTitle");
 

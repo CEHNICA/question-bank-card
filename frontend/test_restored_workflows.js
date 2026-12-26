@@ -7,12 +7,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const read = file => fs.readFileSync(path.join(__dirname, file), 'utf8');
-const js = read('whiteboard/whiteboard.js');
-function extract(name) {
-  const start = js.indexOf('  function ' + name + '(');
-  assert.notEqual(start, -1, name);
-  return js.slice(start, js.indexOf('\n  }', start) + 4);
-}
 
 test('题库偏好设置和独立设置均可管理局域网，远端不挂载', () => {
   const eagle = read('eagle/index.html');
@@ -34,65 +28,10 @@ test('题库偏好设置和独立设置均可管理局域网，远端不挂载',
   assert.deepEqual(calls, ['eaglePrefPaneLan']);
 });
 
-function harness() {
-  const requests = [];
-  const timers = [];
-  let tick;
-  const ctx = {
-    document: {hidden:false}, isLanDevice: () => false,
-    state: {
-      board: {id:'A', publication_id:'A'}, companionOpen:true, companionPluginActive:true,
-      companionApi:{api_ready:true,dual_mode:'dual'}, prethinkAttempts:new Set(),
-      memoryInteractionEpoch:1, memoryDreamedEpoch:0,
-      monitor:{getMode:()=> 'restrained', telemetry:()=>({idle_seconds:500,stroke_delta:0}),
-        evaluateTick:()=>({trigger:'auto_watch'})},
-    },
-    AbortController, updateRhythmUI(){}, clearInterval(){}, setInterval(f){tick=f;},
-    cancelPendingGreeting(){}, cancelPendingPrethink(){}, setTimeout(f){timers.push(f);},
-    fetch(url){requests.push(url);return Promise.resolve({json:async()=>({})});},
-    requestCompanionCheck({trigger}){requests.push(trigger);},
-  };
-  const names=['canObserveBoard','triggerSilentDream','startCompanionTicker','scheduleSilentPrethink',
-    'scheduleBoardGreeting','wantsCodex'];
-  vm.runInNewContext(names.map(extract).join('\n')+'\nstartCompanionTicker()',ctx);
-  return {ctx,requests,timers,tick};
-}
-
-test('手动、后台、收起、停用、免打扰、复盘、局域网及仅 Codex 均静默，包括已安排的任务', () => {
-  for (const block of [
-    c=>c.state.monitor.getMode=()=> 'manual', c=>c.document.hidden=true,
-    c=>c.state.companionOpen=false, c=>c.state.companionPluginActive=false,
-    c=>c.state.monitor.isSnoozed=()=>true, c=>c.state.companionReviewRequested=true,
-    c=>c.isLanDevice=()=>true, c=>c.state.tutorRoute='codex',
-  ]) {
-    const {ctx,requests,timers,tick}=harness();
-    ctx.scheduleSilentPrethink(ctx.state.board);
-    block(ctx);
-    ctx.scheduleSilentPrethink(ctx.state.board);
-    ctx.scheduleBoardGreeting(ctx.state.board);
-    ctx.triggerSilentDream('switch_board');
-    timers.forEach(fn=>fn());
-    for(let n=0;n<3600;n++)tick();
-    assert.deepEqual(requests, []);
-  }
-});
-
-test('无人操作一小时不重复预思考、整理或发起巡检', () => {
-  const {ctx,timers,requests,tick}=harness();
-  for(let n=0;n<3;n++)ctx.scheduleSilentPrethink(ctx.state.board);
-  timers.forEach(fn=>fn());
-  for(let n=0;n<3600;n++)tick();
-  assert.deepEqual(requests,['/api/whiteboards/A/companion/prethink','/api/whiteboards/companion/memory/dream']);
-});
-
-test('Codex 仅主动切换后用于指定讲解，不参与自动巡检', () => {
-  const {ctx}=harness();
-  assert.equal(ctx.wantsCodex('native','done_check',''),false);
-  assert.equal(ctx.wantsCodex('codex','auto_watch',''),false);
-  assert.equal(ctx.wantsCodex('hybrid','user_question','核对一下'),false);
-  assert.equal(ctx.wantsCodex('hybrid','user_question','为什么'),true);
-  assert.equal(ctx.wantsCodex('hybrid','done_check',''),true);
-  assert.equal(ctx.wantsCodex('hybrid','done_check','',false,'',false),false);
-  assert.equal(ctx.wantsCodex('hybrid','user_question','为什么',true,'',false),false);
-  assert.equal(ctx.wantsCodex('codex','done_check','',false,'',false),true);
+test('白板宿主在局域网模式下绝不加载伴学侧栏插件，且事件总线异常隔离', () => {
+  const js = read('whiteboard/whiteboard.js');
+  assert.match(js, /if \(isLanDevice\(\) \|\| !els\.companionMount\) return null;/);
+  assert.match(js, /if \(isLanDevice\(\)\) \{\s*await applyCompanionPluginAvailability\(false\);\s*return;\s*\}/);
+  assert.match(js, /function emitCompanionEvent\(eventName, payload\)/);
+  assert.match(js, /isolate plugin handler errors from core whiteboard/);
 });
