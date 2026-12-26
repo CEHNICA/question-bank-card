@@ -10,10 +10,14 @@
  *  5. 顶点 / 端点 / 圆心 / 焦点 / 相切 / 对齐的对象靠近磁吸（含滞回拉脱）与虚拟数学直尺贴边投影
  * ========================================================================== */
 (function (root, factory) {
+  const api = factory();
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = api;
   } else {
-    root.WhiteboardInkEngine = factory();
+    root.WhiteboardInkEngine = api;
+    if (api && api.MathEngine) {
+      root.WhiteboardMathEngine = api.MathEngine;
+    }
   }
 }(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -2425,7 +2429,9 @@
     if (Array.isArray(shape.vertices)) copy.vertices = shape.vertices.map((p) => ({ ...p }));
     if (Array.isArray(shape.base)) copy.base = shape.base.map((p) => ({ ...p }));
     if (Array.isArray(shape.vertexLabels)) copy.vertexLabels = shape.vertexLabels.slice();
-    if (Array.isArray(shape.segments)) copy.segments = shape.segments.map((seg) => seg.map((p) => ({ ...p })));
+    if (Array.isArray(shape.segments)) copy.segments = shape.segments.map((seg) => (Array.isArray(seg) ? seg.map((p) => ({ ...p })) : { ...seg }));
+    if (Array.isArray(shape.points)) copy.points = shape.points.map((p) => ({ ...p }));
+    if (Array.isArray(shape.graphs)) copy.graphs = shape.graphs.map((g) => ({ ...g }));
     if (Array.isArray(shape.anchors)) copy.anchors = shape.anchors.map((a) => ({ ...a }));
     if (Array.isArray(shape.alternatives)) copy.alternatives = shape.alternatives.map((a) => cloneShape(a));
     return copy;
@@ -2506,6 +2512,115 @@
       y: cy + Math.sin(a) * r,
       angle: a,
     }));
+  }
+
+  // =========================== 可交互数学坐标系（整点/连线/函数绘图） ===========================
+
+  function getAxesUnitPx(axes) {
+    if (!axes) return 36;
+    if (Number.isFinite(Number(axes.unitPx)) && Number(axes.unitPx) >= 8) {
+      return Number(axes.unitPx);
+    }
+    const w = Math.max(40, (Number(axes.maxX) || 0) - (Number(axes.minX) || 0));
+    const h = Math.max(40, (Number(axes.maxY) || 0) - (Number(axes.minY) || 0));
+    return Math.max(24, Math.min(48, Math.round(Math.min(w, h) / 6)));
+  }
+
+  function getAxesXUnitValue(axes) {
+    return axes?.scaleMode === 'pi' ? (Math.PI / 2) : 1;
+  }
+
+  function axesGridToCanvas(axes, gridX, gridY) {
+    const o = axes?.origin || { x: 0, y: 0 };
+    const u = getAxesUnitPx(axes);
+    return {
+      x: o.x + gridX * u,
+      y: o.y - gridY * u,
+    };
+  }
+
+  function axesMathToCanvas(axes, gx, gy) {
+    const xUnitVal = getAxesXUnitValue(axes);
+    return axesGridToCanvas(axes, gx / xUnitVal, gy);
+  }
+
+  function axesCanvasToMath(axes, cx, cy) {
+    const o = axes?.origin || { x: 0, y: 0 };
+    const u = getAxesUnitPx(axes);
+    const xUnitVal = getAxesXUnitValue(axes);
+    const gridX = (cx - o.x) / u;
+    const gridY = (o.y - cy) / u;
+    return {
+      gx: gridX * xUnitVal,
+      gy: gridY,
+      gridX,
+      gridY,
+    };
+  }
+
+  function getAxesMathBounds(axes) {
+    if (!axes || !axes.origin) return null;
+    const u = getAxesUnitPx(axes);
+    const head = Math.max(9, Math.min(16, Math.min(axes.maxX - axes.minX, axes.maxY - axes.minY) * 0.08));
+    const padRight = head * 1.15;
+    const padTop = head * 1.15;
+    const padLeft = 4;
+    const padBottom = 4;
+    const xUnitVal = getAxesXUnitValue(axes);
+    const gridXMin = (axes.minX + padLeft - axes.origin.x) / u;
+    const gridXMax = (axes.maxX - padRight - axes.origin.x) / u;
+    const gridYMin = (axes.origin.y - (axes.maxY - padBottom)) / u;
+    const gridYMax = (axes.origin.y - (axes.minY + padTop)) / u;
+    return {
+      xMin: gridXMin * xUnitVal,
+      xMax: gridXMax * xUnitVal,
+      yMin: gridYMin,
+      yMax: gridYMax,
+      gridXMin,
+      gridXMax,
+      gridYMin,
+      gridYMax,
+    };
+  }
+
+  /**
+   * Liang-Barsky 矩形窗口直线裁剪：将两点确定的无限直线裁剪到坐标系显示区域内
+   */
+  function clipInfiniteLineToBox(p1, p2, minX, minY, maxX, maxY) {
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return null;
+    let t0 = -1e6;
+    let t1 = 1e6;
+    const p = [-dx, dx, -dy, dy];
+    const q = [p1.x - minX, maxX - p1.x, p1.y - minY, maxY - p1.y];
+    for (let i = 0; i < 4; i += 1) {
+      if (Math.abs(p[i]) < 1e-9) {
+        if (q[i] < 0) return null;
+      } else {
+        const r = q[i] / p[i];
+        if (p[i] < 0) {
+          if (r > t1) return null;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return null;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    if (t1 < t0) return null;
+    return [
+      { x: p1.x + t0 * dx, y: p1.y + t0 * dy },
+      { x: p1.x + t1 * dx, y: p1.y + t1 * dy },
+    ];
+  }
+
+  function resolveMathEngine(explicit) {
+    if (explicit && typeof explicit.parseMathEquation === 'function') return explicit;
+    if (typeof MathEngine === 'object' && MathEngine) return MathEngine;
+    if (typeof globalThis !== 'undefined' && globalThis.WhiteboardMathEngine) return globalThis.WhiteboardMathEngine;
+    return null;
   }
 
   function recomputeAnchors(shape) {
@@ -2608,9 +2723,18 @@
         { ...hyperbolaBranchPoint(shape, -1, -tMax), kind: 'endpoint' },
       ];
     } else if (shape.kind === 'axes') {
-      shape.anchors = [
+      const anchors = [
         { x: shape.origin.x, y: shape.origin.y, kind: 'center' },
       ];
+      if (Array.isArray(shape.points)) {
+        for (let i = 0; i < shape.points.length; i += 1) {
+          const pt = shape.points[i];
+          if (!pt || !Number.isFinite(pt.gx) || !Number.isFinite(pt.gy)) continue;
+          const cp = axesMathToCanvas(shape, pt.gx, pt.gy);
+          anchors.push({ x: cp.x, y: cp.y, kind: 'vertex', pointId: pt.id, label: pt.label });
+        }
+      }
+      shape.anchors = anchors;
     } else if (shape.kind === 'cuboid') {
       const verts = cuboidVertices(shape);
       shape.vertices = verts;
@@ -2979,7 +3103,7 @@
    * 将规范图形转换为若干段折线（屏幕或画布坐标系通用）
    * @returns {Array<{ points: Array<{x:number,y:number}>, closed?: boolean }>}
    */
-  function buildShapeSubpaths(shape, { dashLen = 12, gapLen = 8 } = {}) {
+  function buildShapeSubpaths(shape, { dashLen = 12, gapLen = 8, mathEngine = null } = {}) {
     if (!shape) return [];
     const isDashed = Boolean(shape.dashed);
     const emit = (pts, { closed = false, forceSolid = false, forceDashed = false } = {}) => {
@@ -3069,7 +3193,7 @@
     }
 
     if (shape.kind === 'axes') {
-      // 标准二维直角坐标系（带箭头与短刻度）
+      // 标准二维直角坐标系（保留前 4 段轴线+箭头兼容结构，追加淡网格、刻度、函数曲线、点间连线与实心落点）
       const o = shape.origin;
       const xLeft = { x: shape.minX, y: o.y };
       const xRight = { x: shape.maxX, y: o.y };
@@ -3077,13 +3201,31 @@
       const yTop = { x: o.x, y: shape.minY };
       const head = Math.max(9, Math.min(16, Math.min(shape.maxX - shape.minX, shape.maxY - shape.minY) * 0.08));
       const tick = Math.max(3.5, head * 0.34);
-      const tickStep = Math.max(24, Math.min(48, Math.round(Math.min(shape.maxX - shape.minX, shape.maxY - shape.minY) / 6)));
+      const tickStep = getAxesUnitPx(shape);
       const out = [
         ...emit([xLeft, xRight], { forceSolid: true }),
         ...buildArrowHeadSegments(xLeft, xRight, head).map((h) => ({ points: h, closed: false })),
         ...emit([yBottom, yTop], { forceSolid: true }),
         ...buildArrowHeadSegments(yBottom, yTop, head).map((h) => ({ points: h, closed: false })),
       ];
+
+      // 可选坐标系内部淡网格（便于鼠标一眼定位整点）
+      if (shape.showSubGrid) {
+        const gridStyle = { colorHex: '#94a3b8', alpha: 0.28, widthRatio: 0.38 };
+        for (let x = o.x + tickStep; x < shape.maxX - head * 1.1; x += tickStep) {
+          out.push({ points: [{ x, y: shape.minY + head * 0.9 }, { x, y: shape.maxY - 2 }], closed: false, ...gridStyle });
+        }
+        for (let x = o.x - tickStep; x > shape.minX + 4; x -= tickStep) {
+          out.push({ points: [{ x, y: shape.minY + head * 0.9 }, { x, y: shape.maxY - 2 }], closed: false, ...gridStyle });
+        }
+        for (let y = o.y - tickStep; y > shape.minY + head * 1.1; y -= tickStep) {
+          out.push({ points: [{ x: shape.minX + 2, y }, { x: shape.maxX - head * 0.9, y }], closed: false, ...gridStyle });
+        }
+        for (let y = o.y + tickStep; y < shape.maxY - 4; y += tickStep) {
+          out.push({ points: [{ x: shape.minX + 2, y }, { x: shape.maxX - head * 0.9, y }], closed: false, ...gridStyle });
+        }
+      }
+
       for (let x = o.x + tickStep; x < shape.maxX - head * 1.4; x += tickStep) {
         out.push({ points: [{ x, y: o.y - tick }, { x, y: o.y + tick }], closed: false });
       }
@@ -3096,6 +3238,78 @@
       for (let y = o.y + tickStep; y < shape.maxY - tick * 2; y += tickStep) {
         out.push({ points: [{ x: o.x - tick, y }, { x: o.x + tick, y }], closed: false });
       }
+
+      // 坐标系内挂载的数学函数/方程曲线
+      if (Array.isArray(shape.graphs) && shape.graphs.length) {
+        const me = resolveMathEngine(mathEngine);
+        const bounds = me ? getAxesMathBounds(shape) : null;
+        if (me && bounds) {
+          for (let gi = 0; gi < shape.graphs.length; gi += 1) {
+            const g = shape.graphs[gi];
+            if (!g || g.visible === false || !g.expr) continue;
+            const parsed = me.parseMathEquation(g.expr);
+            if (!parsed?.ok) continue;
+            const mathLines = me.sampleEquationMathPolylines(parsed, bounds);
+            const gColor = g.color || '#2255cc';
+            for (let li = 0; li < mathLines.length; li += 1) {
+              const canvasPts = mathLines[li].map((p) => axesMathToCanvas(shape, p.x, p.y));
+              const segs = emit(canvasPts, { forceSolid: !g.dashed, forceDashed: Boolean(g.dashed) });
+              for (let si = 0; si < segs.length; si += 1) {
+                out.push({ ...segs[si], colorHex: gColor, alpha: 0.96, widthRatio: 0.98 });
+              }
+            }
+          }
+        }
+      }
+
+      // 坐标系内点到点连线（支持线段与 Shift 延展的整条直线）
+      const ptMap = new Map();
+      if (Array.isArray(shape.points)) {
+        for (let pi = 0; pi < shape.points.length; pi += 1) {
+          const pt = shape.points[pi];
+          if (pt && pt.id && Number.isFinite(pt.gx) && Number.isFinite(pt.gy)) {
+            ptMap.set(pt.id, axesMathToCanvas(shape, pt.gx, pt.gy));
+          }
+        }
+      }
+      if (Array.isArray(shape.segments) && shape.segments.length) {
+        const pad = 4;
+        for (let si = 0; si < shape.segments.length; si += 1) {
+          const seg = shape.segments[si];
+          if (!seg || typeof seg !== 'object' || Array.isArray(seg)) continue;
+          const pA = ptMap.get(seg.fromId);
+          const pB = ptMap.get(seg.toId);
+          if (!pA || !pB) continue;
+          const pair = seg.extendLine
+            ? (clipInfiniteLineToBox(pA, pB, shape.minX + pad, shape.minY + head, shape.maxX - head, shape.maxY - pad) || [pA, pB])
+            : [pA, pB];
+          const segPaths = emit(pair, { forceSolid: !seg.dashed, forceDashed: Boolean(seg.dashed) });
+          const sColor = seg.color || '#157a5e';
+          for (let k = 0; k < segPaths.length; k += 1) {
+            out.push({ ...segPaths[k], colorHex: sColor, alpha: 0.96, widthRatio: 0.92 });
+          }
+        }
+      }
+
+      // 坐标系内已落下的整点/特征点（实心饱满圆点）
+      if (Array.isArray(shape.points) && shape.points.length) {
+        const dotR = Math.max(3.6, Math.min(5.5, tickStep * 0.13));
+        for (let pi = 0; pi < shape.points.length; pi += 1) {
+          const pt = shape.points[pi];
+          if (!pt || !Number.isFinite(pt.gx) || !Number.isFinite(pt.gy)) continue;
+          const cp = axesMathToCanvas(shape, pt.gx, pt.gy);
+          const ring = sampleEllipsePoints(cp.x, cp.y, dotR, dotR, 0, 0, TAU, 12);
+          out.push({
+            points: ring,
+            closed: true,
+            fillHex: pt.color || '#157a5e',
+            colorHex: '#ffffff',
+            alpha: 1,
+            widthRatio: 0.45,
+          });
+        }
+      }
+
       return out;
     }
 
@@ -3247,6 +3461,19 @@
         color,
       },
     };
+    const parseHexToColor4 = (hex, alpha = 1) => {
+      if (!hex || typeof hex !== 'string') return color;
+      const clean = hex.replace('#', '').trim();
+      if (clean.length === 6) {
+        const r = parseInt(clean.slice(0, 2), 16) / 255;
+        const g = parseInt(clean.slice(2, 4), 16) / 255;
+        const b = parseInt(clean.slice(4, 6), 16) / 255;
+        const a = Math.max(0, Math.min(1, Number.isFinite(Number(alpha)) ? Number(alpha) : 1));
+        if (typeof jd.Color4.ofRGBA === 'function') return jd.Color4.ofRGBA(r, g, b, a);
+        if (typeof jd.Color4.fromHex === 'function') return jd.Color4.fromHex(hex);
+      }
+      return color;
+    };
     const toCanvasVec = (p) => {
       const v = jd.Vec2.of(p.x, p.y);
       const cv = isScreenSpace && viewport ? viewport.screenToCanvas(v) : v;
@@ -3254,7 +3481,8 @@
     };
 
     for (let i = 0; i < subpaths.length; i += 1) {
-      const pts = subpaths[i].points;
+      const sp = subpaths[i];
+      const pts = sp.points;
       if (!pts || pts.length < 2) continue;
       const startVec = toCanvasVec(pts[0]);
       const commands = [];
@@ -3265,7 +3493,18 @@
         });
       }
       const path = new jd.Path(startVec, commands);
-      parts.push(jd.pathToRenderable(path, style));
+      let partStyle = style;
+      if (sp.colorHex || sp.fillHex || Number.isFinite(Number(sp.widthRatio))) {
+        const wRatio = Number.isFinite(Number(sp.widthRatio)) ? Math.max(0.15, Number(sp.widthRatio)) : 1;
+        partStyle = {
+          fill: sp.fillHex ? parseHexToColor4(sp.fillHex, sp.alpha ?? 1) : jd.Color4.transparent,
+          stroke: {
+            width: Math.max(0.35, safeWidth * wRatio),
+            color: sp.colorHex ? parseHexToColor4(sp.colorHex, sp.alpha ?? 1) : color,
+          },
+        };
+      }
+      parts.push(jd.pathToRenderable(path, partStyle));
     }
     if (!parts.length) return null;
     return new jd.Stroke(parts);
@@ -3390,6 +3629,7 @@
       const maxY = Math.max(pStart.y, pEnd.y);
       if (maxX - minX < 20 || maxY - minY < 20) return null;
       const origin = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+      const unitPx = Math.max(24, Math.min(48, Math.round(Math.min(maxX - minX, maxY - minY) / 6)));
       return recomputeAnchors({
         kind: 'axes',
         label: '直角坐标系',
@@ -3398,6 +3638,13 @@
         minY,
         maxY,
         origin,
+        unitPx,
+        scaleMode: 'numeric',
+        showNumbers: true,
+        showSubGrid: true,
+        points: [],
+        segments: [],
+        graphs: [],
         dashed: false,
       });
     }
@@ -3720,6 +3967,13 @@
         minY,
         maxY,
         origin: { x: origin.x, y: origin.y },
+        unitPx: Math.max(24, Math.min(48, Math.round(Math.min(maxX - minX, maxY - minY) / 6))),
+        scaleMode: 'numeric',
+        showNumbers: true,
+        showSubGrid: true,
+        points: [],
+        segments: [],
+        graphs: [],
         dashed: false,
       }),
     };
@@ -5486,6 +5740,13 @@
       handles.push({ id: 'vertexA', role: 'vertex', x: vPos.x, y: vPos.y });
       handles.push({ id: 'asymptoteB', role: 'focus', x: bHandle.x, y: bHandle.y });
       handles.push({ id: 'extent', role: 'endpoint', x: extHandle.x, y: extHandle.y });
+    } else if (shape.kind === 'axes' && shape.origin) {
+      const u = getAxesUnitPx(shape);
+      handles.push({ id: 'origin', role: 'center', x: shape.origin.x, y: shape.origin.y });
+      if (shape.origin.x + u < shape.maxX - 10) {
+        handles.push({ id: 'scaleUnit', role: 'focus', x: shape.origin.x + u, y: shape.origin.y });
+      }
+      handles.push({ id: 'boundsBR', role: 'vertex', x: shape.maxX, y: shape.maxY });
     } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles)) {
       const verts = inscribedPolygonVertices(shape);
       verts.forEach((v, idx) => {
@@ -5725,6 +5986,46 @@
       return { shape: next, hint, degenerate };
     }
 
+    if (next.kind === 'axes' && next.origin) {
+      if (handleId === 'origin') {
+        const dx = effTarget.x - next.origin.x;
+        const dy = effTarget.y - next.origin.y;
+        next.origin = { x: effTarget.x, y: effTarget.y };
+        next.minX += dx;
+        next.maxX += dx;
+        next.minY += dy;
+        next.maxY += dy;
+        hint = '平移坐标系';
+      } else if (handleId === 'scaleUnit') {
+        const newUnit = Math.max(16, Math.min(96, Math.round(effTarget.x - next.origin.x)));
+        if (newUnit < 16) {
+          degenerate = true;
+        } else {
+          next.unitPx = newUnit;
+          hint = `单位刻度 ${newUnit}px`;
+        }
+      } else if (handleId === 'boundsBR') {
+        const newMaxX = Math.max(next.origin.x + 48, effTarget.x);
+        const newMaxY = Math.max(next.origin.y + 40, effTarget.y);
+        if (shiftKey) {
+          // Shift 对称扩张四周范围
+          const dxR = newMaxX - next.origin.x;
+          const dyB = newMaxY - next.origin.y;
+          next.maxX = newMaxX;
+          next.minX = next.origin.x - dxR;
+          next.maxY = newMaxY;
+          next.minY = next.origin.y - dyB;
+          hint = '对称调整范围';
+        } else {
+          next.maxX = newMaxX;
+          next.maxY = newMaxY;
+          hint = '调整坐标范围';
+        }
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
     if (next.kind === 'inscribedPolygon' && String(handleId).startsWith('v:')) {
       const idx = Number(String(handleId).slice(2));
       if (Number.isInteger(idx) && idx >= 0 && idx < (next.angles || []).length) {
@@ -5841,7 +6142,20 @@
       out.lastCircle = [r2(shape.lastCircle.cx), r2(shape.lastCircle.cy), r2(shape.lastCircle.r)];
     }
     if (Array.isArray(shape.segments)) {
-      out.segments = shape.segments.map((seg) => seg.map((p) => [r2(p.x), r2(p.y)]));
+      if (shape.kind === 'axes') {
+        out.axesSegments = shape.segments
+          .filter((seg) => seg && typeof seg === 'object' && !Array.isArray(seg) && seg.fromId && seg.toId)
+          .map((seg) => ({
+            id: String(seg.id || ''),
+            fromId: String(seg.fromId),
+            toId: String(seg.toId),
+            extendLine: Boolean(seg.extendLine),
+            dashed: Boolean(seg.dashed),
+            color: seg.color ? String(seg.color) : '#157a5e',
+          }));
+      } else {
+        out.segments = shape.segments.map((seg) => seg.map((p) => [r2(p.x), r2(p.y)]));
+      }
     }
     if (shape.open) out.open = true;
     if (shape.origin) {
@@ -5850,6 +6164,30 @@
       out.maxX = r2(shape.maxX);
       out.minY = r2(shape.minY);
       out.maxY = r2(shape.maxY);
+      if (Number.isFinite(Number(shape.unitPx))) out.unitPx = r2(shape.unitPx);
+      if (shape.scaleMode === 'pi') out.scaleMode = 'pi';
+      if (shape.showNumbers === false) out.showNumbers = false;
+      else if (shape.showNumbers === true) out.showNumbers = true;
+      if (shape.showSubGrid) out.showSubGrid = true;
+      if (Array.isArray(shape.points) && shape.points.length) {
+        out.points = shape.points.map((p) => ({
+          id: String(p.id || ''),
+          label: String(p.label || ''),
+          gx: Math.round(Number(p.gx) * 10000) / 10000,
+          gy: Math.round(Number(p.gy) * 10000) / 10000,
+          color: p.color ? String(p.color) : '#157a5e',
+        }));
+      }
+      if (Array.isArray(shape.graphs) && shape.graphs.length) {
+        out.graphs = shape.graphs.map((g) => ({
+          id: String(g.id || ''),
+          expr: String(g.expr || ''),
+          latex: g.latex ? String(g.latex) : '',
+          color: g.color ? String(g.color) : '#2255cc',
+          dashed: Boolean(g.dashed),
+          visible: g.visible !== false,
+        }));
+      }
     }
     try {
       return JSON.stringify(out);
@@ -5947,6 +6285,45 @@
         shape.maxX = Number(data.maxX);
         shape.minY = Number(data.minY);
         shape.maxY = Number(data.maxY);
+        if (Number.isFinite(Number(data.unitPx))) shape.unitPx = Number(data.unitPx);
+        shape.scaleMode = data.scaleMode === 'pi' ? 'pi' : 'numeric';
+        shape.showNumbers = data.showNumbers !== false;
+        shape.showSubGrid = Boolean(data.showSubGrid);
+        shape.points = Array.isArray(data.points)
+          ? data.points
+            .filter((p) => p && Number.isFinite(Number(p.gx)) && Number.isFinite(Number(p.gy)))
+            .map((p) => ({
+              id: String(p.id || `pt_${Math.random().toString(36).slice(2, 7)}`),
+              label: String(p.label || ''),
+              gx: Number(p.gx),
+              gy: Number(p.gy),
+              color: p.color ? String(p.color) : '#157a5e',
+            }))
+          : [];
+        shape.segments = Array.isArray(data.axesSegments)
+          ? data.axesSegments
+            .filter((s) => s && s.fromId && s.toId)
+            .map((s) => ({
+              id: String(s.id || `seg_${Math.random().toString(36).slice(2, 7)}`),
+              fromId: String(s.fromId),
+              toId: String(s.toId),
+              extendLine: Boolean(s.extendLine),
+              dashed: Boolean(s.dashed),
+              color: s.color ? String(s.color) : '#157a5e',
+            }))
+          : [];
+        shape.graphs = Array.isArray(data.graphs)
+          ? data.graphs
+            .filter((g) => g && g.expr)
+            .map((g) => ({
+              id: String(g.id || `gr_${Math.random().toString(36).slice(2, 7)}`),
+              expr: String(g.expr),
+              latex: g.latex ? String(g.latex) : '',
+              color: g.color ? String(g.color) : '#2255cc',
+              dashed: Boolean(g.dashed),
+              visible: g.visible !== false,
+            }))
+          : [];
       }
       return recomputeAnchors(shape);
     } catch (_) {
@@ -6700,7 +7077,1192 @@
     };
   }
 
+  // =========================== 坐标系内置安全数学引擎 ===========================
+  // NOTE: 单源内嵌于 whiteboard-ink-engine.js，确保本机已打包服务端静态白名单零 404，
+  // 同时在浏览器中暴露为 window.WhiteboardMathEngine，并由 whiteboard-math-engine.js 复导出。
+
+  function createWhiteboardMathEngine() {
+    const MATH_FUNCS = Object.freeze({
+      sin: (x) => Math.sin(x),
+      cos: (x) => Math.cos(x),
+      tan: (x) => Math.tan(x),
+      cot: (x) => 1 / Math.tan(x),
+      sec: (x) => 1 / Math.cos(x),
+      csc: (x) => 1 / Math.sin(x),
+      asin: (x) => Math.asin(x),
+      acos: (x) => Math.acos(x),
+      atan: (x) => Math.atan(x),
+      sinh: (x) => Math.sinh(x),
+      cosh: (x) => Math.cosh(x),
+      tanh: (x) => Math.tanh(x),
+      sqrt: (x) => (x < 0 ? NaN : Math.sqrt(x)),
+      cbrt: (x) => Math.cbrt(x),
+      abs: (x) => Math.abs(x),
+      ln: (x) => (x <= 0 ? NaN : Math.log(x)),
+      log: (x, base) => {
+        if (x <= 0) return NaN;
+        if (base !== undefined) {
+          if (base <= 0 || Math.abs(base - 1) < 1e-12) return NaN;
+          return Math.log(x) / Math.log(base);
+        }
+        return Math.log10(x);
+      },
+      log10: (x) => (x <= 0 ? NaN : Math.log10(x)),
+      log2: (x) => (x <= 0 ? NaN : Math.log2(x)),
+      exp: (x) => Math.exp(x),
+      floor: (x) => Math.floor(x),
+      ceil: (x) => Math.ceil(x),
+      round: (x) => Math.round(x),
+      sign: (x) => Math.sign(x),
+    });
+
+    const FUNC_NAMES = Object.keys(MATH_FUNCS).sort((a, b) => b.length - a.length);
+
+    function readBraceGroup(str, idx) {
+      let i = idx;
+      while (i < str.length && /\s/.test(str[i])) i += 1;
+      if (i >= str.length) return null;
+      if (str[i] !== '{') {
+        if (str[i] === '\\') {
+          const m = str.slice(i).match(/^\\[a-zA-Z]+/);
+          if (m) return { content: m[0], nextIdx: i + m[0].length };
+        }
+        return { content: str[i], nextIdx: i + 1 };
+      }
+      let depth = 0;
+      const start = i + 1;
+      for (let j = i; j < str.length; j += 1) {
+        if (str[j] === '{') depth += 1;
+        else if (str[j] === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            return { content: str.slice(start, j), nextIdx: j + 1 };
+          }
+        }
+      }
+      return null;
+    }
+
+    function expandLatexMacros(raw) {
+      let s = String(raw || '');
+      for (let pass = 0; pass < 10; pass += 1) {
+        let changed = false;
+
+        const fracIdx = s.search(/\\[dt]?frac(?![a-zA-Z])/);
+        if (fracIdx >= 0) {
+          const cmdMatch = s.slice(fracIdx).match(/^\\[dt]?frac/);
+          const afterCmd = fracIdx + cmdMatch[0].length;
+          const g1 = readBraceGroup(s, afterCmd);
+          const g2 = g1 ? readBraceGroup(s, g1.nextIdx) : null;
+          if (g1 && g2) {
+            s = `${s.slice(0, fracIdx)}((${g1.content})/(${g2.content}))${s.slice(g2.nextIdx)}`;
+            changed = true;
+            continue;
+          }
+        }
+
+        const sqrtIdx = s.search(/\\sqrt(?![a-zA-Z])/);
+        if (sqrtIdx >= 0) {
+          let pos = sqrtIdx + 5;
+          while (pos < s.length && /\s/.test(s[pos])) pos += 1;
+          let rootN = null;
+          if (s[pos] === '[') {
+            const closeBr = s.indexOf(']', pos + 1);
+            if (closeBr > pos) {
+              rootN = s.slice(pos + 1, closeBr).trim();
+              pos = closeBr + 1;
+            }
+          }
+          const g = readBraceGroup(s, pos);
+          if (g) {
+            const repl = rootN ? `((${g.content})^(1/(${rootN})))` : `sqrt(${g.content})`;
+            s = `${s.slice(0, sqrtIdx)}${repl}${s.slice(g.nextIdx)}`;
+            changed = true;
+            continue;
+          }
+        }
+
+        const logBaseMatch = s.match(/(?:\\)?log_\{([^}]+)\}\s*(\{[^}]+\}|\([^)]+\)|[a-zA-Z0-9.]+)/);
+        if (logBaseMatch) {
+          const base = logBaseMatch[1];
+          let arg = logBaseMatch[2];
+          if (arg.startsWith('{') && arg.endsWith('}')) arg = arg.slice(1, -1);
+          else if (arg.startsWith('(') && arg.endsWith(')')) arg = arg.slice(1, -1);
+          s = s.slice(0, logBaseMatch.index) + `log((${arg}),(${base}))` + s.slice(logBaseMatch.index + logBaseMatch[0].length);
+          changed = true;
+          continue;
+        }
+
+        if (!changed) break;
+      }
+      return s;
+    }
+
+    function convertAbsBars(expr) {
+      let s = String(expr || '');
+      if (!s.includes('|')) return s;
+      const out = [];
+      let openCount = 0;
+      for (let i = 0; i < s.length; i += 1) {
+        if (s[i] !== '|') {
+          out.push(s[i]);
+          continue;
+        }
+        let prev = '';
+        for (let j = out.length - 1; j >= 0; j -= 1) {
+          if (!/\s/.test(out[j])) {
+            prev = out[j];
+            break;
+          }
+        }
+        const startsAbs = openCount === 0 || !prev || '+-*/^=(,'.includes(prev);
+        if (startsAbs) {
+          out.push('abs(');
+          openCount += 1;
+        } else {
+          out.push(')');
+          openCount = Math.max(0, openCount - 1);
+        }
+      }
+      while (openCount > 0) {
+        out.push(')');
+        openCount -= 1;
+      }
+      return out.join('');
+    }
+
+    function normalizeMathExpression(raw) {
+      let s = String(raw || '').trim();
+      if (!s) return '';
+      s = s.replace(/^\$\$|\$\$$/g, '').replace(/^\$|\$$/g, '');
+      s = s.replace(/^\\\(|\\\)$/g, '').replace(/^\\\[|\\\]$/g, '').trim();
+      s = s
+        .replace(/[＝]/g, '=')
+        .replace(/[＋]/g, '+')
+        .replace(/[－−–—]/g, '-')
+        .replace(/[×·•∗]/g, '*')
+        .replace(/[÷／]/g, '/')
+        .replace(/[（]/g, '(')
+        .replace(/[）]/g, ')')
+        .replace(/[，]/g, ',')
+        .replace(/²/g, '^2')
+        .replace(/³/g, '^3')
+        .replace(/⁴/g, '^4')
+        .replace(/π/g, 'pi')
+        .replace(/√\s*\(/g, 'sqrt(')
+        .replace(/√\s*([a-zA-Z0-9.]+)/g, 'sqrt($1)');
+
+      s = s
+        .replace(/\\left\s*\|/g, '|')
+        .replace(/\\right\s*\|/g, '|')
+        .replace(/\\left\b/g, '')
+        .replace(/\\right\b/g, '')
+        .replace(/\\(?:displaystyle|textstyle|quad|qquad|space)\b/g, ' ')
+        .replace(/\\[,;:!]/g, ' ')
+        .replace(/\\cdot\b|\\times\b/g, '*')
+        .replace(/\\div\b/g, '/')
+        .replace(/\\pm\b/g, '+')
+        .replace(/\\pi\b/g, 'pi')
+        .replace(/\\arcsin\b/g, 'asin')
+        .replace(/\\arccos\b/g, 'acos')
+        .replace(/\\arctan\b/g, 'atan')
+        .replace(/\\(sin|cos|tan|cot|sec|csc|sinh|cosh|tanh|ln|log|exp|abs|floor|ceil|round)\b/g, '$1')
+        .replace(/\\lvert\b|\\rvert\b|\\mid\b/g, '|');
+
+      s = expandLatexMacros(s);
+      s = s.replace(/\{/g, '(').replace(/\}/g, ')');
+
+      s = s.replace(
+        /\b(sin|cos|tan|cot|sec|csc|ln|log)\s*\^\s*(\([^)]+\)|-?\d+(?:\.\d+)?)\s*(\([^)]+\)|[a-zA-Z](?:\^\d+)?)/g,
+        '($1($3))^($2)',
+      );
+
+      s = s.replace(/^[fghFGH]\s*\(\s*x\s*\)\s*=/, 'y=');
+      s = s.replace(/^[fghFGH]\s*\(\s*y\s*\)\s*=/, 'x=');
+
+      s = convertAbsBars(s);
+      return s.replace(/\s+/g, ' ').trim();
+    }
+
+    /**
+     * 将日常或混合 LaTeX 数学输入转为适合 KaTeX 渲染的 LaTeX 字符串
+     */
+    function expressionToLatex(raw) {
+      let s = String(raw || '').trim();
+      if (!s) return '';
+      s = s.replace(/^\$\$|\$\$$/g, '').replace(/^\$|\$$/g, '');
+      s = s.replace(/^\\\(|\\\)$/g, '').replace(/^\\\[|\\\]$/g, '').trim();
+      s = s
+        .replace(/[＝]/g, '=')
+        .replace(/[＋]/g, '+')
+        .replace(/[－−–—]/g, '-')
+        .replace(/[×]/g, '\\times ')
+        .replace(/[÷]/g, '\\div ')
+        .replace(/[（]/g, '(')
+        .replace(/[）]/g, ')')
+        .replace(/²/g, '^2')
+        .replace(/³/g, '^3')
+        .replace(/⁴/g, '^4')
+        .replace(/π/g, '\\pi ')
+        .replace(/√\s*\(([^()]+)\)/g, '\\sqrt{$1}')
+        .replace(/√\s*([a-zA-Z0-9.]+)/g, '\\sqrt{$1}');
+      // 保留已有 LaTeX 命令，补全裸函数与常量
+      s = s
+        .replace(/(^|[^\\])\b(arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|ln|log)\b/g, '$1\\$2')
+        .replace(/(^|[^\\])\bpi\b/gi, '$1\\pi ')
+        .replace(/(^|[^\\])\bsqrt\s*\(([^()]+)\)/g, '$1\\sqrt{$2}')
+        .replace(/\^\s*\(([^()]+)\)/g, '^{$1}')
+        .replace(/\^\s*(-[a-zA-Z0-9.]+)/g, '^{$1}')
+        .replace(/\*/g, '\\cdot ');
+      return s;
+    }
+
+    function tokenizeExpression(expr) {
+      const rawTokens = [];
+      let i = 0;
+      const n = expr.length;
+      while (i < n) {
+        const ch = expr[i];
+        if (/\s/.test(ch)) {
+          i += 1;
+          continue;
+        }
+        if (/[0-9]/.test(ch) || (ch === '.' && i + 1 < n && /[0-9]/.test(expr[i + 1]))) {
+          let j = i;
+          while (j < n && /[0-9.]/.test(expr[j])) j += 1;
+          const val = Number(expr.slice(i, j));
+          if (!Number.isFinite(val)) return { error: `非法数字: ${expr.slice(i, j)}` };
+          rawTokens.push({ type: 'num', value: val });
+          i = j;
+          continue;
+        }
+        if (/[a-zA-Z]/.test(ch)) {
+          let matched = false;
+          const tail = expr.slice(i);
+          for (let fi = 0; fi < FUNC_NAMES.length; fi += 1) {
+            const fn = FUNC_NAMES[fi];
+            if (tail.toLowerCase().startsWith(fn)) {
+              const after = tail[fn.length] || '';
+              if (!/[a-zA-Z]/.test(after) || after === 'x' || after === 'y' || after === 'X' || after === 'Y') {
+                rawTokens.push({ type: 'func', value: fn });
+                i += fn.length;
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (matched) continue;
+          if (/^pi(?![a-zA-Z])/i.test(tail)) {
+            rawTokens.push({ type: 'const', value: Math.PI, name: 'pi' });
+            i += 2;
+            continue;
+          }
+          const lower = ch.toLowerCase();
+          if (lower === 'x' || lower === 'y') {
+            rawTokens.push({ type: 'var', value: lower });
+            i += 1;
+            continue;
+          }
+          if (lower === 'e') {
+            rawTokens.push({ type: 'const', value: Math.E, name: 'e' });
+            i += 1;
+            continue;
+          }
+          return { error: `暂不支持未知符号「${ch}」，请使用 x、y 及常用初等函数` };
+        }
+        if ('+-*/^'.includes(ch)) {
+          rawTokens.push({ type: 'op', value: ch });
+          i += 1;
+          continue;
+        }
+        if (ch === '(') {
+          rawTokens.push({ type: 'lparen', value: '(' });
+          i += 1;
+          continue;
+        }
+        if (ch === ')') {
+          rawTokens.push({ type: 'rparen', value: ')' });
+          i += 1;
+          continue;
+        }
+        if (ch === ',') {
+          rawTokens.push({ type: 'comma', value: ',' });
+          i += 1;
+          continue;
+        }
+        return { error: `无法识别字符「${ch}」` };
+      }
+
+      const tokens = [];
+      const isLeftValue = (t) => t.type === 'num' || t.type === 'var' || t.type === 'const' || t.type === 'rparen';
+      const isRightValue = (t) => t.type === 'num' || t.type === 'var' || t.type === 'const' || t.type === 'func' || t.type === 'lparen';
+      for (let k = 0; k < rawTokens.length; k += 1) {
+        const cur = rawTokens[k];
+        if (tokens.length > 0) {
+          const prev = tokens[tokens.length - 1];
+          if (isLeftValue(prev) && isRightValue(cur)) {
+            tokens.push({ type: 'op', value: '*', implicit: true });
+          }
+        }
+        tokens.push(cur);
+      }
+      return { tokens };
+    }
+
+    function parseAstFromTokens(tokens) {
+      let pos = 0;
+      const peek = (offset = 0) => tokens[pos + offset] || null;
+      const consume = () => {
+        const t = tokens[pos];
+        pos += 1;
+        return t;
+      };
+
+      function parseAddSub() {
+        let left = parseMulDiv();
+        while (peek() && peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
+          const op = consume().value;
+          const right = parseMulDiv();
+          left = { kind: 'bin', op, left, right };
+        }
+        return left;
+      }
+
+      function parseMulDiv() {
+        let left = parseUnary();
+        while (peek() && peek().type === 'op' && (peek().value === '*' || peek().value === '/')) {
+          const op = consume().value;
+          const right = parseUnary();
+          left = { kind: 'bin', op, left, right };
+        }
+        return left;
+      }
+
+      function parseUnary() {
+        if (peek() && peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
+          const op = consume().value;
+          const arg = parseUnary();
+          return op === '-' ? { kind: 'neg', arg } : arg;
+        }
+        return parsePower();
+      }
+
+      function parsePower() {
+        let base = parsePrimary();
+        if (peek() && peek().type === 'op' && peek().value === '^') {
+          consume();
+          const exp = parseUnary();
+          return { kind: 'bin', op: '^', left: base, right: exp };
+        }
+        return base;
+      }
+
+      function parsePrimary() {
+        const t = peek();
+        if (!t) throw new Error('表达式不完整');
+        if (t.type === 'num' || t.type === 'const') {
+          consume();
+          return { kind: 'num', value: t.value };
+        }
+        if (t.type === 'var') {
+          consume();
+          return { kind: 'var', name: t.value };
+        }
+        if (t.type === 'func') {
+          const fn = consume().value;
+          if (peek() && peek().type === 'lparen') {
+            consume();
+            const args = [parseAddSub()];
+            while (peek() && peek().type === 'comma') {
+              consume();
+              args.push(parseAddSub());
+            }
+            if (!peek() || peek().type !== 'rparen') throw new Error(`函数 ${fn} 缺少右括号`);
+            consume();
+            return { kind: 'call', fn, args };
+          }
+          // 无括号惯例（如 sin x, sin 2x），紧邻隐式系数乘法绑定进参数，但不吞并后续新函数（如 sin x cos x）
+          let arg = parsePower();
+          while (
+            peek()
+            && peek().type === 'op'
+            && peek().value === '*'
+            && peek().implicit
+            && peek(1)
+            && peek(1).type !== 'func'
+          ) {
+            consume();
+            const rhs = parsePower();
+            arg = { kind: 'bin', op: '*', left: arg, right: rhs };
+          }
+          return { kind: 'call', fn, args: [arg] };
+        }
+        if (t.type === 'lparen') {
+          consume();
+          const inner = parseAddSub();
+          if (!peek() || peek().type !== 'rparen') throw new Error('括号未闭合');
+          consume();
+          return inner;
+        }
+        throw new Error(`意外符号: ${t.value}`);
+      }
+
+      const root = parseAddSub();
+      if (pos < tokens.length) {
+        throw new Error(`存在多余符号: ${tokens[pos].value}`);
+      }
+      return root;
+    }
+
+    function collectAstVars(node, out = new Set()) {
+      if (!node) return out;
+      if (node.kind === 'var') out.add(node.name);
+      else if (node.kind === 'neg') collectAstVars(node.arg, out);
+      else if (node.kind === 'bin') {
+        collectAstVars(node.left, out);
+        collectAstVars(node.right, out);
+      } else if (node.kind === 'call') {
+        for (let i = 0; i < node.args.length; i += 1) collectAstVars(node.args[i], out);
+      }
+      return out;
+    }
+
+    function evalAst(node, x, y = 0) {
+      if (!node) return NaN;
+      switch (node.kind) {
+        case 'num':
+          return node.value;
+        case 'var':
+          return node.name === 'x' ? x : y;
+        case 'neg':
+          return -evalAst(node.arg, x, y);
+        case 'bin': {
+          const l = evalAst(node.left, x, y);
+          const r = evalAst(node.right, x, y);
+          if (!Number.isFinite(l) || !Number.isFinite(r)) return NaN;
+          if (node.op === '+') return l + r;
+          if (node.op === '-') return l - r;
+          if (node.op === '*') return l * r;
+          if (node.op === '/') return Math.abs(r) < 1e-12 ? NaN : l / r;
+          if (node.op === '^') {
+            if (l < 0 && !Number.isInteger(r)) {
+              const inv = 1 / r;
+              if (Number.isFinite(inv) && Math.abs(inv - Math.round(inv)) < 1e-6 && Math.round(inv) % 2 !== 0) {
+                return -Math.pow(-l, r);
+              }
+              return NaN;
+            }
+            return Math.pow(l, r);
+          }
+          return NaN;
+        }
+        case 'call': {
+          const fn = MATH_FUNCS[node.fn];
+          if (!fn) return NaN;
+          const a0 = evalAst(node.args[0], x, y);
+          if (node.args.length >= 2) {
+            const a1 = evalAst(node.args[1], x, y);
+            return fn(a0, a1);
+          }
+          return fn(a0);
+        }
+        default:
+          return NaN;
+      }
+    }
+
+    function compileSubExpression(exprStr) {
+      const tokRes = tokenizeExpression(exprStr);
+      if (tokRes.error) return { error: tokRes.error };
+      if (!tokRes.tokens.length) return { error: '公式不能为空' };
+      try {
+        const ast = parseAstFromTokens(tokRes.tokens);
+        return { ast, vars: collectAstVars(ast) };
+      } catch (err) {
+        return { error: err?.message || '无法解析该数学表达式' };
+      }
+    }
+
+    function parseMathEquation(rawInput) {
+      const normalized = normalizeMathExpression(rawInput);
+      if (!normalized) return { ok: false, error: '请输入或手写数学公式' };
+      const eqParts = normalized.split('=');
+      if (eqParts.length > 2) {
+        return { ok: false, error: '暂不支持连等式，请输入单个方程（如 y = x^2 - 1）' };
+      }
+
+      if (eqParts.length === 1) {
+        const compiled = compileSubExpression(eqParts[0]);
+        if (compiled.error) return { ok: false, error: compiled.error };
+        if (compiled.vars.has('y') && !compiled.vars.has('x')) {
+          return {
+            ok: true,
+            mode: 'explicit_x',
+            normalized: `x = ${eqParts[0]}`,
+            displayExpr: rawInput.trim(),
+            evalX: (y) => evalAst(compiled.ast, 0, y),
+            evalImplicit: (x, y) => x - evalAst(compiled.ast, 0, y),
+            ast: compiled.ast,
+          };
+        }
+        return {
+          ok: true,
+          mode: 'explicit_y',
+          normalized: `y = ${eqParts[0]}`,
+          displayExpr: rawInput.trim(),
+          evalY: (x) => evalAst(compiled.ast, x, 0),
+          evalImplicit: (x, y) => y - evalAst(compiled.ast, x, 0),
+          ast: compiled.ast,
+        };
+      }
+
+      const lhsStr = eqParts[0].trim();
+      const rhsStr = eqParts[1].trim();
+      const lhs = compileSubExpression(lhsStr);
+      if (lhs.error) return { ok: false, error: `等号左侧：${lhs.error}` };
+      const rhs = compileSubExpression(rhsStr);
+      if (rhs.error) return { ok: false, error: `等号右侧：${rhs.error}` };
+
+      if (lhs.ast.kind === 'var' && lhs.ast.name === 'y' && !rhs.vars.has('y')) {
+        return {
+          ok: true,
+          mode: 'explicit_y',
+          normalized,
+          displayExpr: rawInput.trim(),
+          evalY: (x) => evalAst(rhs.ast, x, 0),
+          evalImplicit: (x, y) => y - evalAst(rhs.ast, x, 0),
+          ast: rhs.ast,
+        };
+      }
+      if (rhs.ast.kind === 'var' && rhs.ast.name === 'y' && !lhs.vars.has('y')) {
+        return {
+          ok: true,
+          mode: 'explicit_y',
+          normalized,
+          displayExpr: rawInput.trim(),
+          evalY: (x) => evalAst(lhs.ast, x, 0),
+          evalImplicit: (x, y) => y - evalAst(lhs.ast, x, 0),
+          ast: lhs.ast,
+        };
+      }
+
+      if (lhs.ast.kind === 'var' && lhs.ast.name === 'x' && !rhs.vars.has('x')) {
+        return {
+          ok: true,
+          mode: 'explicit_x',
+          normalized,
+          displayExpr: rawInput.trim(),
+          evalX: (y) => evalAst(rhs.ast, 0, y),
+          evalImplicit: (x, y) => x - evalAst(rhs.ast, 0, y),
+          ast: rhs.ast,
+        };
+      }
+      if (rhs.ast.kind === 'var' && rhs.ast.name === 'x' && !lhs.vars.has('x')) {
+        return {
+          ok: true,
+          mode: 'explicit_x',
+          normalized,
+          displayExpr: rawInput.trim(),
+          evalX: (y) => evalAst(lhs.ast, 0, y),
+          evalImplicit: (x, y) => x - evalAst(lhs.ast, 0, y),
+          ast: lhs.ast,
+        };
+      }
+
+      const diffAst = { kind: 'bin', op: '-', left: lhs.ast, right: rhs.ast };
+      return {
+        ok: true,
+        mode: 'implicit',
+        normalized,
+        displayExpr: rawInput.trim(),
+        evalImplicit: (x, y) => evalAst(diffAst, x, y),
+        ast: diffAst,
+      };
+    }
+
+    function stitchSegmentsToPolylines(segs, eps = 1e-4) {
+      if (!segs.length) return [];
+      const bucket = Math.max(1e-5, eps * 2);
+      const cellKey = (ix, iy) => `${ix}:${iy}`;
+      const used = new Uint8Array(segs.length);
+      const endpointMap = new Map();
+      const addMap = (p, idx) => {
+        const ix = Math.floor(p.x / bucket);
+        const iy = Math.floor(p.y / bucket);
+        const key = cellKey(ix, iy);
+        let arr = endpointMap.get(key);
+        if (!arr) {
+          arr = [];
+          endpointMap.set(key, arr);
+        }
+        arr.push(idx);
+      };
+      for (let i = 0; i < segs.length; i += 1) {
+        addMap(segs[i][0], i);
+        addMap(segs[i][1], i);
+      }
+
+      const chains = [];
+      const popNext = (pt) => {
+        const ix = Math.floor(pt.x / bucket);
+        const iy = Math.floor(pt.y / bucket);
+        let bestIdx = -1;
+        let bestDist = bucket * 1.45;
+        let bestOther = null;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          for (let dy = -1; dy <= 1; dy += 1) {
+            const list = endpointMap.get(cellKey(ix + dx, iy + dy));
+            if (!list) continue;
+            for (let i = 0; i < list.length; i += 1) {
+              const idx = list[i];
+              if (used[idx]) continue;
+              const [a, b] = segs[idx];
+              const da = Math.hypot(a.x - pt.x, a.y - pt.y);
+              const db = Math.hypot(b.x - pt.x, b.y - pt.y);
+              const d = Math.min(da, db);
+              if (d <= bestDist) {
+                bestDist = d;
+                bestIdx = idx;
+                bestOther = da <= db ? b : a;
+              }
+            }
+          }
+        }
+        if (bestIdx >= 0) {
+          used[bestIdx] = 1;
+          return bestOther;
+        }
+        return null;
+      };
+
+      for (let i = 0; i < segs.length; i += 1) {
+        if (used[i]) continue;
+        used[i] = 1;
+        const chain = [segs[i][0], segs[i][1]];
+        let nextPt = popNext(chain[chain.length - 1]);
+        while (nextPt) {
+          chain.push(nextPt);
+          nextPt = popNext(nextPt);
+        }
+        let prevPt = popNext(chain[0]);
+        while (prevPt) {
+          chain.unshift(prevPt);
+          prevPt = popNext(prevPt);
+        }
+        if (chain.length >= 2) chains.push(chain);
+      }
+      return chains;
+    }
+
+    function sampleEquationMathPolylines(parsed, bounds, options = {}) {
+      if (!parsed || !parsed.ok || !bounds) return [];
+      const xMin = Number(bounds.xMin);
+      const xMax = Number(bounds.xMax);
+      const yMin = Number(bounds.yMin);
+      const yMax = Number(bounds.yMax);
+      if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || !Number.isFinite(yMin) || !Number.isFinite(yMax)) return [];
+      const spanX = xMax - xMin;
+      const spanY = yMax - yMin;
+      if (spanX <= 1e-4 || spanY <= 1e-4) return [];
+
+      if (parsed.mode === 'explicit_y') {
+        const steps = Math.max(120, Math.min(480, Number(options.steps) || 260));
+        const clipMargin = spanY * 0.04;
+        const loY = yMin - clipMargin;
+        const hiY = yMax + clipMargin;
+        const jumpLimit = spanY * 0.72;
+        const polylines = [];
+        let current = [];
+        let prevX = null;
+        let prevY = null;
+
+        const pushSeg = () => {
+          if (current.length >= 2) polylines.push(current);
+          current = [];
+        };
+
+        const clampY = (y) => Math.max(yMin, Math.min(yMax, y));
+
+        const refineBoundary = (xa, ya, xb, yb, targetY) => {
+          let a = xa;
+          let b = xb;
+          let fa = ya - targetY;
+          for (let iter = 0; iter < 10; iter += 1) {
+            const m = (a + b) * 0.5;
+            const ym = parsed.evalY(m);
+            if (!Number.isFinite(ym)) break;
+            const fm = ym - targetY;
+            if ((fa <= 0 && fm <= 0) || (fa >= 0 && fm >= 0)) {
+              a = m;
+              fa = fm;
+            } else {
+              b = m;
+            }
+          }
+          return { x: (a + b) * 0.5, y: clampY(targetY) };
+        };
+
+        for (let i = 0; i <= steps; i += 1) {
+          const x = xMin + (spanX * i) / steps;
+          const y = parsed.evalY(x);
+          const valid = Number.isFinite(y) && Math.abs(y) < 1e7;
+          const inView = valid && y >= loY && y <= hiY;
+
+          if (!valid) {
+            pushSeg();
+            prevX = null;
+            prevY = null;
+            continue;
+          }
+
+          if (prevX !== null && prevY !== null) {
+            const dy = Math.abs(y - prevY);
+            const midY = parsed.evalY((prevX + x) * 0.5);
+            const isAsymptoteJump = dy > jumpLimit
+              && (!Number.isFinite(midY) || Math.abs(midY) > Math.max(Math.abs(y), Math.abs(prevY)) * 0.9 || (y * prevY < 0 && dy > spanY * 1.1));
+            if (isAsymptoteJump) {
+              pushSeg();
+              if (inView) current.push({ x, y: clampY(y) });
+              prevX = x;
+              prevY = y;
+              continue;
+            }
+
+            const prevIn = prevY >= loY && prevY <= hiY;
+            if (!prevIn && inView) {
+              const boundY = prevY > hiY ? yMax : yMin;
+              current.push(refineBoundary(prevX, prevY, x, y, boundY));
+              current.push({ x, y: clampY(y) });
+            } else if (prevIn && !inView) {
+              const boundY = y > hiY ? yMax : yMin;
+              current.push(refineBoundary(prevX, prevY, x, y, boundY));
+              pushSeg();
+            } else if (inView) {
+              current.push({ x, y: clampY(y) });
+            }
+          } else if (inView) {
+            current.push({ x, y: clampY(y) });
+          }
+
+          prevX = x;
+          prevY = y;
+        }
+        pushSeg();
+        return polylines;
+      }
+
+      if (parsed.mode === 'explicit_x') {
+        const steps = Math.max(120, Math.min(480, Number(options.steps) || 240));
+        const clipMargin = spanX * 0.04;
+        const loX = xMin - clipMargin;
+        const hiX = xMax + clipMargin;
+        const jumpLimit = spanX * 0.72;
+        const polylines = [];
+        let current = [];
+        let prevX = null;
+        const pushSeg = () => {
+          if (current.length >= 2) polylines.push(current);
+          current = [];
+        };
+        const clampX = (x) => Math.max(xMin, Math.min(xMax, x));
+
+        for (let i = 0; i <= steps; i += 1) {
+          const y = yMin + (spanY * i) / steps;
+          const x = parsed.evalX(y);
+          const valid = Number.isFinite(x) && Math.abs(x) < 1e7;
+          const inView = valid && x >= loX && x <= hiX;
+          if (!valid) {
+            pushSeg();
+            prevX = null;
+            continue;
+          }
+          if (prevX !== null && Math.abs(x - prevX) > jumpLimit) {
+            pushSeg();
+          }
+          if (inView) {
+            current.push({ x: clampX(x), y });
+          } else {
+            pushSeg();
+          }
+          prevX = x;
+        }
+        pushSeg();
+        return polylines;
+      }
+
+      const gridN = Math.max(36, Math.min(96, Number(options.implicitGrid) || 68));
+      const vals = new Float64Array((gridN + 1) * (gridN + 1));
+      const dx = spanX / gridN;
+      const dy = spanY / gridN;
+      for (let gy = 0; gy <= gridN; gy += 1) {
+        const y = yMin + gy * dy;
+        const rowOff = gy * (gridN + 1);
+        for (let gx = 0; gx <= gridN; gx += 1) {
+          const x = xMin + gx * dx;
+          vals[rowOff + gx] = parsed.evalImplicit(x, y);
+        }
+      }
+
+      const rawSegs = [];
+      const interpEdge = (x0, y0, v0, x1, y1, v1) => {
+        const denom = v0 - v1;
+        const t = Math.abs(denom) > 1e-12 ? Math.max(0, Math.min(1, v0 / denom)) : 0.5;
+        return { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t };
+      };
+
+      for (let gy = 0; gy < gridN; gy += 1) {
+        const y0 = yMin + gy * dy;
+        const y1 = y0 + dy;
+        const r0 = gy * (gridN + 1);
+        const r1 = (gy + 1) * (gridN + 1);
+        for (let gx = 0; gx < gridN; gx += 1) {
+          const v00 = vals[r0 + gx];
+          const v10 = vals[r0 + gx + 1];
+          const v11 = vals[r1 + gx + 1];
+          const v01 = vals[r1 + gx];
+          if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v11) || !Number.isFinite(v01)) continue;
+          const maxAbs = Math.max(Math.abs(v00), Math.abs(v10), Math.abs(v11), Math.abs(v01));
+          if (maxAbs > 1e6) continue;
+
+          const mask = (v00 > 0 ? 1 : 0) | (v10 > 0 ? 2 : 0) | (v11 > 0 ? 4 : 0) | (v01 > 0 ? 8 : 0);
+          if (mask === 0 || mask === 15) continue;
+
+          const x0 = xMin + gx * dx;
+          const x1 = x0 + dx;
+          const pts = [];
+          if ((v00 > 0) !== (v10 > 0)) pts.push(interpEdge(x0, y0, v00, x1, y0, v10));
+          if ((v10 > 0) !== (v11 > 0)) pts.push(interpEdge(x1, y0, v10, x1, y1, v11));
+          if ((v11 > 0) !== (v01 > 0)) pts.push(interpEdge(x1, y1, v11, x0, y1, v01));
+          if ((v01 > 0) !== (v00 > 0)) pts.push(interpEdge(x0, y1, v01, x0, y0, v00));
+
+          if (pts.length === 2) {
+            rawSegs.push([pts[0], pts[1]]);
+          } else if (pts.length === 4) {
+            const vc = parsed.evalImplicit((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            if (Number.isFinite(vc) && ((vc > 0) === (v00 > 0))) {
+              rawSegs.push([pts[0], pts[3]]);
+              rawSegs.push([pts[1], pts[2]]);
+            } else {
+              rawSegs.push([pts[0], pts[1]]);
+              rawSegs.push([pts[2], pts[3]]);
+            }
+          }
+        }
+      }
+
+      return stitchSegmentsToPolylines(rawSegs, Math.min(dx, dy) * 0.18);
+    }
+
+    function findEquationFeatures(parsed, bounds) {
+      if (!parsed || !parsed.ok || !bounds) return [];
+      const { xMin, xMax, yMin, yMax } = bounds;
+      const features = [];
+      const pushUnique = (gx, gy, kind, label) => {
+        if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+        if (gx < xMin - 1e-4 || gx > xMax + 1e-4 || gy < yMin - 1e-4 || gy > yMax + 1e-4) return;
+        const rx = Math.abs(gx) < 1e-4 ? 0 : Math.round(gx * 1000) / 1000;
+        const ry = Math.abs(gy) < 1e-4 ? 0 : Math.round(gy * 1000) / 1000;
+        if (features.some((f) => Math.hypot(f.gx - rx, f.gy - ry) < 0.08)) return;
+        features.push({ gx: rx, gy: ry, kind, label });
+      };
+
+      if (parsed.mode === 'explicit_y') {
+        if (xMin <= 0 && xMax >= 0) {
+          const y0 = parsed.evalY(0);
+          if (Number.isFinite(y0) && y0 >= yMin && y0 <= yMax) {
+            pushUnique(0, y0, 'intercept', '截距');
+          }
+        }
+        const steps = 180;
+        const spanX = xMax - xMin;
+        const xs = new Array(steps + 1);
+        const ys = new Array(steps + 1);
+        for (let i = 0; i <= steps; i += 1) {
+          xs[i] = xMin + (spanX * i) / steps;
+          ys[i] = parsed.evalY(xs[i]);
+        }
+
+        const bisectRoot = (a, b, fa) => {
+          let lo = a;
+          let hi = b;
+          let flo = fa;
+          for (let k = 0; k < 22; k += 1) {
+            const m = (lo + hi) * 0.5;
+            const fm = parsed.evalY(m);
+            if (!Number.isFinite(fm)) return NaN;
+            if ((flo <= 0 && fm <= 0) || (flo >= 0 && fm >= 0)) {
+              lo = m;
+              flo = fm;
+            } else {
+              hi = m;
+            }
+          }
+          const root = (lo + hi) * 0.5;
+          return Math.abs(parsed.evalY(root)) < 0.25 ? root : NaN;
+        };
+
+        const refineExtremum = (a, b, isMax) => {
+          const phi = 0.6180339887498949;
+          let lo = a;
+          let hi = b;
+          for (let k = 0; k < 18; k += 1) {
+            const c = hi - (hi - lo) * phi;
+            const d = lo + (hi - lo) * phi;
+            const fc = parsed.evalY(c);
+            const fd = parsed.evalY(d);
+            if (!Number.isFinite(fc) || !Number.isFinite(fd)) return NaN;
+            if (isMax ? (fc > fd) : (fc < fd)) hi = d;
+            else lo = c;
+          }
+          return (lo + hi) * 0.5;
+        };
+
+        for (let i = 1; i <= steps; i += 1) {
+          const yA = ys[i - 1];
+          const yB = ys[i];
+          if (!Number.isFinite(yA) || !Number.isFinite(yB)) continue;
+          if ((yA <= 0 && yB >= 0) || (yA >= 0 && yB <= 0)) {
+            if (Math.abs(yB - yA) < (yMax - yMin) * 0.8) {
+              const r = bisectRoot(xs[i - 1], xs[i], yA);
+              if (Number.isFinite(r)) pushUnique(r, 0, 'root', '零点');
+            }
+          }
+          if (i >= 2 && Number.isFinite(ys[i - 2])) {
+            const y0 = ys[i - 2];
+            const isLocalMax = yA > y0 && yA >= yB && (yA - y0) < (yMax - yMin) * 0.5;
+            const isLocalMin = yA < y0 && yA <= yB && (y0 - yA) < (yMax - yMin) * 0.5;
+            if (isLocalMax || isLocalMin) {
+              const ex = refineExtremum(xs[i - 2], xs[i], isLocalMax);
+              const ey = parsed.evalY(ex);
+              if (Number.isFinite(ex) && Number.isFinite(ey)) {
+                pushUnique(ex, ey, Math.abs(ey) < 1e-3 ? 'root' : 'extremum', Math.abs(ey) < 1e-3 ? '零点/顶点' : '极值点');
+              }
+            }
+          }
+        }
+      }
+      return features;
+    }
+
+    function findPairwiseIntersections(parsedA, parsedB, bounds, polylinesA = null, polylinesB = null) {
+      if (!parsedA?.ok || !parsedB?.ok || !bounds) return [];
+      const { xMin, xMax, yMin, yMax } = bounds;
+      const out = [];
+      const pushUnique = (gx, gy) => {
+        if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+        if (gx < xMin - 1e-3 || gx > xMax + 1e-3 || gy < yMin - 1e-3 || gy > yMax + 1e-3) return;
+        const rx = Math.abs(gx) < 1e-4 ? 0 : Math.round(gx * 1000) / 1000;
+        const ry = Math.abs(gy) < 1e-4 ? 0 : Math.round(gy * 1000) / 1000;
+        if (out.some((p) => Math.hypot(p.gx - rx, p.gy - ry) < 0.08)) return;
+        out.push({ gx: rx, gy: ry, kind: 'intersection', label: '交点' });
+      };
+
+      if (parsedA.mode === 'explicit_y' || parsedB.mode === 'explicit_y') {
+        const exp = parsedA.mode === 'explicit_y' ? parsedA : parsedB;
+        const other = parsedA.mode === 'explicit_y' ? parsedB : parsedA;
+        const evalDiff = (x) => {
+          const y = exp.evalY(x);
+          if (!Number.isFinite(y)) return NaN;
+          if (other.mode === 'explicit_y') {
+            const y2 = other.evalY(x);
+            return Number.isFinite(y2) ? (y - y2) : NaN;
+          }
+          return other.evalImplicit(x, y);
+        };
+        const steps = 220;
+        const spanX = xMax - xMin;
+        let prevX = xMin;
+        let prevD = evalDiff(prevX);
+        for (let i = 1; i <= steps; i += 1) {
+          const curX = xMin + (spanX * i) / steps;
+          const curD = evalDiff(curX);
+          if (Number.isFinite(prevD) && Number.isFinite(curD)) {
+            if (Math.abs(curD) < 1e-6) {
+              pushUnique(curX, exp.evalY(curX));
+            } else if ((prevD < 0 && curD > 0) || (prevD > 0 && curD < 0)) {
+              let lo = prevX;
+              let hi = curX;
+              let flo = prevD;
+              for (let k = 0; k < 24; k += 1) {
+                const m = (lo + hi) * 0.5;
+                const fm = evalDiff(m);
+                if (!Number.isFinite(fm)) break;
+                if ((flo <= 0 && fm <= 0) || (flo >= 0 && fm >= 0)) {
+                  lo = m;
+                  flo = fm;
+                } else {
+                  hi = m;
+                }
+              }
+              const mx = (lo + hi) * 0.5;
+              const md = evalDiff(mx);
+              if (Number.isFinite(md) && Math.abs(md) < 0.35) {
+                pushUnique(mx, exp.evalY(mx));
+              }
+            }
+          }
+          prevX = curX;
+          prevD = curD;
+        }
+        return out;
+      }
+
+      const linesA = polylinesA || sampleEquationMathPolylines(parsedA, bounds, { implicitGrid: 48 });
+      const linesB = polylinesB || sampleEquationMathPolylines(parsedB, bounds, { implicitGrid: 48 });
+      const segCross = (a, b, c, d) => {
+        const rx = b.x - a.x;
+        const ry = b.y - a.y;
+        const sx = d.x - c.x;
+        const sy = d.y - c.y;
+        const den = rx * sy - ry * sx;
+        if (Math.abs(den) < 1e-10) return null;
+        const t = ((c.x - a.x) * sy - (c.y - a.y) * sx) / den;
+        const u = ((c.x - a.x) * ry - (c.y - a.y) * rx) / den;
+        if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+          return { x: a.x + t * rx, y: a.y + t * ry };
+        }
+        return null;
+      };
+      for (let i = 0; i < linesA.length; i += 1) {
+        const pa = linesA[i];
+        for (let ai = 1; ai < pa.length; ai += 1) {
+          for (let j = 0; j < linesB.length; j += 1) {
+            const pb = linesB[j];
+            for (let bi = 1; bi < pb.length; bi += 1) {
+              const ix = segCross(pa[ai - 1], pa[ai], pb[bi - 1], pb[bi]);
+              if (ix) pushUnique(ix.x, ix.y);
+            }
+          }
+        }
+      }
+      return out;
+    }
+
+    function gcdInt(a, b) {
+      let x = Math.abs(Math.round(a));
+      let y = Math.abs(Math.round(b));
+      while (y !== 0) {
+        const t = x % y;
+        x = y;
+        y = t;
+      }
+      return x || 1;
+    }
+
+    function formatExactSqrtInt(n) {
+      const num = Math.round(n);
+      if (num <= 0) return '0';
+      const r = Math.round(Math.sqrt(num));
+      if (r * r === num) return String(r);
+      let out = 1;
+      let rem = num;
+      for (let d = 2; d * d <= rem; d += 1) {
+        while (rem % (d * d) === 0) {
+          out *= d;
+          rem /= d * d;
+        }
+      }
+      return out === 1 ? `√${rem}` : `${out}√${rem}`;
+    }
+
+    function formatFraction(num, den) {
+      if (den === 0) return '∞';
+      if (num === 0) return '0';
+      const sign = (num * den < 0) ? '-' : '';
+      const g = gcdInt(num, den);
+      const n = Math.abs(num) / g;
+      const d = Math.abs(den) / g;
+      return d === 1 ? `${sign}${n}` : `${sign}${n}/${d}`;
+    }
+
+    function formatCoordNumber(v, scaleMode = 'numeric') {
+      if (!Number.isFinite(v)) return '0';
+      if (Math.abs(v) < 1e-4) return '0';
+      if (scaleMode === 'pi') {
+        const halfPiUnits = v / (Math.PI / 2);
+        const nearest = Math.round(halfPiUnits);
+        if (Math.abs(halfPiUnits - nearest) < 0.02) {
+          if (nearest === 0) return '0';
+          const sign = nearest < 0 ? '-' : '';
+          const absN = Math.abs(nearest);
+          if (absN === 1) return `${sign}π/2`;
+          if (absN === 2) return `${sign}π`;
+          if (absN % 2 === 0) return `${sign}${absN / 2}π`;
+          return `${sign}${absN}π/2`;
+        }
+      }
+      const rounded = Math.round(v * 100) / 100;
+      return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+    }
+
+    function describeTwoPointsGeometry(p1, p2) {
+      if (!p1 || !p2) return null;
+      const x1 = Number(p1.gx);
+      const y1 = Number(p1.gy);
+      const x2 = Number(p2.gx);
+      const y2 = Number(p2.gy);
+      if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return null;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const distVal = Math.hypot(dx, dy);
+      const bothInt = Number.isInteger(x1) && Number.isInteger(y1) && Number.isInteger(x2) && Number.isInteger(y2);
+      const exactDist = bothInt ? formatExactSqrtInt(dx * dx + dy * dy) : String(Math.round(distVal * 100) / 100);
+      const mid = { gx: (x1 + x2) / 2, gy: (y1 + y2) / 2 };
+
+      let slopeText = '不存在';
+      let equation = '';
+      if (Math.abs(dx) < 1e-6) {
+        equation = `x = ${formatCoordNumber(x1)}`;
+      } else if (Math.abs(dy) < 1e-6) {
+        slopeText = '0';
+        equation = `y = ${formatCoordNumber(y1)}`;
+      } else {
+        const kVal = dy / dx;
+        const bVal = y1 - kVal * x1;
+        if (bothInt) {
+          slopeText = formatFraction(dy, dx);
+          const kTerm = slopeText === '1' ? 'x' : (slopeText === '-1' ? '-x' : `${slopeText}x`);
+          const bNum = y1 * dx - dy * x1;
+          const bStr = formatFraction(bNum, dx);
+          if (bStr === '0') equation = `y = ${kTerm}`;
+          else if (bStr.startsWith('-')) equation = `y = ${kTerm} - ${bStr.slice(1)}`;
+          else equation = `y = ${kTerm} + ${bStr}`;
+        } else {
+          const kr = Math.round(kVal * 100) / 100;
+          const br = Math.round(bVal * 100) / 100;
+          slopeText = String(kr);
+          const kTerm = kr === 1 ? 'x' : (kr === -1 ? '-x' : `${kr}x`);
+          if (Math.abs(br) < 1e-4) equation = `y = ${kTerm}`;
+          else if (br < 0) equation = `y = ${kTerm} - ${Math.abs(br)}`;
+          else equation = `y = ${kTerm} + ${br}`;
+        }
+      }
+
+      return {
+        distance: distVal,
+        exactDist,
+        slopeText,
+        equation,
+        midpoint: mid,
+      };
+    }
+
+    return {
+      normalizeMathExpression,
+      expressionToLatex,
+      parseMathEquation,
+      sampleEquationMathPolylines,
+      findEquationFeatures,
+      findPairwiseIntersections,
+      formatCoordNumber,
+      describeTwoPointsGeometry,
+    };
+  }
+
+  const MathEngine = createWhiteboardMathEngine();
+
   return {
+    MathEngine,
     dist,
     polylineLength,
     bboxOfPoints,
@@ -6744,6 +8306,13 @@
     projectPointOntoRulerEdge,
     buildDirectShape,
     detectPerpendicularAxesFromArrows,
+    getAxesUnitPx,
+    getAxesXUnitValue,
+    axesGridToCanvas,
+    axesMathToCanvas,
+    axesCanvasToMath,
+    getAxesMathBounds,
+    clipInfiniteLineToBox,
     recomputeAnchors,
     cloneShape,
     cuboidVertices,

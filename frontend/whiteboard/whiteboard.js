@@ -270,6 +270,46 @@
     activeSnapRing: null,
     objectSnapFeedback: null,
     fxParticles: [],
+    axesHover: null,
+    axesInteraction: {
+      active: false,
+      mode: null,
+      entry: null,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startPointId: null,
+      startGx: 0,
+      startGy: 0,
+      curCanvas: null,
+      targetSnap: null,
+      moved: false,
+      fromRight: false,
+    },
+    axesSnip: {
+      armed: false,
+      dragging: false,
+      entry: null,
+      pointerId: null,
+      startStage: null,
+      curStage: null,
+      startCanvas: null,
+      curCanvas: null,
+    },
+    axesContextTarget: null,
+    mathPanel: {
+      open: false,
+      entry: null,
+      tab: 'ink',
+      color: '#2255cc',
+      dashed: false,
+      editingGraphId: null,
+      previewParsed: null,
+      recognizing: false,
+      inkStrokes: [],
+      activeInkStroke: null,
+    },
+    axesFeatureCache: new Map(),
     laserState: {
       rafId: 0,
       pointerDown: false,
@@ -1444,6 +1484,7 @@
     if (els.undoBtn) els.undoBtn.disabled = !(hist && hist.undoStackSize > 0);
     if (els.redoBtn) els.redoBtn.disabled = !(hist && hist.redoStackSize > 0);
     window.Undo?.notify?.('whiteboard');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function closeToolPopover() {
@@ -1841,8 +1882,15 @@
     state.inputMode = next;
     if (els.canvasStage) els.canvasStage.dataset.inputMode = next;
     if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = next;
-    if (next === 'pen' && state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
-      clearCanvasImageOverlay();
+    if (next === 'pen') {
+      if (state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
+        clearCanvasImageOverlay();
+      }
+      if (state.axesHover) {
+        state.axesHover = null;
+        els.canvasStage?.classList.remove('is-axes-interactive-hover');
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
     }
   }
 
@@ -2137,7 +2185,7 @@
     }
     if (Array.isArray(shape.base)) shape.base = shape.base.map(shiftPt);
     if (Array.isArray(shape.vertices)) shape.vertices = shape.vertices.map(shiftPt);
-    if (Array.isArray(shape.segments)) shape.segments = shape.segments.map((seg) => seg.map(shiftPt));
+    if (Array.isArray(shape.segments)) shape.segments = shape.segments.map((seg) => (Array.isArray(seg) ? seg.map(shiftPt) : { ...seg }));
     if (Array.isArray(shape.anchors)) shape.anchors = shape.anchors.map(shiftPt);
     if (Array.isArray(shape.alternatives)) shape.alternatives.forEach((alt) => translateShapeGeometry(alt, dx, dy));
     if (shape.origin) shape.origin = shiftPt(shape.origin);
@@ -2250,6 +2298,9 @@
     }
     if (typeof mergeLineEndpointsIntoSharedNodes === 'function') {
       mergeLineEndpointsIntoSharedNodes(entry);
+    }
+    if (entry.shapeScreen.kind === 'axes' && typeof ensureLaserLoop === 'function') {
+      ensureLaserLoop();
     }
     return entry;
   }
@@ -2617,6 +2668,10 @@
       }
     });
     state.activeParamShapeEntry = nextEntry;
+    if (state.mathPanel?.entry === entry) {
+      state.mathPanel.entry = nextEntry;
+      if (state.mathPanel.open && typeof syncMathPanelUI === 'function') syncMathPanelUI();
+    }
     if (detached) {
       showToast(`已脱离圆约束，转为自由${previewShape.label || '多边形'}（Ctrl+Z 可撤销）`, 'info', 2200);
     } else if (hint) {
@@ -2952,7 +3007,7 @@
     }
 
     const parts = el.getParts();
-    if (!Array.isArray(parts) || parts.length < 4 || parts.length > 180) return null;
+    if (!Array.isArray(parts) || parts.length < 4 || parts.length > 600) return null;
     const firstStyle = parts[0]?.style || {};
     const strokeStyle = firstStyle.stroke && firstStyle.stroke.width > 0 ? firstStyle.stroke : null;
     const fillStyle = firstStyle.fill && firstStyle.fill.a > 0 ? firstStyle.fill : null;
@@ -3223,13 +3278,14 @@
     }
     if (Array.isArray(copy.base)) copy.base = copy.base.map(sc);
     if (Array.isArray(copy.vertices)) copy.vertices = copy.vertices.map(sc);
-    if (Array.isArray(copy.segments)) copy.segments = copy.segments.map((seg) => seg.map(sc));
+    if (Array.isArray(copy.segments)) copy.segments = copy.segments.map((seg) => (Array.isArray(seg) ? seg.map(sc) : { ...seg }));
     if (Array.isArray(copy.alternatives)) copy.alternatives = copy.alternatives.map((alt) => scaleShapeCoordinates(alt, factor, engine));
     if (copy.origin) copy.origin = sc(copy.origin);
     if (typeof copy.minX === 'number') copy.minX *= factor;
     if (typeof copy.maxX === 'number') copy.maxX *= factor;
     if (typeof copy.minY === 'number') copy.minY *= factor;
     if (typeof copy.maxY === 'number') copy.maxY *= factor;
+    if (typeof copy.unitPx === 'number') copy.unitPx *= factor;
     return engine.recomputeAnchors(copy);
   }
 
@@ -3746,6 +3802,14 @@
     const medianBtn = els.snapPill.querySelector('[data-snap-action="median"]');
     const circumcircleBtn = els.snapPill.querySelector('[data-snap-action="circumcircle"]');
     const tangentBtn = els.snapPill.querySelector('[data-snap-action="tangent"]');
+    const axesFormulaBtn = els.snapPill.querySelector('[data-snap-action="axes-formula"]');
+    const axesSnipBtn = els.snapPill.querySelector('[data-snap-action="axes-snip-formula"]');
+    const axesGridBtn = els.snapPill.querySelector('[data-snap-action="axes-grid"]');
+    const axesNumbersBtn = els.snapPill.querySelector('[data-snap-action="axes-numbers"]');
+    const axesPiBtn = els.snapPill.querySelector('[data-snap-action="axes-pi"]');
+    const axesExtendBtn = els.snapPill.querySelector('[data-snap-action="axes-toggle-extend"]');
+    const axesDelPointBtn = els.snapPill.querySelector('[data-snap-action="axes-delete-point"]');
+    const axesDelSegBtn = els.snapPill.querySelector('[data-snap-action="axes-delete-segment"]');
     const revertBtn = els.snapPill.querySelector('[data-snap-action="revert"]');
     if (moveBtn) {
       moveBtn.hidden = false;
@@ -3847,6 +3911,46 @@
     if (medianBtn) medianBtn.hidden = !isTri;
     if (circumcircleBtn) circumcircleBtn.hidden = !isTri;
     if (tangentBtn) tangentBtn.hidden = kind !== 'circle';
+    const isAxes = kind === 'axes';
+    const ctxTarget = (isAxes && state.axesContextTarget && state.axesContextTarget.entryId === entry.element?.getId?.())
+      ? state.axesContextTarget
+      : null;
+    if (axesFormulaBtn) axesFormulaBtn.hidden = !isAxes;
+    if (axesSnipBtn) axesSnipBtn.hidden = !isAxes;
+    if (axesGridBtn) {
+      axesGridBtn.hidden = !isAxes;
+      const gridOn = Boolean(entry.shapeScreen?.showSubGrid);
+      axesGridBtn.classList.toggle('is-active', gridOn);
+      axesGridBtn.textContent = gridOn ? '隐藏网格' : '网格线';
+    }
+    if (axesNumbersBtn) {
+      axesNumbersBtn.hidden = !isAxes;
+      const numsOn = entry.shapeScreen?.showNumbers !== false;
+      axesNumbersBtn.classList.toggle('is-active', numsOn);
+      axesNumbersBtn.textContent = numsOn ? '隐藏数字' : '数字刻度';
+    }
+    if (axesPiBtn) {
+      axesPiBtn.hidden = !isAxes;
+      const piOn = entry.shapeScreen?.scaleMode === 'pi';
+      axesPiBtn.classList.toggle('is-active', piOn);
+      axesPiBtn.textContent = piOn ? '数字刻度' : 'π 刻度';
+    }
+    if (axesDelPointBtn) {
+      axesDelPointBtn.hidden = !(isAxes && ctxTarget?.pointId);
+    }
+    if (axesDelSegBtn) {
+      axesDelSegBtn.hidden = !(isAxes && ctxTarget?.segmentId);
+    }
+    if (axesExtendBtn) {
+      const targetSeg = (isAxes && ctxTarget?.segmentId && Array.isArray(entry.shapeScreen?.segments))
+        ? entry.shapeScreen.segments.find((s) => s && s.id === ctxTarget.segmentId)
+        : null;
+      axesExtendBtn.hidden = !targetSeg;
+      if (targetSeg) {
+        axesExtendBtn.classList.toggle('is-active', Boolean(targetSeg.extendLine));
+        axesExtendBtn.textContent = targetSeg.extendLine ? '改为线段' : '延展直线';
+      }
+    }
     if (revertBtn) {
       revertBtn.hidden = !entry.rawStroke && !(Array.isArray(entry.rawElements) && entry.rawElements.length);
     }
@@ -3940,6 +4044,75 @@
       hideSnapPill({ keepArmedMove: true });
       if (typeof setShapeMoveHover === 'function') setShapeMoveHover(true);
       showToast('按住图形拖动调整位置（按 Esc 或点空白处结束）', 'info', 2200);
+      return;
+    }
+
+    if (action === 'axes-formula') {
+      hideSnapPill();
+      if (typeof openMathPanel === 'function') openMathPanel(entry, { tab: 'ink' });
+      return;
+    }
+
+    if (action === 'axes-snip-formula') {
+      hideSnapPill();
+      if (typeof startAxesFormulaSnip === 'function') startAxesFormulaSnip(entry);
+      return;
+    }
+
+    if (action === 'axes-grid' && entry.shapeScreen?.kind === 'axes') {
+      const nextAxes = engine.cloneShape(entry.shapeScreen);
+      nextAxes.showSubGrid = !nextAxes.showSubGrid;
+      hideSnapPill();
+      if (typeof rebuildAxesEntry === 'function') {
+        rebuildAxesEntry(entry, nextAxes, { toastText: nextAxes.showSubGrid ? '已开启坐标系网格线' : '已隐藏坐标系网格线' });
+      }
+      return;
+    }
+
+    if (action === 'axes-numbers' && entry.shapeScreen?.kind === 'axes') {
+      entry.shapeScreen.showNumbers = entry.shapeScreen.showNumbers === false;
+      attachParametricMetadata(entry.element, entry.shapeScreen);
+      state.dirty = true;
+      scheduleAutoSave();
+      hideSnapPill();
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      showToast(entry.shapeScreen.showNumbers ? '已显示坐标刻度数字与点标签' : '已隐藏坐标刻度数字与点标签', 'info', 1600);
+      return;
+    }
+
+    if (action === 'axes-pi' && entry.shapeScreen?.kind === 'axes') {
+      const nextAxes = engine.cloneShape(entry.shapeScreen);
+      nextAxes.scaleMode = nextAxes.scaleMode === 'pi' ? 'numeric' : 'pi';
+      hideSnapPill();
+      if (typeof rebuildAxesEntry === 'function') {
+        rebuildAxesEntry(entry, nextAxes, {
+          toastText: nextAxes.scaleMode === 'pi' ? '已切换为 π/2 三角函数刻度（1格 = π/2）' : '已切回普通数字刻度（1格 = 1）',
+        });
+      }
+      return;
+    }
+
+    if (action === 'axes-delete-point' && entry.shapeScreen?.kind === 'axes') {
+      const pid = state.axesContextTarget?.pointId;
+      state.axesContextTarget = null;
+      hideSnapPill();
+      if (pid && typeof deletePointOnAxes === 'function') deletePointOnAxes(entry, pid);
+      return;
+    }
+
+    if (action === 'axes-delete-segment' && entry.shapeScreen?.kind === 'axes') {
+      const sid = state.axesContextTarget?.segmentId;
+      state.axesContextTarget = null;
+      hideSnapPill();
+      if (sid && typeof deleteSegmentOnAxes === 'function') deleteSegmentOnAxes(entry, sid);
+      return;
+    }
+
+    if (action === 'axes-toggle-extend' && entry.shapeScreen?.kind === 'axes') {
+      const sid = state.axesContextTarget?.segmentId;
+      state.axesContextTarget = null;
+      hideSnapPill();
+      if (sid && typeof toggleSegmentExtendOnAxes === 'function') toggleSegmentExtendOnAxes(entry, sid);
       return;
     }
 
@@ -4145,6 +4318,1340 @@
     hideSnapPill();
     if (nextShape.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
       schedulePerpendicularAxesCheck(nextEntry);
+    }
+  }
+
+  // ------------------------- 交互式坐标系（鼠标整点 / 拖点连线 / 挪点 / 公式画图引擎） -------------------------
+
+  const AXES_GRAPH_PALETTE = ['#2255cc', '#c93b2b', '#157a5e', '#c57614', '#1c242b'];
+  const CODEX_BRIDGE_URL = 'http://127.0.0.1:18768/lesson';
+
+  function getMathEngine() {
+    return window.WhiteboardMathEngine || window.WhiteboardInkEngine?.MathEngine || null;
+  }
+
+  function genAxesObjId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function nextAxesPointLabel(axes) {
+    const used = new Set((Array.isArray(axes?.points) ? axes.points : []).map((p) => String(p?.label || '').trim()));
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (let i = 0; i < alphabet.length; i += 1) {
+      const ch = alphabet[i];
+      if (!used.has(ch)) return ch;
+    }
+    for (let n = 1; n <= 99; n += 1) {
+      const lbl = `P${n}`;
+      if (!used.has(lbl)) return lbl;
+    }
+    return 'P';
+  }
+
+  function nextAxesGraphColor(axes) {
+    const graphs = Array.isArray(axes?.graphs) ? axes.graphs : [];
+    const lastColor = graphs.length ? graphs[graphs.length - 1]?.color : '';
+    const startIdx = graphs.length % AXES_GRAPH_PALETTE.length;
+    const cand = AXES_GRAPH_PALETTE[startIdx];
+    if (cand && cand !== lastColor) return cand;
+    return AXES_GRAPH_PALETTE[(startIdx + 1) % AXES_GRAPH_PALETTE.length];
+  }
+
+  function getLiveAxesEntries() {
+    const editor = state.editor;
+    if (!editor?.image) return [];
+    const liveElems = editor.image.getAllElements?.() || [];
+    if (!liveElems.length) return [];
+    const liveSet = new Set(liveElems);
+    const list = [];
+    for (const entry of state.snappedShapeMap.values()) {
+      if (!entry?.element || !liveSet.has(entry.element)) continue;
+      if (entry.shapeScreen?.kind !== 'axes') continue;
+      syncSnappedEntryGeometry(entry);
+      list.push(entry);
+    }
+    return list;
+  }
+
+  function findAxesContainingScreenPoint(screenPt) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!screenPt || !editor?.viewport || !jd?.Vec2) return null;
+    const cp = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    const axesList = getLiveAxesEntries();
+    let best = null;
+    let bestArea = Infinity;
+    for (let i = 0; i < axesList.length; i += 1) {
+      const entry = axesList[i];
+      const sh = entry.shapeScreen;
+      if (cp.x >= sh.minX - 6 && cp.x <= sh.maxX + 6 && cp.y >= sh.minY - 6 && cp.y <= sh.maxY + 6) {
+        const area = Math.max(1, (sh.maxX - sh.minX) * (sh.maxY - sh.minY));
+        if (area < bestArea) {
+          bestArea = area;
+          best = entry;
+        }
+      }
+    }
+    return best;
+  }
+
+  function getAxesComputedFeatures(axes) {
+    const engine = window.WhiteboardInkEngine;
+    const me = getMathEngine();
+    if (!axes || axes.kind !== 'axes' || !engine || !me) return [];
+    const graphs = Array.isArray(axes.graphs) ? axes.graphs.filter((g) => g && g.visible !== false && g.expr) : [];
+    if (!graphs.length) return [];
+    const unitPx = engine.getAxesUnitPx(axes);
+    const sig = [
+      Math.round(axes.minX),
+      Math.round(axes.maxX),
+      Math.round(axes.minY),
+      Math.round(axes.maxY),
+      Math.round(axes.origin?.x || 0),
+      Math.round(axes.origin?.y || 0),
+      Math.round(unitPx * 10),
+      axes.scaleMode || 'numeric',
+      graphs.map((g) => g.expr).join('|'),
+    ].join(';');
+    const cached = state.axesFeatureCache?.get(sig);
+    if (cached) return cached;
+
+    const bounds = engine.getAxesMathBounds(axes);
+    const parsedList = [];
+    const out = [];
+    const pushUnique = (f) => {
+      if (!f || !Number.isFinite(f.gx) || !Number.isFinite(f.gy)) return;
+      const dup = out.find((item) => Math.hypot(item.gx - f.gx, item.gy - f.gy) < 0.08);
+      if (dup) {
+        if (f.kind === 'intersection' && dup.kind !== 'intersection') {
+          dup.kind = f.kind;
+          dup.label = f.label;
+        }
+        return;
+      }
+      out.push(f);
+    };
+
+    for (let i = 0; i < graphs.length; i += 1) {
+      const parsed = me.parseMathEquation(graphs[i].expr);
+      if (!parsed?.ok) continue;
+      parsedList.push(parsed);
+      const feats = me.findEquationFeatures(parsed, bounds);
+      for (let j = 0; j < feats.length; j += 1) pushUnique(feats[j]);
+    }
+    for (let i = 0; i < parsedList.length; i += 1) {
+      for (let j = i + 1; j < parsedList.length; j += 1) {
+        const crosses = me.findPairwiseIntersections(parsedList[i], parsedList[j], bounds);
+        for (let k = 0; k < crosses.length; k += 1) pushUnique(crosses[k]);
+      }
+    }
+
+    if (state.axesFeatureCache) {
+      if (state.axesFeatureCache.size > 40) state.axesFeatureCache.clear();
+      state.axesFeatureCache.set(sig, out);
+    }
+    return out;
+  }
+
+  function rebuildAxesEntry(entry, nextShape, { toastText = '', syncPanel = true } = {}) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.element || !nextShape || !editor?.image || !editor?.viewport || !jd || !engine) return null;
+    const currentElems = editor.image.getAllElements?.() || [];
+    if (!currentElems.includes(entry.element)) return null;
+
+    const shapeReady = engine.recomputeAnchors(nextShape);
+    const subpaths = engine.buildShapeSubpaths(shapeReady, {
+      dashLen: entry.dashLen || 12,
+      gapLen: entry.gapLen || 8,
+      mathEngine: getMathEngine(),
+    });
+    const rebuilt = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+      color: entry.color,
+      widthCanvas: entry.widthCanvas,
+      isScreenSpace: false,
+    });
+    if (!rebuilt) return null;
+    attachParametricMetadata(rebuilt, shapeReady);
+
+    const cmd = jd.uniteCommands([
+      new jd.Erase([entry.element]),
+      jd.EditorImage.addComponent(rebuilt, true),
+    ]);
+    editor.dispatch(cmd);
+
+    const oldId = entry.element.getId?.();
+    if (oldId) state.shapeAnchorMap.delete(oldId);
+    const newId = rebuilt.getId?.();
+    if (newId && Array.isArray(shapeReady.anchors)) {
+      state.shapeAnchorMap.set(newId, shapeReady.anchors);
+    }
+
+    const nextEntry = {
+      ...entry,
+      element: rebuilt,
+      shapeScreen: shapeReady,
+      lastBBox: snapshotElementBBox(rebuilt),
+      createdAt: Date.now(),
+    };
+    if (newId) state.snappedShapeMap.set(newId, nextEntry);
+    if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = nextEntry;
+    if (state.lastSnappedEntry === entry) state.lastSnappedEntry = nextEntry;
+    if (state.mathPanel?.entry === entry) state.mathPanel.entry = nextEntry;
+    if (state.axesSnip?.entry === entry) state.axesSnip.entry = nextEntry;
+
+    state.dirty = true;
+    scheduleAutoSave();
+    if (syncPanel && state.mathPanel?.open && state.mathPanel.entry === nextEntry) {
+      syncMathPanelUI();
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    if (toastText) showToast(toastText, 'info', 2200);
+    return nextEntry;
+  }
+
+  function formatAxesCoordPair(gx, gy, axes) {
+    const me = getMathEngine();
+    const scaleMode = axes?.scaleMode === 'pi' ? 'pi' : 'numeric';
+    const xText = me ? me.formatCoordNumber(gx, scaleMode) : String(Math.round(gx * 100) / 100);
+    const yText = me ? me.formatCoordNumber(gy, 'numeric') : String(Math.round(gy * 100) / 100);
+    return `(${xText}, ${yText})`;
+  }
+
+  function addPointToAxes(entry, gx, gy, { label = '', color = '#157a5e' } = {}) {
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    if (!Array.isArray(nextAxes.points)) nextAxes.points = [];
+    const existing = nextAxes.points.find((p) => Math.hypot(p.gx - gx, p.gy - gy) < 1e-3);
+    if (existing) {
+      showToast(`点 ${existing.label || ''}${formatAxesCoordPair(existing.gx, existing.gy, nextAxes)} 已存在`, 'info', 1400);
+      return entry;
+    }
+    const ptLabel = label || nextAxesPointLabel(nextAxes);
+    const pt = {
+      id: genAxesObjId('pt'),
+      gx: Math.round(gx * 10000) / 10000,
+      gy: Math.round(gy * 10000) / 10000,
+      label: ptLabel,
+      color,
+    };
+    nextAxes.points.push(pt);
+    const updated = rebuildAxesEntry(entry, nextAxes, {
+      toastText: `已落点 ${ptLabel}${formatAxesCoordPair(pt.gx, pt.gy, nextAxes)}（拖动此点可连线）`,
+    });
+    if (updated && state.editor?.viewport && window.jsdraw?.Vec2 && typeof triggerFxRipple === 'function') {
+      const cp = engine.axesMathToCanvas(nextAxes, pt.gx, pt.gy);
+      const sp = state.editor.viewport.canvasToScreen(window.jsdraw.Vec2.of(cp.x, cp.y));
+      triggerFxRipple(sp.x, sp.y, '#157a5e');
+    }
+    return updated;
+  }
+
+  function connectPointsOnAxes(entry, fromPointId, targetSnap, { extendLine = false } = {}) {
+    const engine = window.WhiteboardInkEngine;
+    const me = getMathEngine();
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine || !targetSnap) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    if (!Array.isArray(nextAxes.points)) nextAxes.points = [];
+    if (!Array.isArray(nextAxes.segments)) nextAxes.segments = [];
+    const pA = nextAxes.points.find((p) => p.id === fromPointId);
+    if (!pA) return null;
+
+    let pB = null;
+    if (targetSnap.kind === 'point' && targetSnap.point?.id) {
+      pB = nextAxes.points.find((p) => p.id === targetSnap.point.id) || null;
+    }
+    if (!pB && Number.isFinite(targetSnap.gx) && Number.isFinite(targetSnap.gy)) {
+      pB = nextAxes.points.find((p) => Math.hypot(p.gx - targetSnap.gx, p.gy - targetSnap.gy) < 1e-3) || null;
+      if (!pB) {
+        pB = {
+          id: genAxesObjId('pt'),
+          gx: Math.round(targetSnap.gx * 10000) / 10000,
+          gy: Math.round(targetSnap.gy * 10000) / 10000,
+          label: nextAxesPointLabel(nextAxes),
+          color: '#157a5e',
+        };
+        nextAxes.points.push(pB);
+      }
+    }
+    if (!pB || pB.id === pA.id) return null;
+
+    const existingSeg = nextAxes.segments.find(
+      (s) => (s.fromId === pA.id && s.toId === pB.id) || (s.fromId === pB.id && s.toId === pA.id),
+    );
+    if (existingSeg) {
+      existingSeg.extendLine = Boolean(extendLine);
+    } else {
+      nextAxes.segments.push({
+        id: genAxesObjId('seg'),
+        fromId: pA.id,
+        toId: pB.id,
+        extendLine: Boolean(extendLine),
+        dashed: false,
+        color: '#157a5e',
+      });
+    }
+
+    const geom = me ? me.describeTwoPointsGeometry(pA, pB) : null;
+    const pairName = `${pA.label || 'A'}${pB.label || 'B'}`;
+    const kindWord = extendLine ? '直线' : '线段';
+    const detail = geom ? ` · ${geom.equation} · 长 ${geom.exactDist}` : '';
+    return rebuildAxesEntry(entry, nextAxes, {
+      toastText: `已连接${kindWord} ${pairName}${detail}`,
+    });
+  }
+
+  function movePointOnAxes(entry, pointId, nextGx, nextGy) {
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    const pt = Array.isArray(nextAxes.points) ? nextAxes.points.find((p) => p.id === pointId) : null;
+    if (!pt) return null;
+    pt.gx = Math.round(nextGx * 10000) / 10000;
+    pt.gy = Math.round(nextGy * 10000) / 10000;
+    return rebuildAxesEntry(entry, nextAxes, {
+      toastText: `已将点 ${pt.label || ''} 移至 ${formatAxesCoordPair(pt.gx, pt.gy, nextAxes)}`,
+    });
+  }
+
+  function deletePointOnAxes(entry, pointId) {
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    const target = Array.isArray(nextAxes.points) ? nextAxes.points.find((p) => p.id === pointId) : null;
+    if (!target) return null;
+    nextAxes.points = nextAxes.points.filter((p) => p.id !== pointId);
+    nextAxes.segments = (Array.isArray(nextAxes.segments) ? nextAxes.segments : []).filter(
+      (s) => s && s.fromId !== pointId && s.toId !== pointId,
+    );
+    return rebuildAxesEntry(entry, nextAxes, {
+      toastText: `已删除点 ${target.label || ''}（Ctrl+Z 可恢复）`,
+    });
+  }
+
+  function deleteSegmentOnAxes(entry, segmentId) {
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    nextAxes.segments = (Array.isArray(nextAxes.segments) ? nextAxes.segments : []).filter((s) => s && s.id !== segmentId);
+    return rebuildAxesEntry(entry, nextAxes, { toastText: '已删除该连线（Ctrl+Z 可恢复）' });
+  }
+
+  function toggleSegmentExtendOnAxes(entry, segmentId) {
+    const engine = window.WhiteboardInkEngine;
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine) return null;
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    const seg = Array.isArray(nextAxes.segments) ? nextAxes.segments.find((s) => s && s.id === segmentId) : null;
+    if (!seg) return null;
+    seg.extendLine = !seg.extendLine;
+    return rebuildAxesEntry(entry, nextAxes, {
+      toastText: seg.extendLine ? '已延展为贯穿坐标系的整条直线' : '已切回两点间线段',
+    });
+  }
+
+  function upsertGraphOnAxes(entry, { id = null, expr, color = '#2255cc', dashed = false } = {}) {
+    const engine = window.WhiteboardInkEngine;
+    const me = getMathEngine();
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !engine || !me) return null;
+    const cleaned = String(expr || '').trim();
+    const parsed = me.parseMathEquation(cleaned);
+    if (!parsed?.ok) {
+      showToast(parsed?.error || '无法解析公式，请检查写法', 'error', 2400);
+      return null;
+    }
+    const nextAxes = engine.cloneShape(entry.shapeScreen);
+    if (!Array.isArray(nextAxes.graphs)) nextAxes.graphs = [];
+    const existing = id ? nextAxes.graphs.find((g) => g.id === id) : null;
+    if (existing) {
+      existing.expr = cleaned;
+      existing.color = color;
+      existing.dashed = Boolean(dashed);
+      existing.visible = true;
+    } else {
+      nextAxes.graphs.push({
+        id: genAxesObjId('fn'),
+        expr: cleaned,
+        color,
+        dashed: Boolean(dashed),
+        visible: true,
+      });
+    }
+    return rebuildAxesEntry(entry, nextAxes, {
+      toastText: existing ? `已更新图像：${cleaned}` : `已画出图像：${cleaned}（Ctrl+Z 可撤销）`,
+    });
+  }
+
+  function isAxesMouseInteractionAllowed(evt) {
+    if (evt && evt.pointerType === 'pen') return false;
+    if (state.inputMode === 'pen') return false;
+    if (state.isStrokeActive || state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.spaceDrag?.active) {
+      return false;
+    }
+    if (state.axesSnip?.armed || state.axesSnip?.dragging) return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    if (String(state.activeTool || '').startsWith('pen-')) {
+      const idx = Number(state.activeTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (cfg && cfg.shape && cfg.shape !== 'freehand') return false;
+    }
+    return true;
+  }
+
+  function hitTestAxesInteractive(screenPt, { allowGrid = true, allowFeature = true, allowSegment = true, excludePointId = null, preferEntry = null } = {}) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    const me = getMathEngine();
+    if (!screenPt || !editor?.viewport || !jd?.Vec2 || !engine) return null;
+
+    const vp = editor.viewport;
+    const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
+    const canvasPt = vp.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    const candidates = preferEntry ? [preferEntry] : getLiveAxesEntries();
+    if (!candidates.length) return null;
+
+    let bestPoint = null;
+    let bestFeature = null;
+    let bestGrid = null;
+    let bestSegment = null;
+
+    for (let ai = 0; ai < candidates.length; ai += 1) {
+      const entry = candidates[ai];
+      const sh = entry?.shapeScreen;
+      if (!sh || sh.kind !== 'axes' || !sh.origin) continue;
+      const padC = 18 / scale;
+      if (
+        canvasPt.x < sh.minX - padC
+        || canvasPt.x > sh.maxX + padC
+        || canvasPt.y < sh.minY - padC
+        || canvasPt.y > sh.maxY + padC
+      ) {
+        continue;
+      }
+
+      const unitPx = engine.getAxesUnitPx(sh);
+      const unitScreen = unitPx * scale;
+      const head = Math.max(9, Math.min(16, Math.min(sh.maxX - sh.minX, sh.maxY - sh.minY) * 0.08));
+
+      // 1. 已落下的点（最高优先）
+      const pts = Array.isArray(sh.points) ? sh.points : [];
+      for (let pi = 0; pi < pts.length; pi += 1) {
+        const pt = pts[pi];
+        if (!pt || pt.id === excludePointId) continue;
+        const cp = engine.axesMathToCanvas(sh, pt.gx, pt.gy);
+        const dScreen = Math.hypot(cp.x - canvasPt.x, cp.y - canvasPt.y) * scale;
+        if (dScreen <= 13.5 && (!bestPoint || dScreen < bestPoint.screenDist)) {
+          bestPoint = { kind: 'point', entry, point: pt, gx: pt.gx, gy: pt.gy, canvasPt: cp, screenDist: dScreen };
+        }
+      }
+
+      // 2. 函数交点 / 零点 / 截距 / 极值点
+      if (allowFeature && !bestPoint) {
+        const feats = getAxesComputedFeatures(sh);
+        for (let fi = 0; fi < feats.length; fi += 1) {
+          const f = feats[fi];
+          const cp = engine.axesMathToCanvas(sh, f.gx, f.gy);
+          const dScreen = Math.hypot(cp.x - canvasPt.x, cp.y - canvasPt.y) * scale;
+          const bonus = f.kind === 'intersection' ? 2.5 : 0;
+          if (dScreen <= 12.5 && (!bestFeature || (dScreen - bonus) < (bestFeature.screenDist - (bestFeature.feature.kind === 'intersection' ? 2.5 : 0)))) {
+            bestFeature = { kind: 'feature', entry, feature: f, gx: f.gx, gy: f.gy, label: f.label, canvasPt: cp, screenDist: dScreen };
+          }
+        }
+      }
+
+      // 3. 整点格点（鼠标悬停主动提示落点）
+      if (allowGrid && !bestPoint && !bestFeature && unitScreen >= 12) {
+        const mathPt = engine.axesCanvasToMath(sh, canvasPt.x, canvasPt.y);
+        const xUnit = engine.getAxesXUnitValue(sh);
+        const ix = Math.round(mathPt.gx / xUnit);
+        const iy = Math.round(mathPt.gy);
+        const gx = ix * xUnit;
+        const gy = iy;
+        const gCanvas = engine.axesMathToCanvas(sh, gx, gy);
+        const inSafeInner = gCanvas.x >= sh.minX + 5
+          && gCanvas.x <= sh.maxX - head * 1.15
+          && gCanvas.y >= sh.minY + head * 1.15
+          && gCanvas.y <= sh.maxY - 5;
+        if (inSafeInner) {
+          const dScreen = Math.hypot(gCanvas.x - canvasPt.x, gCanvas.y - canvasPt.y) * scale;
+          const hitR = Math.min(13.5, Math.max(7.5, unitScreen * 0.34));
+          if (dScreen <= hitR && (!bestGrid || dScreen < bestGrid.screenDist)) {
+            bestGrid = { kind: 'grid', entry, ix, iy, gx, gy, canvasPt: gCanvas, screenDist: dScreen };
+          }
+        }
+      }
+
+      // 4. 点间连线（悬停展示斜率、精确根式距离与直线方程）
+      if (allowSegment && !bestPoint && !bestFeature && !bestGrid && Array.isArray(sh.segments) && sh.segments.length) {
+        const ptMap = new Map(pts.map((p) => [p.id, p]));
+        for (let si = 0; si < sh.segments.length; si += 1) {
+          const seg = sh.segments[si];
+          if (!seg || typeof seg !== 'object' || Array.isArray(seg)) continue;
+          const pA = ptMap.get(seg.fromId);
+          const pB = ptMap.get(seg.toId);
+          if (!pA || !pB) continue;
+          const cA = engine.axesMathToCanvas(sh, pA.gx, pA.gy);
+          const cB = engine.axesMathToCanvas(sh, pB.gx, pB.gy);
+          const pair = seg.extendLine
+            ? (engine.clipInfiniteLineToBox(cA, cB, sh.minX + 4, sh.minY + head, sh.maxX - head, sh.maxY - 4) || [cA, cB])
+            : [cA, cB];
+          const dScreen = pointToCanvasSegmentDist(canvasPt.x, canvasPt.y, pair[0].x, pair[0].y, pair[1].x, pair[1].y) * scale;
+          if (dScreen <= 9.5 && (!bestSegment || dScreen < bestSegment.screenDist)) {
+            bestSegment = {
+              kind: 'segment',
+              entry,
+              segment: seg,
+              pA,
+              pB,
+              geom: me ? me.describeTwoPointsGeometry(pA, pB) : null,
+              canvasPt: { x: (cA.x + cB.x) / 2, y: (cA.y + cB.y) / 2 },
+              screenDist: dScreen,
+            };
+          }
+        }
+      }
+    }
+
+    return bestPoint || bestFeature || bestGrid || bestSegment || null;
+  }
+
+  function beginAxesInteraction(evt, hit, mode, { fromRight = false } = {}) {
+    if (!hit?.entry) return;
+    const inter = state.axesInteraction;
+    inter.active = true;
+    inter.mode = mode;
+    inter.entry = hit.entry;
+    inter.pointerId = evt.pointerId;
+    inter.startClientX = evt.clientX;
+    inter.startClientY = evt.clientY;
+    inter.startPointId = hit.point?.id || null;
+    inter.startGx = hit.gx;
+    inter.startGy = hit.gy;
+    inter.curCanvas = hit.canvasPt ? { ...hit.canvasPt } : null;
+    inter.targetSnap = null;
+    inter.moved = false;
+    inter.fromRight = Boolean(fromRight);
+    state.axesHover = null;
+    if (mode === 'connect' || mode === 'move-point') {
+      els.canvasStage?.classList.add('is-axes-connect-drag');
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function updateAxesInteraction(evt) {
+    const inter = state.axesInteraction;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!inter?.active || !editor?.viewport || !jd?.Vec2 || !engine) return;
+
+    const movedDist = Math.hypot(evt.clientX - inter.startClientX, evt.clientY - inter.startClientY);
+    if (!inter.moved && movedDist >= 5) {
+      inter.moved = true;
+      if (inter.fromRight) {
+        state.suppressContextMenuUntil = Date.now() + 700;
+      }
+      hideSnapPill();
+    }
+
+    const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!sp) return;
+    const cp = editor.viewport.screenToCanvas(jd.Vec2.of(sp.x, sp.y));
+    inter.curCanvas = { x: cp.x, y: cp.y };
+
+    const sh = inter.entry?.shapeScreen;
+    if (!sh || sh.kind !== 'axes') return;
+
+    if (inter.mode === 'connect') {
+      const snapHit = hitTestAxesInteractive(sp, {
+        allowGrid: true,
+        allowFeature: true,
+        allowSegment: false,
+        excludePointId: inter.startPointId,
+        preferEntry: inter.entry,
+      });
+      inter.targetSnap = snapHit || null;
+    } else if (inter.mode === 'move-point') {
+      if (evt.ctrlKey || evt.metaKey) {
+        // 按住 Ctrl 允许在坐标网格间自由放置小数坐标
+        const mathPt = engine.axesCanvasToMath(sh, cp.x, cp.y);
+        const rx = Math.round(mathPt.gx * 10) / 10;
+        const ry = Math.round(mathPt.gy * 10) / 10;
+        inter.targetSnap = {
+          kind: 'free',
+          entry: inter.entry,
+          gx: rx,
+          gy: ry,
+          canvasPt: engine.axesMathToCanvas(sh, rx, ry),
+        };
+      } else {
+        const snapHit = hitTestAxesInteractive(sp, {
+          allowGrid: true,
+          allowFeature: true,
+          allowSegment: false,
+          excludePointId: inter.startPointId,
+          preferEntry: inter.entry,
+        });
+        if (snapHit && snapHit.kind !== 'point') {
+          inter.targetSnap = snapHit;
+        } else {
+          // 即使鼠标离整点稍远，拖动挪点时也温和吸附到最近整点
+          const mathPt = engine.axesCanvasToMath(sh, cp.x, cp.y);
+          const xUnit = engine.getAxesXUnitValue(sh);
+          const gx = Math.round(mathPt.gx / xUnit) * xUnit;
+          const gy = Math.round(mathPt.gy);
+          inter.targetSnap = {
+            kind: 'grid',
+            entry: inter.entry,
+            gx,
+            gy,
+            canvasPt: engine.axesMathToCanvas(sh, gx, gy),
+          };
+        }
+      }
+    }
+
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function cancelAxesInteraction() {
+    const inter = state.axesInteraction;
+    if (!inter?.active) return;
+    inter.active = false;
+    inter.mode = null;
+    inter.entry = null;
+    inter.pointerId = null;
+    inter.startPointId = null;
+    inter.curCanvas = null;
+    inter.targetSnap = null;
+    inter.moved = false;
+    inter.fromRight = false;
+    els.canvasStage?.classList.remove('is-axes-connect-drag');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function finishAxesInteraction(evt) {
+    const inter = state.axesInteraction;
+    if (!inter?.active) return;
+    const snap = { ...inter };
+    cancelAxesInteraction();
+
+    if (snap.mode === 'click-point') {
+      const movedDist = evt ? Math.hypot(evt.clientX - snap.startClientX, evt.clientY - snap.startClientY) : 0;
+      if (movedDist <= 10) {
+        addPointToAxes(snap.entry, snap.startGx, snap.startGy);
+      }
+      return;
+    }
+
+    if (snap.mode === 'connect') {
+      if (snap.moved && snap.targetSnap) {
+        const extendLine = Boolean(evt?.shiftKey || state.keyHold?.shift);
+        connectPointsOnAxes(snap.entry, snap.startPointId, snap.targetSnap, { extendLine });
+      }
+      return;
+    }
+
+    if (snap.mode === 'move-point') {
+      if (snap.moved && snap.targetSnap && Number.isFinite(snap.targetSnap.gx) && Number.isFinite(snap.targetSnap.gy)) {
+        if (snap.fromRight) {
+          state.suppressContextMenuUntil = Date.now() + 700;
+        }
+        movePointOnAxes(snap.entry, snap.startPointId, snap.targetSnap.gx, snap.targetSnap.gy);
+      }
+    }
+  }
+
+  // ------------------------- 框选白板公式识图 -------------------------
+
+  function startAxesFormulaSnip(entry) {
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes') return;
+    cancelAxesInteraction();
+    hideSnapPill();
+    closeToolPopover();
+    state.axesSnip = {
+      armed: true,
+      dragging: false,
+      entry,
+      pointerId: null,
+      startStage: null,
+      curStage: null,
+      startCanvas: null,
+      curCanvas: null,
+    };
+    if (els.snipBanner) els.snipBanner.hidden = false;
+    els.canvasStage?.classList.add('is-axes-snip-mode');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function cancelAxesFormulaSnip() {
+    if (!state.axesSnip?.armed && !state.axesSnip?.dragging) return;
+    state.axesSnip.armed = false;
+    state.axesSnip.dragging = false;
+    state.axesSnip.pointerId = null;
+    state.axesSnip.startStage = null;
+    state.axesSnip.curStage = null;
+    state.axesSnip.startCanvas = null;
+    state.axesSnip.curCanvas = null;
+    if (els.snipBanner) els.snipBanner.hidden = true;
+    els.canvasStage?.classList.remove('is-axes-snip-mode');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function finishAxesFormulaSnip() {
+    const snip = state.axesSnip;
+    const editor = state.editor;
+    if (!snip?.dragging || !snip.startCanvas || !snip.curCanvas || !editor?.image) {
+      cancelAxesFormulaSnip();
+      return;
+    }
+    const targetEntry = snip.entry;
+    const rx1 = Math.min(snip.startCanvas.x, snip.curCanvas.x);
+    const ry1 = Math.min(snip.startCanvas.y, snip.curCanvas.y);
+    const rx2 = Math.max(snip.startCanvas.x, snip.curCanvas.x);
+    const ry2 = Math.max(snip.startCanvas.y, snip.curCanvas.y);
+    cancelAxesFormulaSnip();
+
+    if (rx2 - rx1 < 10 || ry2 - ry1 < 10) {
+      showToast('框选区域过小，请拖动框住完整公式', 'info', 2000);
+      return;
+    }
+
+    const allElems = editor.image.getAllElements?.() || [];
+    const hits = allElems.filter((el) => {
+      if (!el || el === targetEntry?.element) return false;
+      if (typeof el.isBackground === 'function' && el.isBackground()) return false;
+      if (isQuestionCardComponent(el) || el === state.questionCardElement) return false;
+      const b = el.getBBox?.();
+      if (!b || !Number.isFinite(b.x)) return false;
+      return !(b.x + b.w < rx1 || b.x > rx2 || b.y + b.h < ry1 || b.y > ry2);
+    });
+    if (!hits.length) {
+      showToast('选区内未找到手写笔迹，请框住白板上的手写公式', 'info', 2200);
+      return;
+    }
+    const rendered = renderElementsToPngDataUrl(hits, { pad: 24, dpr: 2, maxDim: 1200 });
+    if (!rendered?.dataUrl) {
+      showToast('截取笔迹失败，请重试或在浮窗中手写', 'error', 2200);
+      return;
+    }
+    openMathPanel(targetEntry, { tab: 'ink' });
+    void recognizeFormulaImage(rendered.dataUrl, { source: 'snip' });
+  }
+
+  // ------------------------- 坐标系 · 数学公式浮窗控制器 -------------------------
+
+  function renderLatexIntoElement(el, rawExpr) {
+    if (!el) return;
+    const me = getMathEngine();
+    const cleaned = String(rawExpr || '').trim();
+    if (!cleaned) {
+      el.textContent = '输入或识别后将在此显示公式与坐标系实时预览';
+      el.classList.add('is-empty');
+      return;
+    }
+    el.classList.remove('is-empty');
+    const latex = me && typeof me.expressionToLatex === 'function' ? me.expressionToLatex(cleaned) : cleaned;
+    if (window.katex && typeof window.katex.render === 'function') {
+      try {
+        window.katex.render(latex, el, { throwOnError: false, strict: false, displayMode: false });
+        return;
+      } catch (_) {
+        /* fallback to textContent */
+      }
+    }
+    el.textContent = cleaned;
+  }
+
+  function setMathRecStatus(text, tone = '') {
+    if (!els.mathRecStatus) return;
+    els.mathRecStatus.textContent = String(text || '');
+    els.mathRecStatus.className = `wb-math-status${tone === 'error' ? ' is-error' : tone === 'ok' ? ' is-ok' : ''}`;
+  }
+
+  function redrawMathInkCanvas() {
+    const canvas = els.mathInkCanvas;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rectW = Math.max(260, canvas.clientWidth || 316);
+    const rectH = Math.max(110, canvas.clientHeight || 128);
+    if (canvas.width !== Math.round(rectW * dpr) || canvas.height !== Math.round(rectH * dpr)) {
+      canvas.width = Math.round(rectW * dpr);
+      canvas.height = Math.round(rectH * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, rectW, rectH);
+    ctx.strokeStyle = '#1c242b';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const allStrokes = state.mathPanel.activeInkStroke
+      ? state.mathPanel.inkStrokes.concat([state.mathPanel.activeInkStroke])
+      : state.mathPanel.inkStrokes;
+    for (let s = 0; s < allStrokes.length; s += 1) {
+      const pts = allStrokes[s];
+      if (!Array.isArray(pts) || !pts.length) continue;
+      if (pts.length === 1) {
+        ctx.fillStyle = '#1c242b';
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+        const my = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const hasInk = allStrokes.length > 0;
+    if (els.mathInkPlaceholder) els.mathInkPlaceholder.classList.toggle('is-hidden', hasInk);
+    if (els.mathInkUndoBtn) els.mathInkUndoBtn.disabled = state.mathPanel.inkStrokes.length === 0;
+    if (els.mathInkClearBtn) els.mathInkClearBtn.disabled = state.mathPanel.inkStrokes.length === 0;
+  }
+
+  function exportMathInkCanvasDataUrl() {
+    const strokes = state.mathPanel.inkStrokes;
+    if (!Array.isArray(strokes) || !strokes.length) return '';
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    strokes.forEach((pts) => pts.forEach((p) => {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }));
+    const pad = 22;
+    const w = Math.max(120, Math.ceil(maxX - minX + pad * 2));
+    const h = Math.max(72, Math.ceil(maxY - minY + pad * 2));
+    const out = document.createElement('canvas');
+    out.width = w * 2;
+    out.height = h * 2;
+    const ctx = out.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.scale(2, 2);
+    ctx.translate(-minX + pad, -minY + pad);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    strokes.forEach((pts) => {
+      if (pts.length === 1) {
+        ctx.fillStyle = '#111827';
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) * 0.5, (pts[i].y + pts[i + 1].y) * 0.5);
+      }
+      ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+      ctx.stroke();
+    });
+    return out.toDataURL('image/png');
+  }
+
+  function cleanRecognizedFormulaText(raw) {
+    let s = String(raw || '').trim();
+    // 剥离模型偶发的代码块或首行说明
+    s = s.replace(/^```(?:latex|tex|math|text)?\s*/i, '').replace(/```$/i, '').trim();
+    const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 1) {
+      const mathLine = lines.find((l) => /[=xy^\\]|sin|cos|tan|sqrt|frac/i.test(l));
+      s = mathLine || lines[0];
+    }
+    s = s.replace(/^\$\$|\$\$$/g, '').replace(/^\$|\$$/g, '').trim();
+    return s;
+  }
+
+  async function recognizeFormulaImage(dataUrl, { source = 'ink' } = {}) {
+    if (!dataUrl) {
+      setMathRecStatus('请先在画板中写下公式，再点击识别', 'error');
+      return;
+    }
+    if (state.mathPanel.recognizing) return;
+    state.mathPanel.recognizing = true;
+    if (els.mathRecognizeBtn) {
+      els.mathRecognizeBtn.disabled = true;
+      els.mathRecognizeBtn.textContent = '识别中…';
+    }
+    setMathRecStatus(source === 'snip' ? '正在调用本机 Codex 识别框选公式…' : '正在调用本机 Codex 识别手写公式…');
+
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
+    try {
+      const resp = await fetch(CODEX_BRIDGE_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-TYJ-Client': 'tiyouju-whiteboard-v1',
+        },
+        body: JSON.stringify({
+          action: 'recognize_formula',
+          attachment: dataUrl,
+        }),
+        signal: ctrl?.signal,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || `识别服务返回 HTTP ${resp.status}`);
+      }
+      const formula = cleanRecognizedFormulaText(data.reply || data.formula || data.text || '');
+      if (!formula) {
+        setMathRecStatus('未识别到清晰数学公式，请重写或直接在下方键盘输入', 'error');
+        return;
+      }
+      if (els.mathExprInput) {
+        els.mathExprInput.value = formula;
+        els.mathExprInput.focus();
+      }
+      updateMathPanelLivePreview();
+      if (state.mathPanel.previewParsed?.ok) {
+        setMathRecStatus('识别成功！已在坐标系显示虚线预览，点击「画入坐标系」确认', 'ok');
+      } else {
+        setMathRecStatus('已填入识别结果，请微调公式写法后点击「画入坐标系」', 'error');
+      }
+    } catch (err) {
+      const isTimeout = err?.name === 'AbortError';
+      const msg = isTimeout
+        ? '识别超时，可直接用下方键盘输入公式（离线可用）'
+        : '未连接到本机 Codex 伴学桥接（可先双击桌面「题有据 · Codex 伴学」启动，或直接在下方输入公式）';
+      setMathRecStatus(msg, 'error');
+    } finally {
+      if (timer) clearTimeout(timer);
+      state.mathPanel.recognizing = false;
+      if (els.mathRecognizeBtn) {
+        els.mathRecognizeBtn.disabled = false;
+        els.mathRecognizeBtn.textContent = '识别公式';
+      }
+    }
+  }
+
+  function updateMathPanelLivePreview() {
+    const me = getMathEngine();
+    const raw = els.mathExprInput ? els.mathExprInput.value.trim() : '';
+    renderLatexIntoElement(els.mathKatexPreview, raw);
+    if (!raw) {
+      state.mathPanel.previewParsed = null;
+      if (els.mathParseHint) {
+        els.mathParseHint.textContent = '';
+        els.mathParseHint.className = 'wb-math-parse-hint';
+      }
+      if (els.mathPlotBtn) els.mathPlotBtn.disabled = true;
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      return;
+    }
+    const parsed = me ? me.parseMathEquation(raw) : null;
+    state.mathPanel.previewParsed = parsed && parsed.ok ? parsed : null;
+    if (els.mathParseHint) {
+      if (parsed?.ok) {
+        const modeName = parsed.mode === 'explicit_y'
+          ? '显式函数 y = f(x)'
+          : (parsed.mode === 'explicit_x' ? '反显式函数 x = g(y)' : '隐式方程 F(x, y) = 0');
+        els.mathParseHint.textContent = `✓ ${modeName} · 坐标系实时预览中`;
+        els.mathParseHint.className = 'wb-math-parse-hint is-ok';
+      } else {
+        els.mathParseHint.textContent = parsed?.error || '公式尚未完整';
+        els.mathParseHint.className = 'wb-math-parse-hint is-error';
+      }
+    }
+    if (els.mathPlotBtn) els.mathPlotBtn.disabled = !(parsed && parsed.ok);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function setMathPanelTab(tab) {
+    const next = tab === 'type' ? 'type' : 'ink';
+    state.mathPanel.tab = next;
+    if (els.mathInkPane) els.mathInkPane.hidden = next !== 'ink';
+    if (els.mathPanel) {
+      els.mathPanel.querySelectorAll('[data-math-tab]').forEach((btn) => {
+        const active = btn.dataset.mathTab === next;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    }
+    if (next === 'ink') {
+      requestAnimationFrame(() => redrawMathInkCanvas());
+    } else if (els.mathExprInput) {
+      els.mathExprInput.focus();
+    }
+  }
+
+  function syncMathPanelUI() {
+    const mp = state.mathPanel;
+    const axes = mp.entry?.shapeScreen;
+    if (!els.mathPanel || !axes || axes.kind !== 'axes') return;
+
+    if (els.mathScaleBadge) {
+      els.mathScaleBadge.textContent = axes.scaleMode === 'pi' ? '1格 = π/2' : '1格 = 1';
+    }
+    if (els.mathPlotBtn) {
+      els.mathPlotBtn.textContent = mp.editingGraphId ? '更新曲线' : '画入坐标系';
+    }
+    if (els.mathDashedBtn) {
+      els.mathDashedBtn.classList.toggle('is-active', Boolean(mp.dashed));
+      els.mathDashedBtn.setAttribute('aria-pressed', mp.dashed ? 'true' : 'false');
+    }
+    if (els.mathColors) {
+      els.mathColors.querySelectorAll('[data-math-color]').forEach((dot) => {
+        dot.classList.toggle('is-active', String(dot.dataset.mathColor || '').toLowerCase() === String(mp.color || '').toLowerCase());
+      });
+    }
+
+    const graphs = Array.isArray(axes.graphs) ? axes.graphs : [];
+    const points = Array.isArray(axes.points) ? axes.points : [];
+    const hasAny = graphs.length > 0 || points.length > 0;
+    if (els.mathObjectsBox) els.mathObjectsBox.hidden = !hasAny;
+
+    if (els.mathGraphListWrap && els.mathGraphList) {
+      els.mathGraphListWrap.hidden = graphs.length === 0;
+      els.mathGraphList.replaceChildren();
+      graphs.forEach((g) => {
+        const row = document.createElement('div');
+        row.className = `wb-math-graph-item${g.visible === false ? ' is-hidden' : ''}${mp.editingGraphId === g.id ? ' is-editing' : ''}`;
+
+        const sw = document.createElement('span');
+        sw.className = 'wb-math-graph-swatch';
+        sw.style.background = g.color || '#2255cc';
+        row.appendChild(sw);
+
+        const exprEl = document.createElement('div');
+        exprEl.className = 'wb-math-graph-expr';
+        exprEl.title = '点击编辑此函数公式';
+        renderLatexIntoElement(exprEl, g.expr);
+        exprEl.addEventListener('click', () => {
+          mp.editingGraphId = g.id;
+          mp.color = g.color || '#2255cc';
+          mp.dashed = Boolean(g.dashed);
+          if (els.mathExprInput) els.mathExprInput.value = g.expr || '';
+          syncMathPanelUI();
+          updateMathPanelLivePreview();
+        });
+        row.appendChild(exprEl);
+
+        const visBtn = document.createElement('button');
+        visBtn.type = 'button';
+        visBtn.className = 'wb-math-graph-act';
+        visBtn.textContent = g.visible === false ? '显示' : '隐藏';
+        visBtn.addEventListener('click', () => {
+          const nextAxes = window.WhiteboardInkEngine.cloneShape(mp.entry.shapeScreen);
+          const item = nextAxes.graphs?.find((x) => x.id === g.id);
+          if (item) {
+            item.visible = item.visible === false;
+            rebuildAxesEntry(mp.entry, nextAxes);
+          }
+        });
+        row.appendChild(visBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'wb-math-graph-act is-del';
+        delBtn.textContent = '×';
+        delBtn.title = '删除曲线';
+        delBtn.addEventListener('click', () => {
+          if (mp.editingGraphId === g.id) mp.editingGraphId = null;
+          const nextAxes = window.WhiteboardInkEngine.cloneShape(mp.entry.shapeScreen);
+          nextAxes.graphs = (nextAxes.graphs || []).filter((x) => x.id !== g.id);
+          rebuildAxesEntry(mp.entry, nextAxes, { toastText: '已删除曲线（Ctrl+Z 可恢复）' });
+        });
+        row.appendChild(delBtn);
+
+        els.mathGraphList.appendChild(row);
+      });
+    }
+
+    if (els.mathPointListWrap && els.mathPointList) {
+      els.mathPointListWrap.hidden = points.length === 0;
+      els.mathPointList.replaceChildren();
+      points.forEach((pt) => {
+        const chip = document.createElement('span');
+        chip.className = 'wb-math-point-chip';
+        const txt = document.createElement('span');
+        txt.textContent = `${pt.label || ''}${formatAxesCoordPair(pt.gx, pt.gy, axes)}`;
+        chip.appendChild(txt);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = `删除点 ${pt.label || ''}`;
+        del.addEventListener('click', () => {
+          deletePointOnAxes(mp.entry, pt.id);
+        });
+        chip.appendChild(del);
+        els.mathPointList.appendChild(chip);
+      });
+    }
+  }
+
+  function openMathPanel(entry, { tab = 'ink' } = {}) {
+    if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !els.mathPanel) return;
+    closeToolPopover();
+    hideSnapPill();
+    state.mathPanel.open = true;
+    state.mathPanel.entry = entry;
+    state.mathPanel.editingGraphId = null;
+    state.mathPanel.color = nextAxesGraphColor(entry.shapeScreen);
+    state.mathPanel.dashed = false;
+    state.mathPanel.previewParsed = null;
+    state.mathPanel.inkStrokes = [];
+    state.mathPanel.activeInkStroke = null;
+    if (els.mathExprInput) els.mathExprInput.value = '';
+    setMathRecStatus('');
+    els.mathPanel.hidden = false;
+    setMathPanelTab(tab);
+    syncMathPanelUI();
+    updateMathPanelLivePreview();
+    requestAnimationFrame(() => redrawMathInkCanvas());
+  }
+
+  function closeMathPanel() {
+    if (!state.mathPanel?.open) return;
+    state.mathPanel.open = false;
+    state.mathPanel.previewParsed = null;
+    state.mathPanel.editingGraphId = null;
+    state.mathPanel.activeInkStroke = null;
+    if (els.mathPanel) els.mathPanel.hidden = true;
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function commitMathPanelFormula() {
+    const mp = state.mathPanel;
+    if (!mp.open || !mp.entry || !els.mathExprInput) return;
+    const raw = els.mathExprInput.value.trim();
+    if (!raw) return;
+    const updated = upsertGraphOnAxes(mp.entry, {
+      id: mp.editingGraphId,
+      expr: raw,
+      color: mp.color,
+      dashed: mp.dashed,
+    });
+    if (updated) {
+      mp.entry = updated;
+      mp.editingGraphId = null;
+      mp.color = nextAxesGraphColor(updated.shapeScreen);
+      mp.dashed = false;
+      mp.inkStrokes = [];
+      mp.activeInkStroke = null;
+      els.mathExprInput.value = '';
+      setMathRecStatus('');
+      redrawMathInkCanvas();
+      syncMathPanelUI();
+      updateMathPanelLivePreview();
+    }
+  }
+
+  function bindMathPanelEvents() {
+    if (!els.mathPanel) return;
+    els.mathPanel.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+    els.mathPanel.addEventListener('contextmenu', (evt) => evt.stopPropagation());
+    els.mathPanel.addEventListener('wheel', (evt) => evt.stopPropagation(), { passive: true });
+
+    if (els.mathCloseBtn) {
+      els.mathCloseBtn.addEventListener('click', () => closeMathPanel());
+    }
+    if (els.mathSnipBtn) {
+      els.mathSnipBtn.addEventListener('click', () => {
+        const entry = state.mathPanel.entry;
+        closeMathPanel();
+        if (entry) startAxesFormulaSnip(entry);
+      });
+    }
+    if (els.snipCancelBtn) {
+      els.snipCancelBtn.addEventListener('click', () => cancelAxesFormulaSnip());
+    }
+    if (els.snipBanner) {
+      els.snipBanner.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+    }
+
+    // 标题栏可拖拽调整浮窗位置，不挡坐标系图像
+    const header = els.mathPanel.querySelector('.wb-math-header');
+    if (header) {
+      let panelDrag = null;
+      header.addEventListener('pointerdown', (evt) => {
+        if (evt.button !== 0 || evt.target.closest('button')) return;
+        evt.preventDefault();
+        const stageRect = els.canvasStage?.getBoundingClientRect();
+        const panelRect = els.mathPanel.getBoundingClientRect();
+        if (!stageRect) return;
+        panelDrag = {
+          pointerId: evt.pointerId,
+          offsetX: evt.clientX - panelRect.left,
+          offsetY: evt.clientY - panelRect.top,
+          stageRect,
+        };
+        try { header.setPointerCapture(evt.pointerId); } catch (_) {}
+      });
+      header.addEventListener('pointermove', (evt) => {
+        if (!panelDrag || evt.pointerId !== panelDrag.pointerId) return;
+        const sr = panelDrag.stageRect;
+        const w = els.mathPanel.offsetWidth || 348;
+        const h = els.mathPanel.offsetHeight || 360;
+        const left = Math.max(8, Math.min(sr.width - w - 8, evt.clientX - sr.left - panelDrag.offsetX));
+        const top = Math.max(56, Math.min(sr.height - Math.min(h, 160) - 8, evt.clientY - sr.top - panelDrag.offsetY));
+        els.mathPanel.style.left = `${Math.round(left)}px`;
+        els.mathPanel.style.top = `${Math.round(top)}px`;
+        els.mathPanel.style.right = 'auto';
+      });
+      const endPanelDrag = (evt) => {
+        if (panelDrag && evt.pointerId === panelDrag.pointerId) panelDrag = null;
+      };
+      header.addEventListener('pointerup', endPanelDrag);
+      header.addEventListener('pointercancel', endPanelDrag);
+    }
+
+    els.mathPanel.querySelectorAll('[data-math-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => setMathPanelTab(btn.dataset.mathTab));
+    });
+
+    // 手写公式画板交互（支持鼠标与数位笔）
+    if (els.mathInkCanvas) {
+      const inkCanvas = els.mathInkCanvas;
+      let inkPointerId = null;
+      const getInkPt = (evt) => {
+        const r = inkCanvas.getBoundingClientRect();
+        return { x: evt.clientX - r.left, y: evt.clientY - r.top };
+      };
+      inkCanvas.addEventListener('pointerdown', (evt) => {
+        if (evt.button !== 0 && evt.pointerType === 'mouse') return;
+        evt.preventDefault();
+        evt.stopPropagation();
+        inkPointerId = evt.pointerId;
+        state.mathPanel.activeInkStroke = [getInkPt(evt)];
+        try { inkCanvas.setPointerCapture(evt.pointerId); } catch (_) {}
+        redrawMathInkCanvas();
+      });
+      inkCanvas.addEventListener('pointermove', (evt) => {
+        if (inkPointerId !== evt.pointerId || !state.mathPanel.activeInkStroke) return;
+        evt.preventDefault();
+        const pt = getInkPt(evt);
+        const arr = state.mathPanel.activeInkStroke;
+        const prev = arr[arr.length - 1];
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
+          arr.push(pt);
+          redrawMathInkCanvas();
+        }
+      });
+      const finishInkStroke = (evt) => {
+        if (inkPointerId !== evt.pointerId) return;
+        inkPointerId = null;
+        if (state.mathPanel.activeInkStroke && state.mathPanel.activeInkStroke.length) {
+          state.mathPanel.inkStrokes.push(state.mathPanel.activeInkStroke);
+        }
+        state.mathPanel.activeInkStroke = null;
+        redrawMathInkCanvas();
+      };
+      inkCanvas.addEventListener('pointerup', finishInkStroke);
+      inkCanvas.addEventListener('pointercancel', finishInkStroke);
+    }
+
+    if (els.mathInkUndoBtn) {
+      els.mathInkUndoBtn.addEventListener('click', () => {
+        state.mathPanel.inkStrokes.pop();
+        redrawMathInkCanvas();
+      });
+    }
+    if (els.mathInkClearBtn) {
+      els.mathInkClearBtn.addEventListener('click', () => {
+        state.mathPanel.inkStrokes = [];
+        state.mathPanel.activeInkStroke = null;
+        setMathRecStatus('');
+        redrawMathInkCanvas();
+      });
+    }
+    if (els.mathRecognizeBtn) {
+      els.mathRecognizeBtn.addEventListener('click', () => {
+        const dataUrl = exportMathInkCanvasDataUrl();
+        void recognizeFormulaImage(dataUrl, { source: 'ink' });
+      });
+    }
+
+    if (els.mathKeypad) {
+      els.mathKeypad.addEventListener('click', (evt) => {
+        const btn = evt.target.closest('button[data-math-insert]');
+        if (!btn || !els.mathExprInput) return;
+        const ins = btn.dataset.mathInsert || '';
+        const back = Number(btn.dataset.cursorBack || 0);
+        const input = els.mathExprInput;
+        const start = Number.isFinite(input.selectionStart) ? input.selectionStart : input.value.length;
+        const end = Number.isFinite(input.selectionEnd) ? input.selectionEnd : input.value.length;
+        input.value = input.value.slice(0, start) + ins + input.value.slice(end);
+        const caret = Math.max(0, start + ins.length - back);
+        input.focus();
+        try { input.setSelectionRange(caret, caret); } catch (_) {}
+        updateMathPanelLivePreview();
+      });
+    }
+
+    if (els.mathExprInput) {
+      els.mathExprInput.addEventListener('input', () => updateMathPanelLivePreview());
+      els.mathExprInput.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter') {
+          evt.preventDefault();
+          commitMathPanelFormula();
+        } else if (evt.key === 'Escape') {
+          evt.preventDefault();
+          closeMathPanel();
+        }
+      });
+    }
+
+    if (els.mathColors) {
+      els.mathColors.addEventListener('click', (evt) => {
+        const dot = evt.target.closest('[data-math-color]');
+        if (!dot) return;
+        state.mathPanel.color = dot.dataset.mathColor || '#2255cc';
+        syncMathPanelUI();
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      });
+    }
+    if (els.mathDashedBtn) {
+      els.mathDashedBtn.addEventListener('click', () => {
+        state.mathPanel.dashed = !state.mathPanel.dashed;
+        syncMathPanelUI();
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      });
+    }
+    if (els.mathPlotBtn) {
+      els.mathPlotBtn.addEventListener('click', () => commitMathPanelFormula());
+    }
+    if (els.mathClearGraphsBtn) {
+      els.mathClearGraphsBtn.addEventListener('click', () => {
+        const mp = state.mathPanel;
+        if (!mp.entry) return;
+        const nextAxes = window.WhiteboardInkEngine.cloneShape(mp.entry.shapeScreen);
+        nextAxes.graphs = [];
+        mp.editingGraphId = null;
+        rebuildAxesEntry(mp.entry, nextAxes, { toastText: '已清空当前坐标系曲线（Ctrl+Z 可恢复）' });
+      });
+    }
+    if (els.mathClearPointsBtn) {
+      els.mathClearPointsBtn.addEventListener('click', () => {
+        const mp = state.mathPanel;
+        if (!mp.entry) return;
+        const nextAxes = window.WhiteboardInkEngine.cloneShape(mp.entry.shapeScreen);
+        nextAxes.points = [];
+        nextAxes.segments = [];
+        rebuildAxesEntry(mp.entry, nextAxes, { toastText: '已清空当前坐标系落点与连线（Ctrl+Z 可恢复）' });
+      });
     }
   }
 
@@ -4372,7 +5879,7 @@
     if (typeof triggerFxRipple === 'function') {
       triggerFxRipple(detection.origin.x, detection.origin.y, '#157a5e');
     }
-    showToast('已生成直角坐标系（右键可拖动位置，Ctrl+Z 可还原）', 'info', 2400);
+    showToast('已生成直角坐标系（鼠标可点整点与拖点连线，右键可公式画图）', 'info', 2600);
     return axesEntry;
   }
 
@@ -4514,7 +6021,7 @@
     }
     if (Array.isArray(out.base)) out.base = out.base.map(toC);
     if (Array.isArray(out.vertices)) out.vertices = out.vertices.map(toC);
-    if (Array.isArray(out.segments)) out.segments = out.segments.map((seg) => seg.map(toC));
+    if (Array.isArray(out.segments)) out.segments = out.segments.map((seg) => (Array.isArray(seg) ? seg.map(toC) : { ...seg }));
     if (Array.isArray(out.alternatives)) {
       out.alternatives = out.alternatives
         .map((alt) => convertShapeScreenToCanvas(alt, vp, jd))
@@ -4529,6 +6036,7 @@
       out.maxX = br.x;
       out.maxY = br.y;
     }
+    if (typeof out.unitPx === 'number') out.unitPx /= scale;
     return engine.recomputeAnchors(out);
   }
 
@@ -5776,6 +7284,350 @@
         ctx.strokeStyle = '#1f2933';
         ctx.lineWidth = 2;
         ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5d. 交互式坐标系（刻度数字 / x-y-O 标号 / 落点 A(1,1) 标签 / 公式实时预览 / 鼠标整点悬停 / 拖点连线与挪点 / 框选公式）
+    if (state.editor?.viewport && window.jsdraw?.Vec2 && window.WhiteboardInkEngine) {
+      const vpA = state.editor.viewport;
+      const jdA = window.jsdraw;
+      const engineA = window.WhiteboardInkEngine;
+      const meA = typeof getMathEngine === 'function' ? getMathEngine() : null;
+      const scaleA = Math.max(0.05, vpA.getScaleFactor ? vpA.getScaleFactor() : 1);
+      const renderAreaA = els.canvasHost?.querySelector('.imageEditorRenderArea');
+      const hitRectA = (renderAreaA || els.canvasStage)?.getBoundingClientRect?.();
+      const stageRectA = els.canvasStage?.getBoundingClientRect?.();
+      const offAX = hitRectA && stageRectA ? (hitRectA.left - stageRectA.left) : 0;
+      const offAY = hitRectA && stageRectA ? (hitRectA.top - stageRectA.top) : 0;
+      const toStageA = (ptC) => {
+        const sp = vpA.canvasToScreen(jdA.Vec2.of(ptC.x, ptC.y));
+        return { x: sp.x + offAX, y: sp.y + offAY };
+      };
+      const drawBadgeA = (cx, cy, text, bg = 'rgba(21, 122, 94, 0.94)', fg = '#ffffff') => {
+        if (!text) return;
+        ctx.save();
+        ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+        const tw = ctx.measureText(text).width + 14;
+        const bx = Math.max(8, Math.min(w - tw - 8, cx - tw / 2));
+        const by = cy > 34 ? cy - 28 : cy + 14;
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(bx, by, tw, 20, 6);
+        else ctx.rect(bx, by, tw, 20);
+        ctx.fill();
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + tw / 2, by + 10);
+        ctx.restore();
+      };
+      const drawHaloTextA = (text, x, y, { font, align = 'center', baseline = 'middle', color = '#334155' } = {}) => {
+        ctx.font = font;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineJoin = 'round';
+        ctx.strokeText(text, x, y);
+        ctx.fillStyle = color;
+        ctx.fillText(text, x, y);
+      };
+
+      const liveAxes = typeof getLiveAxesEntries === 'function' ? getLiveAxesEntries() : [];
+      for (let ai = 0; ai < liveAxes.length; ai += 1) {
+        const axEntry = liveAxes[ai];
+        const isDraggingWhole = state.shapeDrag?.active && state.shapeDrag.moved && state.shapeDrag.entry === axEntry;
+        const dxShift = isDraggingWhole ? (state.shapeDrag.dxCanvas || 0) : 0;
+        const dyShift = isDraggingWhole ? (state.shapeDrag.dyCanvas || 0) : 0;
+        const sh = (state.paramHandleDrag?.active && state.paramHandleDrag.entry === axEntry && state.paramHandleDrag.previewShape)
+          ? state.paramHandleDrag.previewShape
+          : axEntry.shapeScreen;
+        if (!sh || sh.kind !== 'axes' || !sh.origin) continue;
+        const toStageSh = (ptC) => toStageA({ x: ptC.x + dxShift, y: ptC.y + dyShift });
+        const oStage = toStageSh(sh.origin);
+        const xEndStage = toStageSh({ x: sh.maxX, y: sh.origin.y });
+        const yEndStage = toStageSh({ x: sh.origin.x, y: sh.minY });
+        const unitPx = engineA.getAxesUnitPx(sh);
+        const unitScreen = unitPx * scaleA;
+        const head = Math.max(9, Math.min(16, Math.min(sh.maxX - sh.minX, sh.maxY - sh.minY) * 0.08));
+
+        if (sh.showNumbers !== false) {
+          ctx.save();
+          // 轴端 x, y, O 标识
+          drawHaloTextA('x', xEndStage.x - 4, xEndStage.y + 13, { font: 'italic 600 13px "Cambria Math", "Times New Roman", serif', color: '#1e293b' });
+          drawHaloTextA('y', yEndStage.x + 12, yEndStage.y + 4, { font: 'italic 600 13px "Cambria Math", "Times New Roman", serif', color: '#1e293b' });
+          drawHaloTextA('O', oStage.x - 10, oStage.y + 12, { font: 'italic 600 12px "Cambria Math", "Times New Roman", serif', color: '#334155' });
+
+          // 自适应刻度数字（防缩放重叠）
+          if (unitScreen >= 14) {
+            const isPi = sh.scaleMode === 'pi';
+            const xStride = isPi ? (unitScreen >= 40 ? 1 : 2) : (unitScreen >= 28 ? 1 : (unitScreen >= 18 ? 2 : 5));
+            const yStride = unitScreen >= 26 ? 1 : (unitScreen >= 17 ? 2 : 5);
+            const numFont = '500 10.5px ui-sans-serif, system-ui, sans-serif';
+            const xUnitVal = engineA.getAxesXUnitValue(sh);
+
+            for (let k = 1; sh.origin.x + k * unitPx < sh.maxX - head * 1.4; k += 1) {
+              if (k % xStride !== 0) continue;
+              const sp = toStageSh({ x: sh.origin.x + k * unitPx, y: sh.origin.y });
+              const lbl = meA ? meA.formatCoordNumber(k * xUnitVal, isPi ? 'pi' : 'numeric') : String(k);
+              drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
+            }
+            for (let k = 1; sh.origin.x - k * unitPx > sh.minX + 10; k += 1) {
+              if (k % xStride !== 0) continue;
+              const sp = toStageSh({ x: sh.origin.x - k * unitPx, y: sh.origin.y });
+              const lbl = meA ? meA.formatCoordNumber(-k * xUnitVal, isPi ? 'pi' : 'numeric') : String(-k);
+              drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
+            }
+            for (let k = 1; sh.origin.y - k * unitPx > sh.minY + head * 1.4; k += 1) {
+              if (k % yStride !== 0) continue;
+              const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y - k * unitPx });
+              drawHaloTextA(String(k), sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
+            }
+            for (let k = 1; sh.origin.y + k * unitPx < sh.maxY - 10; k += 1) {
+              if (k % yStride !== 0) continue;
+              const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y + k * unitPx });
+              drawHaloTextA(String(-k), sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
+            }
+          }
+
+          // 已落点字母与坐标标签 A(1, 1)
+          const pts = Array.isArray(sh.points) ? sh.points : [];
+          for (let pi = 0; pi < pts.length; pi += 1) {
+            const pt = pts[pi];
+            if (!pt || !Number.isFinite(pt.gx) || !Number.isFinite(pt.gy)) continue;
+            const cp = engineA.axesMathToCanvas(sh, pt.gx, pt.gy);
+            const sp = toStageSh(cp);
+            const txt = `${pt.label || ''}${formatAxesCoordPair(pt.gx, pt.gy, sh)}`;
+            drawHaloTextA(txt, sp.x + 8, sp.y - 11, {
+              font: '600 11.5px ui-sans-serif, system-ui, sans-serif',
+              align: 'left',
+              color: '#0f172a',
+            });
+          }
+          ctx.restore();
+        }
+      }
+
+      // 公式浮窗实时预览曲线
+      if (state.mathPanel?.open && state.mathPanel.previewParsed?.ok && state.mathPanel.entry?.shapeScreen?.kind === 'axes' && meA) {
+        const shPrev = state.mathPanel.entry.shapeScreen;
+        const boundsPrev = engineA.getAxesMathBounds(shPrev);
+        const mathLines = meA.sampleEquationMathPolylines(state.mathPanel.previewParsed, boundsPrev);
+        if (mathLines.length) {
+          ctx.save();
+          ctx.strokeStyle = state.mathPanel.color || '#2255cc';
+          ctx.globalAlpha = 0.72;
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([7, 5]);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (let li = 0; li < mathLines.length; li += 1) {
+            const line = mathLines[li];
+            if (line.length < 2) continue;
+            ctx.beginPath();
+            const s0 = toStageA(engineA.axesMathToCanvas(shPrev, line[0].x, line[0].y));
+            ctx.moveTo(s0.x, s0.y);
+            for (let j = 1; j < line.length; j += 1) {
+              const sj = toStageA(engineA.axesMathToCanvas(shPrev, line[j].x, line[j].y));
+              ctx.lineTo(sj.x, sj.y);
+            }
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      // 鼠标模式整点 / 特征点 / 已落点 / 连线悬停主动提示
+      const ah = (!state.axesInteraction?.active && !state.axesSnip?.dragging && state.inputMode !== 'pen') ? state.axesHover : null;
+      if (ah?.entry?.shapeScreen?.kind === 'axes') {
+        const shH = ah.entry.shapeScreen;
+        ctx.save();
+        if (ah.kind === 'grid' && ah.canvasPt) {
+          const sp = toStageA(ah.canvasPt);
+          const xProj = toStageA({ x: ah.canvasPt.x, y: shH.origin.y });
+          const yProj = toStageA({ x: shH.origin.x, y: ah.canvasPt.y });
+          ctx.strokeStyle = 'rgba(21, 122, 94, 0.42)';
+          ctx.lineWidth = 1.15;
+          ctx.setLineDash([3.5, 3.5]);
+          ctx.beginPath();
+          ctx.moveTo(sp.x, sp.y);
+          ctx.lineTo(xProj.x, xProj.y);
+          ctx.moveTo(sp.x, sp.y);
+          ctx.lineTo(yProj.x, yProj.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 8.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(21, 122, 94, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = '#157a5e';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#157a5e';
+          ctx.fill();
+          drawBadgeA(sp.x, sp.y, `${formatAxesCoordPair(ah.gx, ah.gy, shH)} · 点击落点`);
+        } else if (ah.kind === 'feature' && ah.canvasPt) {
+          const sp = toStageA(ah.canvasPt);
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 9, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(197, 118, 20, 0.18)';
+          ctx.fill();
+          ctx.strokeStyle = '#c57614';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#c57614';
+          ctx.fill();
+          drawBadgeA(sp.x, sp.y, `${ah.label || '特征点'} ${formatAxesCoordPair(ah.gx, ah.gy, shH)} · 点击落点`, 'rgba(180, 99, 12, 0.94)');
+        } else if (ah.kind === 'point' && ah.canvasPt && ah.point) {
+          const sp = toStageA(ah.canvasPt);
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 10.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(21, 122, 94, 0.18)';
+          ctx.fill();
+          ctx.strokeStyle = '#157a5e';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          drawBadgeA(sp.x, sp.y, `${ah.point.label || ''}${formatAxesCoordPair(ah.gx, ah.gy, shH)} · 拖动连线 · 右键挪点`);
+        } else if (ah.kind === 'segment' && ah.pA && ah.pB) {
+          const cA = engineA.axesMathToCanvas(shH, ah.pA.gx, ah.pA.gy);
+          const cB = engineA.axesMathToCanvas(shH, ah.pB.gx, ah.pB.gy);
+          const headH = Math.max(9, Math.min(16, Math.min(shH.maxX - shH.minX, shH.maxY - shH.minY) * 0.08));
+          const pair = ah.segment?.extendLine
+            ? (engineA.clipInfiniteLineToBox(cA, cB, shH.minX + 4, shH.minY + headH, shH.maxX - headH, shH.maxY - 4) || [cA, cB])
+            : [cA, cB];
+          const sA = toStageA(pair[0]);
+          const sB = toStageA(pair[1]);
+          ctx.strokeStyle = 'rgba(21, 122, 94, 0.36)';
+          ctx.lineWidth = 7;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sA.x, sA.y);
+          ctx.lineTo(sB.x, sB.y);
+          ctx.stroke();
+          const mid = toStageA({ x: (cA.x + cB.x) / 2, y: (cA.y + cB.y) / 2 });
+          const g = ah.geom;
+          const segLabel = g
+            ? `${ah.pA.label || 'A'}${ah.pB.label || 'B'}: ${g.equation} · k=${g.slopeText} · 长 ${g.exactDist}`
+            : `${ah.pA.label || 'A'}${ah.pB.label || 'B'}`;
+          drawBadgeA(mid.x, mid.y, segLabel, 'rgba(30, 41, 59, 0.92)');
+        }
+        ctx.restore();
+      }
+
+      // 拖点连线 / 挪点实时橡皮筋预览
+      const inter = state.axesInteraction;
+      if (inter?.active && inter.moved && inter.entry?.shapeScreen?.kind === 'axes') {
+        const shI = inter.entry.shapeScreen;
+        const headI = Math.max(9, Math.min(16, Math.min(shI.maxX - shI.minX, shI.maxY - shI.minY) * 0.08));
+        ctx.save();
+        if (inter.mode === 'connect') {
+          const startC = engineA.axesMathToCanvas(shI, inter.startGx, inter.startGy);
+          const endC = inter.targetSnap?.canvasPt || inter.curCanvas;
+          if (startC && endC) {
+            const s0 = toStageA(startC);
+            const s1 = toStageA(endC);
+            if (state.keyHold?.shift) {
+              const ext = engineA.clipInfiniteLineToBox(startC, endC, shI.minX + 4, shI.minY + headI, shI.maxX - headI, shI.maxY - 4);
+              if (ext) {
+                const e0 = toStageA(ext[0]);
+                const e1 = toStageA(ext[1]);
+                ctx.strokeStyle = 'rgba(21, 122, 94, 0.55)';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([6, 4]);
+                ctx.beginPath();
+                ctx.moveTo(e0.x, e0.y);
+                ctx.lineTo(e1.x, e1.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+            }
+            ctx.strokeStyle = '#157a5e';
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(s0.x, s0.y);
+            ctx.lineTo(s1.x, s1.y);
+            ctx.stroke();
+
+            if (inter.targetSnap) {
+              ctx.beginPath();
+              ctx.arc(s1.x, s1.y, 9, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(21, 122, 94, 0.22)';
+              ctx.fill();
+              ctx.strokeStyle = '#157a5e';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+              const g = meA ? meA.describeTwoPointsGeometry({ gx: inter.startGx, gy: inter.startGy }, inter.targetSnap) : null;
+              const prefix = state.keyHold?.shift ? '整条直线 · ' : '';
+              const txt = g
+                ? `${prefix}${g.equation} · 长 ${g.exactDist}${state.keyHold?.shift ? '' : '（按 Shift 延展）'}`
+                : `${prefix}松手连线`;
+              drawBadgeA(s1.x, s1.y, txt);
+            } else {
+              drawBadgeA(s1.x, s1.y, '拖向另一点或整点松手连线（Shift 延展整线）', 'rgba(51, 65, 85, 0.88)');
+            }
+          }
+        } else if (inter.mode === 'move-point' && inter.targetSnap?.canvasPt) {
+          const dstC = inter.targetSnap.canvasPt;
+          const dstS = toStageA(dstC);
+          const ptsI = Array.isArray(shI.points) ? shI.points : [];
+          const segsI = Array.isArray(shI.segments) ? shI.segments : [];
+          const ptMapI = new Map(ptsI.map((p) => [p.id, p]));
+          ctx.strokeStyle = 'rgba(21, 122, 94, 0.72)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          for (let si = 0; si < segsI.length; si += 1) {
+            const sg = segsI[si];
+            if (!sg || (sg.fromId !== inter.startPointId && sg.toId !== inter.startPointId)) continue;
+            const otherId = sg.fromId === inter.startPointId ? sg.toId : sg.fromId;
+            const otherPt = ptMapI.get(otherId);
+            if (!otherPt) continue;
+            const otherC = engineA.axesMathToCanvas(shI, otherPt.gx, otherPt.gy);
+            const pair = sg.extendLine
+              ? (engineA.clipInfiniteLineToBox(dstC, otherC, shI.minX + 4, shI.minY + headI, shI.maxX - headI, shI.maxY - 4) || [dstC, otherC])
+              : [dstC, otherC];
+            const p0 = toStageA(pair[0]);
+            const p1 = toStageA(pair[1]);
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(dstS.x, dstS.y, 7.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(21, 122, 94, 0.25)';
+          ctx.fill();
+          ctx.strokeStyle = '#157a5e';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          drawBadgeA(dstS.x, dstS.y, `移至 ${formatAxesCoordPair(inter.targetSnap.gx, inter.targetSnap.gy, shI)}（Ctrl 自由微调）`);
+        }
+        ctx.restore();
+      }
+
+      // 框选白板公式选框预览
+      if (state.axesSnip?.dragging && state.axesSnip.startStage && state.axesSnip.curStage) {
+        const s0 = state.axesSnip.startStage;
+        const s1 = state.axesSnip.curStage;
+        const bx = Math.min(s0.x, s1.x);
+        const by = Math.min(s0.y, s1.y);
+        const bw = Math.abs(s1.x - s0.x);
+        const bh = Math.abs(s1.y - s0.y);
+        ctx.save();
+        ctx.fillStyle = 'rgba(21, 122, 94, 0.1)';
+        ctx.strokeStyle = '#157a5e';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([6, 4]);
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.setLineDash([]);
+        drawBadgeA(bx + bw / 2, by, '松手识别框内公式');
         ctx.restore();
       }
     }
@@ -13624,6 +15476,9 @@
         if (btn) applySnapPillAction(btn.dataset.snapAction);
       });
     }
+    if (typeof bindMathPanelEvents === 'function') {
+      bindMathPanelEvents();
+    }
     if (els.axesPrompt) {
       els.axesPrompt.addEventListener('pointerdown', (evt) => evt.stopPropagation());
       els.axesPrompt.addEventListener('contextmenu', (evt) => evt.preventDefault());
@@ -13790,10 +15645,39 @@
       emitCompanionEvent('close-popovers', {});
       hideAxesPrompt();
 
-      // 右键按下：命中规整图形/坐标系时截停画布平移，按住直接拖动图形位置，松手未拖则交由 contextmenu 弹出微调菜单
+      // 框选白板公式模式：左键拉框截取引出识别
+      if (state.axesSnip?.armed && evt.button === 0) {
+        const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        const stageRect = els.canvasStage?.getBoundingClientRect();
+        if (sp && stageRect && state.editor?.viewport && window.jsdraw?.Vec2) {
+          evt.stopPropagation();
+          evt.preventDefault();
+          const cp = state.editor.viewport.screenToCanvas(window.jsdraw.Vec2.of(sp.x, sp.y));
+          const stPt = { x: evt.clientX - stageRect.left, y: evt.clientY - stageRect.top };
+          state.axesSnip.dragging = true;
+          state.axesSnip.pointerId = evt.pointerId;
+          state.axesSnip.startStage = stPt;
+          state.axesSnip.curStage = stPt;
+          state.axesSnip.startCanvas = { x: cp.x, y: cp.y };
+          state.axesSnip.curCanvas = { x: cp.x, y: cp.y };
+          if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+          return;
+        }
+      }
+
+      // 右键按下：命中坐标系已落点时允许直接右键拖动挪点（松手未拖则弹菜单删此点）；否则命中规整图形/坐标系时截停画布平移
       if (evt.button === 2 && evt.pointerType !== 'pen') {
         rightClickDownPt = { x: evt.clientX, y: evt.clientY };
         const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        if (screenPt && typeof hitTestAxesInteractive === 'function') {
+          const ptHit = hitTestAxesInteractive(screenPt, { allowGrid: false, allowFeature: false, allowSegment: false });
+          if (ptHit && ptHit.kind === 'point') {
+            evt.stopPropagation();
+            evt.preventDefault();
+            beginAxesInteraction(evt, ptHit, 'move-point', { fromRight: true });
+            return;
+          }
+        }
         const hit = screenPt ? findSnappedShapeAtScreenPoint(screenPt) : null;
         if (hit) {
           evt.stopPropagation();
@@ -13828,6 +15712,24 @@
             evt.preventDefault();
             beginParametricHandleDrag(evt, paramHit.entry, paramHit.handle);
             return;
+          }
+          // 鼠标模式下坐标系整点落点、曲线特征点/交点落点、拖点连线与 Alt 挪点（笔写模式彻底屏蔽）
+          if (typeof isAxesMouseInteractionAllowed === 'function' && isAxesMouseInteractionAllowed(evt)) {
+            const axScreenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+            const axHit = axScreenPt
+              ? hitTestAxesInteractive(axScreenPt, { allowGrid: true, allowFeature: true, allowSegment: false })
+              : null;
+            if (axHit) {
+              evt.stopPropagation();
+              evt.preventDefault();
+              hideSnapPill();
+              if (axHit.kind === 'point') {
+                beginAxesInteraction(evt, axHit, evt.altKey ? 'move-point' : 'connect', { fromRight: false });
+              } else {
+                beginAxesInteraction(evt, axHit, 'click-point', { fromRight: false });
+              }
+              return;
+            }
           }
         }
         const movable = evt.button === 0 ? getActiveMovableShapeEntry() : null;
@@ -13917,7 +15819,23 @@
       const stageRect = els.canvasStage.getBoundingClientRect();
       const screenPt = { x: evt.clientX - hitRect.left, y: evt.clientY - hitRect.top };
       const anchorScreen = { x: evt.clientX - stageRect.left, y: evt.clientY - stageRect.top };
-      const hit = findSnappedShapeAtScreenPoint(screenPt);
+      let hit = findSnappedShapeAtScreenPoint(screenPt);
+      let axesHitMeta = null;
+      if (typeof hitTestAxesInteractive === 'function') {
+        const axHit = hitTestAxesInteractive(screenPt, { allowGrid: false, allowFeature: false, allowSegment: true });
+        if (axHit && (axHit.kind === 'point' || axHit.kind === 'segment')) {
+          hit = axHit.entry;
+          axesHitMeta = {
+            entryId: axHit.entry.element?.getId?.() || '',
+            pointId: axHit.kind === 'point' ? axHit.point.id : null,
+            segmentId: axHit.kind === 'segment' ? axHit.segment.id : null,
+          };
+        }
+      }
+      if (!hit && typeof findAxesContainingScreenPoint === 'function') {
+        hit = findAxesContainingScreenPoint(screenPt);
+      }
+      state.axesContextTarget = axesHitMeta;
       if (hit) {
         evt.stopPropagation();
         closeToolPopover();
@@ -14000,13 +15918,63 @@
         if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
           setShapeMoveHover(moveHover);
         }
+        // 鼠标模式下坐标系整点/特征点/落点/连线悬停提示（数位笔模式彻底屏蔽）
+        let nextAxesHover = null;
+        if (!paramHover && !moveHover && screenPt && typeof isAxesMouseInteractionAllowed === 'function' && isAxesMouseInteractionAllowed(evt)) {
+          nextAxesHover = hitTestAxesInteractive(screenPt, { allowGrid: true, allowFeature: true, allowSegment: true });
+        }
+        const prevH = state.axesHover;
+        const hoverChanged = Boolean(prevH) !== Boolean(nextAxesHover)
+          || (prevH && nextAxesHover && (
+            prevH.kind !== nextAxesHover.kind
+            || prevH.entry !== nextAxesHover.entry
+            || prevH.gx !== nextAxesHover.gx
+            || prevH.gy !== nextAxesHover.gy
+            || prevH.point?.id !== nextAxesHover.point?.id
+            || prevH.segment?.id !== nextAxesHover.segment?.id
+          ));
+        if (hoverChanged) {
+          state.axesHover = nextAxesHover;
+          els.canvasStage?.classList.toggle(
+            'is-axes-interactive-hover',
+            Boolean(nextAxesHover && (nextAxesHover.kind === 'grid' || nextAxesHover.kind === 'feature' || nextAxesHover.kind === 'point')),
+          );
+          if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+        }
       }
       if (!state.activePenRawMove || !els.canvasStage) return;
       const rect = state.stagePointerRect || els.canvasStage.getBoundingClientRect();
       state.activePenRawMove({ x: evt.clientX - rect.left, y: evt.clientY - rect.top });
     }, { passive: true });
 
+    els.canvasHost.addEventListener('pointerleave', () => {
+      if (state.axesHover) {
+        state.axesHover = null;
+        els.canvasStage?.classList.remove('is-axes-interactive-hover');
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
+    });
+
     window.addEventListener('pointermove', (evt) => {
+      if (state.axesSnip?.dragging && evt.pointerId === state.axesSnip.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        const stageRect = els.canvasStage?.getBoundingClientRect();
+        if (sp && stageRect && state.editor?.viewport && window.jsdraw?.Vec2) {
+          const cp = state.editor.viewport.screenToCanvas(window.jsdraw.Vec2.of(sp.x, sp.y));
+          state.axesSnip.curStage = { x: evt.clientX - stageRect.left, y: evt.clientY - stageRect.top };
+          state.axesSnip.curCanvas = { x: cp.x, y: cp.y };
+          if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+        }
+        return;
+      }
+      if (state.axesInteraction?.active && evt.pointerId === state.axesInteraction.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        updateAxesInteraction(evt);
+        return;
+      }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
         evt.preventDefault();
         evt.stopPropagation();
@@ -14067,6 +16035,12 @@
       state.isStrokeActive = false;
       state.stagePointerRect = null;
       state.selectClickDown = null;
+      if (state.axesSnip?.dragging && evt.pointerId === state.axesSnip.pointerId) {
+        cancelAxesFormulaSnip();
+      }
+      if (state.axesInteraction?.active && evt.pointerId === state.axesInteraction.pointerId) {
+        cancelAxesInteraction();
+      }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
         cancelCardFigDrag();
       }
@@ -14097,6 +16071,17 @@
       if (hadPendingPenSwitch) {
         // 延后到当前抬笔事件被 js-draw 完成提交后再切换笔，保证这一笔完整使用原来的笔
         setTimeout(() => flushPendingPenCycle(), 0);
+      }
+      if (state.axesSnip?.dragging && evt.pointerId === state.axesSnip.pointerId) {
+        finishAxesFormulaSnip();
+        return;
+      }
+      if (state.axesInteraction?.active && evt.pointerId === state.axesInteraction.pointerId) {
+        if (state.axesInteraction.moved && state.axesInteraction.fromRight) {
+          rightClickDownPt = null;
+        }
+        finishAxesInteraction(evt);
+        return;
       }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
         const drag = state.cardFigDrag;
@@ -14375,7 +16360,10 @@
 
     document.addEventListener('keydown', (evt) => {
       if (evt.isComposing || evt.keyCode === 229) return;
-      if (evt.key === 'Shift') state.keyHold.shift = true;
+      if (evt.key === 'Shift') {
+        state.keyHold.shift = true;
+        if (state.axesInteraction?.active && typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
       if (evt.key === 'Alt') state.keyHold.alt = true;
       if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 's') {
         evt.preventDefault();
@@ -14399,6 +16387,9 @@
         clearCanvasImageOverlay();
         hideAxesPrompt();
         hideSnapPill();
+        if (typeof cancelAxesFormulaSnip === 'function') cancelAxesFormulaSnip();
+        if (typeof cancelAxesInteraction === 'function') cancelAxesInteraction();
+        if (typeof closeMathPanel === 'function') closeMathPanel();
         closeAidsMenu();
         emitCompanionEvent('escape', {});
         if (!els.exportMenu.hidden) {
@@ -14589,7 +16580,10 @@
     }, true);
 
     document.addEventListener('keyup', (evt) => {
-      if (evt.key === 'Shift') state.keyHold.shift = false;
+      if (evt.key === 'Shift') {
+        state.keyHold.shift = false;
+        if (state.axesInteraction?.active && typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
       if (evt.key === 'Alt') state.keyHold.alt = false;
       const lower = evt.key === ' ' ? ' ' : evt.key.toLowerCase();
       if (state.keyHold.holdKey && lower === state.keyHold.holdKey) {
@@ -14738,6 +16732,33 @@
     els.snapPill = $('wbSnapPill');
     els.snapPillLabel = $('wbSnapPillLabel');
     els.axesPrompt = $('wbAxesPrompt');
+    els.snipBanner = $('wbSnipBanner');
+    els.snipCancelBtn = $('wbSnipCancelBtn');
+    els.mathPanel = $('wbMathPanel');
+    els.mathScaleBadge = $('wbMathScaleBadge');
+    els.mathSnipBtn = $('wbMathSnipBtn');
+    els.mathCloseBtn = $('wbMathCloseBtn');
+    els.mathInkPane = $('wbMathInkPane');
+    els.mathInkCanvas = $('wbMathInkCanvas');
+    els.mathInkPlaceholder = $('wbMathInkPlaceholder');
+    els.mathInkUndoBtn = $('wbMathInkUndoBtn');
+    els.mathInkClearBtn = $('wbMathInkClearBtn');
+    els.mathRecognizeBtn = $('wbMathRecognizeBtn');
+    els.mathRecStatus = $('wbMathRecStatus');
+    els.mathKeypad = $('wbMathKeypad');
+    els.mathExprInput = $('wbMathExprInput');
+    els.mathKatexPreview = $('wbMathKatexPreview');
+    els.mathParseHint = $('wbMathParseHint');
+    els.mathColors = $('wbMathColors');
+    els.mathDashedBtn = $('wbMathDashedBtn');
+    els.mathPlotBtn = $('wbMathPlotBtn');
+    els.mathObjectsBox = $('wbMathObjectsBox');
+    els.mathGraphListWrap = $('wbMathGraphListWrap');
+    els.mathGraphList = $('wbMathGraphList');
+    els.mathClearGraphsBtn = $('wbMathClearGraphsBtn');
+    els.mathPointListWrap = $('wbMathPointListWrap');
+    els.mathPointList = $('wbMathPointList');
+    els.mathClearPointsBtn = $('wbMathClearPointsBtn');
     els.lassoBar = $('wbLassoBar');
     els.lassoExtSlot = $('wbLassoExtSlot');
     els.cardFigHandle = $('wbCardFigHandle');
