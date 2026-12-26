@@ -47,7 +47,7 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=9">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
-  <link rel="stylesheet" href="/whiteboard.css?v=10">
+  <link rel="stylesheet" href="/whiteboard.css?v=11">
   <script defer src="/static/plugins.js?v=3"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
@@ -353,16 +353,13 @@
 
             <span class="wb-divider" aria-hidden="true"></span>
 
-            <!-- 讲课教具与工具二级收纳（保持顶栏清爽，快捷键 L/I/R/M/X 仍随时直达） -->
+            <!-- 讲课教具与工具二级收纳下拉按钮（保持顶栏清爽，快捷键 L/I/R/M/X 仍随时直达） -->
             <div id="wbAidsMenuWrap" class="wb-aids-wrap">
-              <button id="wbAidsMenuBtn" type="button" class="wb-tool-btn wb-aids-btn" aria-expanded="false" aria-haspopup="menu" aria-controls="wbAidsPopover" data-tip="讲课教具与工具 · 激光笔(L) / 插空(I) / 直尺(R) / 遮罩帘(M) / 插图" aria-label="讲课教具与更多工具">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/>
-                  <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/>
-                  <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/>
-                  <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>
-                </svg>
+              <button id="wbAidsMenuBtn" type="button" class="wb-tool-btn wb-aids-btn" aria-expanded="false" aria-haspopup="menu" aria-controls="wbAidsPopover" data-tip="更多工具与教具 · 激光笔(L) / 插空(I) / 直尺(R) / 遮罩帘(M) / 插图" aria-label="展开更多工具与教具">
                 <span id="wbAidsActiveDot" class="wb-aids-active-dot" aria-hidden="true" hidden></span>
+                <svg class="wb-aids-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6.5 9.5 12 15l5.5-5.5"/>
+                </svg>
               </button>
               <div id="wbAidsPopover" class="wb-aids-popover" role="menu" aria-label="讲课教具与工具" hidden>
                 <div class="wb-aids-heading">讲课教具</div>

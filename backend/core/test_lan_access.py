@@ -867,6 +867,7 @@ class LanGatewayTests(LanStateTestCase, TestCase):
             "/whiteboard-monitor.js",
             "/whiteboard-monitor.css",
             "/static/companion-plugin-settings.js",
+            "/static/companion-plugin-settings.css",
             "/whiteboard-companion-ui.js",
             "/whiteboard-companion-ui.css",
             "/whiteboard/avatars/gentle.webp",

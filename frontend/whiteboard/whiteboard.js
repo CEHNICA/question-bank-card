@@ -1649,7 +1649,10 @@
       || state.ruler?.visible
       || state.curtain?.visible,
     );
-    if (els.aidsMenuBtn) els.aidsMenuBtn.classList.toggle('has-active-aid', active);
+    if (els.aidsMenuBtn) {
+      els.aidsMenuBtn.classList.toggle('has-active-aid', active);
+      els.aidsMenuBtn.classList.toggle('has-active-laser', state.activeTool === 'laser');
+    }
     if (els.aidsActiveDot) els.aidsActiveDot.hidden = !active;
   }
 
