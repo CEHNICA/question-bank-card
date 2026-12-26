@@ -392,3 +392,45 @@ class PluginSystemTests(TestCase):
                 plugins._replace_dir_with_retry(src, dst, runtime_root=dst, retries=5, delay=0.01)
             self.assertEqual(attempts["n"], 3)
             self.assertTrue((dst / "ok.txt").is_file())
+
+    def test_companion_settings_assets_proxy_and_graceful_fallback(self) -> None:
+        with override_settings(DATA_ROOT=self.data_root, PLUGINS_ROOT=self.plugins_root):
+            with mock.patch.object(plugins, "_sibling_companion_repo", return_value=None):
+                # 1) 未安装/未启动 Sidecar 时返回开源优雅降级桩（带 __stub 标记）
+                js_resp = self.client.get("/static/companion-plugin-settings.js")
+                self.assertEqual(js_resp.status_code, 200)
+                self.assertIn("javascript", js_resp["Content-Type"])
+                self.assertIn(b"__stub: true", js_resp.content)
+                css_resp = self.client.get("/static/companion-plugin-settings.css")
+                self.assertEqual(css_resp.status_code, 200)
+                self.assertIn("text/css", css_resp["Content-Type"])
+
+                # 2) 旧版 Sidecar 返回 404 时同样回退为优雅降级桩，不报错
+                companion_client.set_override_endpoint("http://127.0.0.1:49999", "tok")
+                with mock.patch.object(
+                    companion_client,
+                    "request_bytes",
+                    return_value=(404, b'{"ok":false}', "application/json", "no-store"),
+                ):
+                    legacy_js = self.client.get("/static/companion-plugin-settings.js")
+                    self.assertEqual(legacy_js.status_code, 200)
+                    self.assertIn(b"__stub: true", legacy_js.content)
+
+                # 3) 新版 Sidecar 返回 200 时原样透传闭源插件提供的设置脚本与样式
+                with mock.patch.object(
+                    companion_client,
+                    "request_bytes",
+                    return_value=(200, b"/* proprietary-settings-js */", "application/javascript; charset=utf-8", "no-cache"),
+                ):
+                    live_js = self.client.get("/static/companion-plugin-settings.js")
+                    self.assertEqual(live_js.status_code, 200)
+                    self.assertEqual(live_js.content, b"/* proprietary-settings-js */")
+                with mock.patch.object(
+                    companion_client,
+                    "request_bytes",
+                    return_value=(200, b".tug-companion-settings-root{}", "text/css; charset=utf-8", "no-cache"),
+                ):
+                    live_css = self.client.get("/static/companion-plugin-settings.css")
+                    self.assertEqual(live_css.status_code, 200)
+                    self.assertEqual(live_css.content, b".tug-companion-settings-root{}")
+

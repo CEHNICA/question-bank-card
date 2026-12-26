@@ -138,6 +138,112 @@ _FALLBACK_STICKERS_JS_STUB = """/* Open-source graceful no-op stub when propriet
 })(typeof window !== 'undefined' ? window : globalThis);
 """
 
+_FALLBACK_COMPANION_SETTINGS_CSS_STUB = "/* Companion plugin settings styles are provided by tiyouju-companion. */\n"
+
+_FALLBACK_COMPANION_SETTINGS_JS_STUB = """/* Open-source graceful fallback stub when proprietary Companion Sidecar is not installed or outdated. */
+((root) => {
+  'use strict';
+  function openUpgradeNotice() {
+    if (typeof document === 'undefined') return;
+    const id = 'companionPluginSettingsFallbackDialog';
+    let dlg = document.getElementById(id);
+    if (!dlg) {
+      dlg = document.createElement('dialog');
+      dlg.id = id;
+      dlg.className = 'tug-plugin-dialog';
+      dlg.style.width = 'min(520px, calc(100vw - 28px))';
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg && typeof dlg.close === 'function') dlg.close();
+      });
+      document.body.append(dlg);
+    }
+    const pluginsApi = root && root.TugPlugins;
+    const isEnabled = Boolean(pluginsApi && typeof pluginsApi.isEnabled === 'function' && pluginsApi.isEnabled('tiyouju-companion'));
+    const head = document.createElement('header');
+    head.className = 'tug-plugin-dialog-head';
+    const tw = document.createElement('div');
+    tw.className = 'tug-plugin-dialog-title-wrap';
+    const title = document.createElement('h2');
+    title.className = 'tug-plugin-dialog-title';
+    title.textContent = '白板伴学助手设置';
+    tw.append(title);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'tug-plugin-dialog-close';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => {
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
+    });
+    head.append(tw, closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'tug-plugin-dialog-body';
+    const msg = document.createElement('p');
+    msg.className = 'tug-plugin-summary';
+    msg.textContent = isEnabled
+      ? '当前本机伴学插件尚未内置独立设置界面（或 Sidecar 正在启动中）。请先升级「白板伴学助手」插件至最新版后重新打开。'
+      : '请先在「设置 → 扩展」安装并启用「白板伴学助手」插件，再打开其专属设置。';
+    body.append(msg);
+
+    const actions = document.createElement('div');
+    actions.className = 'tug-plugin-actions';
+    if (isEnabled && pluginsApi && typeof pluginsApi.updatePluginOnline === 'function') {
+      const updateBtn = document.createElement('button');
+      updateBtn.type = 'button';
+      updateBtn.className = 'button primary';
+      updateBtn.textContent = '检查并更新伴学插件';
+      updateBtn.addEventListener('click', async () => {
+        updateBtn.disabled = true;
+        updateBtn.textContent = '正在更新伴学插件…';
+        try {
+          await pluginsApi.updatePluginOnline('tiyouju-companion', '白板伴学助手');
+          if (typeof dlg.close === 'function') dlg.close();
+          if (typeof pluginsApi.openCompanionSettings === 'function') {
+            await pluginsApi.openCompanionSettings({ forceReload: true });
+          }
+        } catch (err) {
+          msg.textContent = (err && err.message) || '在线更新失败，请前往「设置 → 扩展」手动更新。';
+          updateBtn.disabled = false;
+          updateBtn.textContent = '重试更新';
+        }
+      });
+      actions.append(updateBtn);
+    } else {
+      const link = document.createElement('a');
+      link.className = 'button primary';
+      link.href = '/settings#plugins';
+      link.textContent = '前往扩展中心';
+      actions.append(link);
+    }
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'button';
+    okBtn.textContent = '关闭';
+    okBtn.addEventListener('click', () => {
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
+    });
+    actions.append(okBtn);
+    body.append(actions);
+
+    dlg.replaceChildren(head, body);
+    if (typeof dlg.showModal === 'function') {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute('open', 'open');
+    }
+  }
+  const api = Object.freeze({
+    __stub: true,
+    openModal: openUpgradeNotice,
+    closeModal: () => {},
+    mount: () => {},
+  });
+  if (root && typeof root === 'object') root.CompanionPluginSettings = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+"""
+
 
 class SidecarUnavailableError(RuntimeError):
     def __init__(self, message: str = "未安装或未启动独立伴学引擎模块。", *, status: int = 503) -> None:
@@ -376,6 +482,10 @@ def unavailable_js_stub(asset_name: str) -> tuple[bytes, str] | None:
         return _FALLBACK_COMPANION_JS_STUB.encode("utf-8"), "application/javascript; charset=utf-8"
     if asset_name == "whiteboard-stickers.js":
         return _FALLBACK_STICKERS_JS_STUB.encode("utf-8"), "application/javascript; charset=utf-8"
+    if asset_name == "companion-plugin-settings.js":
+        return _FALLBACK_COMPANION_SETTINGS_JS_STUB.encode("utf-8"), "application/javascript; charset=utf-8"
+    if asset_name == "companion-plugin-settings.css":
+        return _FALLBACK_COMPANION_SETTINGS_CSS_STUB.encode("utf-8"), "text/css; charset=utf-8"
     return None
 
 

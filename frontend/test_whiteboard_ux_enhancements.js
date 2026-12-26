@@ -93,9 +93,8 @@ test("#124: companion quote UI, Esc clear, payload passthrough, and scroll-to-hi
   assert.match(js, /quoteBtn\.textContent = '引用'/);
 });
 
-test("companion style sync: warm stone + graphite tokens and unified 24x24 / 1.75px SVGs across sidebar and settings", () => {
+test("companion style sync: warm stone + graphite tokens and unified 24x24 / 1.75px SVGs across sidebar and host plugin dialog", () => {
   const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
-  const settingsJs = fs.readFileSync(path.join(__dirname, "companion-plugin-settings.js"), "utf8");
 
   // 1. 白板右侧伴学栏移除高饱和橙/绿渐变底纹，用户气泡使用深石墨灰
   assert.doesNotMatch(css, /rgba\(255,\s*148,\s*66/, "伴学侧栏不应保留高饱和橙色径向渐变");
@@ -117,14 +116,13 @@ test("companion style sync: warm stone + graphite tokens and unified 24x24 / 1.7
     assert.match(svg, /stroke-width="1\.75"/, `伴学侧栏 SVG 需统一 stroke-width=1.75: ${svg.slice(0, 80)}`);
   }
 
-  // 3. 伴学插件独立设置弹窗同步暖灰纸感 + 石墨灰，且 7 枚功能图标统一 24x24 / 1.75px
+  // 3. 开源宿主插件弹窗保持暖灰纸感 + 石墨灰，且伴学设置脚本已剥离至闭源插件仓
   assert.match(pluginsCss, /--comp-paper:\s*#f7f6f2;/i);
   assert.match(pluginsCss, /--comp-pine:\s*#26313b;/i);
-  assert.doesNotMatch(pluginsCss, /#0e7c5c|#095f46/i, "伴学设置弹窗不应残留旧冷薄荷绿硬编码");
-  for (const iconKey of ["brain", "key", "usage", "memory", "stickers", "chevron", "close"]) {
-    const m = settingsJs.match(new RegExp(`\\b${iconKey}:\\s*'(<svg[\\s\\S]*?<\\/svg>)'`));
-    assert.ok(m, `companion-plugin-settings.js 缺少 SECTION_ICONS.${iconKey}`);
-    assert.match(m[1], /viewBox="0 0 24 24"/, `SECTION_ICONS.${iconKey} 需统一 24x24`);
-    assert.match(m[1], /stroke-width="1\.75"/, `SECTION_ICONS.${iconKey} 需统一 stroke-width=1.75`);
-  }
+  assert.doesNotMatch(pluginsCss, /#0e7c5c|#095f46/i, "宿主插件弹窗不应残留旧冷薄荷绿硬编码");
+  assert.equal(
+    fs.existsSync(path.join(__dirname, "companion-plugin-settings.js")),
+    false,
+    "companion-plugin-settings.js 应已剥离迁入闭源侧车仓"
+  );
 });

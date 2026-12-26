@@ -9,7 +9,6 @@ const vm = require("node:vm");
 const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
 const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
 const apiJs = fs.readFileSync(path.join(__dirname, "api-settings.js"), "utf8");
-const compSettingsJs = fs.readFileSync(path.join(__dirname, "companion-plugin-settings.js"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 
 // 1. 白板页顶部提供快脑 / 慢脑选择入口与弹层，并直达 API 密钥管理
@@ -253,23 +252,12 @@ class FakeElement {
   assert.equal(moreDetails.open, true, "clicking jump button expands more-credentials details");
   assert.equal(byId.get("apiKeyInput-gemini").focused, true, "clicking jump button focuses target provider key input");
 
-  // Companion plugin settings hosts fast-brain, persona, optional override key, memory & stickers
-  sandbox.window.dispatchEvent = () => {};
-  vm.runInNewContext(compSettingsJs, sandbox);
-  sandbox.window.CompanionPluginSettings.mount(host);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.ok(byId.get("companionPluginBrainPanel"), "companion plugin settings renders brain/persona card");
-  assert.ok(byId.get("companionOverrideKeyPanel"), "companion plugin settings renders optional override key card");
-  assert.ok(byId.get("apiCompanionMemoryPanel"), "companion plugin settings renders memory card");
-  assert.equal(byId.get("apiCompanionStickerPanel"), undefined, "companion plugin settings hides sticker card when stickers are disabled");
-
-  const applyFastBtn = byId.get("apiFastApplyBtn");
-  assert.ok(applyFastBtn && !applyFastBtn.disabled, "companion plugin settings provides save button");
-  await applyFastBtn.trigger("click");
-  await new Promise((r) => setTimeout(r, 20));
-  const putCall = calls.find((c) => c.url === "/api/whiteboards/companion/settings" && c.method === "PUT");
-  assert.ok(putCall, "saving companion settings sends PUT /api/whiteboards/companion/settings");
-  assert.match(byId.get("apiFastStatus")?.textContent || "", /已保存/, "companion plugin settings shows confirmation status");
+  // 伴学插件独立设置已彻底剥离至闭源插件仓，由宿主按需代理加载
+  assert.equal(
+    fs.existsSync(path.join(__dirname, "companion-plugin-settings.js")),
+    false,
+    "开源主仓不应再内置 companion-plugin-settings.js"
+  );
 
   console.log("API nav & dual-brain picker checks: OK");
 })();

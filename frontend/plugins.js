@@ -15,7 +15,70 @@
     statusTone: "",
     infoDialog: null,
     wbSettingsDialog: null,
+    companionSettingsLoadPromise: null,
   };
+
+  function invalidateCompanionAssetCache() {
+    state.companionSettingsLoadPromise = null;
+  }
+
+  function loadStylesheetOnce(id, href, { forceReload = false } = {}) {
+    if (typeof document === "undefined") return;
+    let link = document.getElementById(id);
+    if (link && !forceReload) return;
+    if (!link) {
+      link = document.createElement("link");
+      link.id = id;
+      link.rel = "stylesheet";
+      document.head.append(link);
+    }
+    link.href = href;
+  }
+
+  function loadScriptDynamic(src) {
+    return new Promise((resolve) => {
+      if (typeof document === "undefined") {
+        resolve(false);
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = src;
+      script.async = true;
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.head.append(script);
+    });
+  }
+
+  function ensureCompanionSettingsLoaded({ forceReload = false } = {}) {
+    const existing = typeof window !== "undefined" ? window.CompanionPluginSettings : null;
+    if (!forceReload && existing && !existing.__stub && typeof existing.openModal === "function") {
+      return Promise.resolve(existing);
+    }
+    if (!forceReload && state.companionSettingsLoadPromise) {
+      return state.companionSettingsLoadPromise;
+    }
+    const bust = Date.now();
+    const task = (async () => {
+      loadStylesheetOnce("tugCompanionSettingsCss", `/static/companion-plugin-settings.css?v=${bust}`, {
+        forceReload: true,
+      });
+      if (
+        typeof window !== "undefined" &&
+        (!window.WhiteboardStickers || !Array.isArray(window.WhiteboardStickers.STICKER_ORDER) || !window.WhiteboardStickers.STICKER_ORDER.length)
+      ) {
+        await loadScriptDynamic(`/static/whiteboard-stickers.js?v=${bust}`);
+      }
+      await loadScriptDynamic(`/static/companion-plugin-settings.js?v=${bust}`);
+      const loaded = typeof window !== "undefined" ? window.CompanionPluginSettings || null : null;
+      if (!loaded || loaded.__stub) {
+        state.companionSettingsLoadPromise = null;
+      }
+      return loaded;
+    })();
+    state.companionSettingsLoadPromise = task;
+    return task;
+  }
 
   function createEl(tag, className, text) {
     const el = document.createElement(tag);
@@ -189,6 +252,7 @@
       const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/install`, {
         method: "POST",
       });
+      if (pluginId === "tiyouju-companion") invalidateCompanionAssetCache();
       await refreshAll();
       state.statusText = `${res.plugin?.name || pluginId} 已安装并启用`;
       state.statusTone = "is-success";
@@ -302,6 +366,7 @@
         method: "POST",
       });
       delete state.updateInfoById[pluginId];
+      if (pluginId === "tiyouju-companion") invalidateCompanionAssetCache();
       await refreshAll();
       const verLabel = res.version || res.plugin?.version || "";
       state.statusText = `${res.plugin?.name || pluginName || pluginId} 已更新至${verLabel ? ` v${verLabel}` : "最新版"}（用户数据已保留）`;
@@ -1101,7 +1166,9 @@
     uninstallPlugin,
     dismissPrompt,
     renderDiscoveryPrompt,
-    openCompanionSettings: () => window.CompanionPluginSettings?.openModal?.(),
+    ensureCompanionSettingsLoaded,
+    openCompanionSettings: (opts) =>
+      ensureCompanionSettingsLoaded(opts || {}).then((mod) => mod?.openModal?.()),
     openWhiteboardSettings: (plugin) => openWhiteboardSettingsDialog(plugin || { id: "tiyouju-whiteboard" }),
   };
 })();

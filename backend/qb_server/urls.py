@@ -190,7 +190,11 @@ urlpatterns = [
     path("static/plugins.js", views._frontend("plugins.js", "application/javascript; charset=utf-8")),
     path(
         "static/companion-plugin-settings.js",
-        views._frontend("companion-plugin-settings.js", "application/javascript; charset=utf-8"),
+        library_whiteboard.companion_asset_view("companion-plugin-settings.js"),
+    ),
+    path(
+        "static/companion-plugin-settings.css",
+        library_whiteboard.companion_asset_view("companion-plugin-settings.css"),
     ),
     path("static/plugins.css", views._frontend("plugins.css", "text/css; charset=utf-8")),
     path("static/feedback.js", views._frontend("feedback.js", "application/javascript; charset=utf-8")),
