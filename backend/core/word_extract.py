@@ -1824,6 +1824,86 @@ def _norm_letter(raw: str) -> str:
     return ch
 
 
+def _option_token_hits(text: str) -> list[tuple[int, int, str]]:
+    """Option-like tokens outside $...$ math spans: ``A.``, ``B、``, ``(C)`` etc."""
+    hits: list[tuple[int, int, str]] = []
+    for m in _OPTION_TOKEN_RE.finditer(text):
+        prefix_dollars = len(re.findall(r"(?<!\\)\$", text[: m.start()]))
+        if prefix_dollars % 2 == 1:
+            continue
+        hits.append((m.start(), m.end(), _norm_letter(m.group(1))))
+    return hits
+
+
+def _option_a_has_value(q_blocks: list[dict[str, Any]], first_tok: tuple, next_tok: tuple) -> bool:
+    """Whether option A has real text/image content before option B starts.
+
+    Rejects geometry prose such as ``点 A. B 两点`` where the ``A.`` and ``B``
+    tokens sit back-to-back with nothing in between.
+    """
+    first_b_idx, _first_h_idx, _first_st, first_ed, _first_letter = first_tok
+    next_b_idx, _next_h_idx, next_st, _next_ed, _next_letter = next_tok
+    first_text = str(q_blocks[first_b_idx].get("text") or "")
+    if first_b_idx == next_b_idx:
+        return bool(first_text[first_ed:next_st].strip()) or bool(q_blocks[first_b_idx].get("images"))
+    if first_text[first_ed:].strip() or q_blocks[first_b_idx].get("images"):
+        return True
+    for block in q_blocks[first_b_idx + 1 : next_b_idx]:
+        if block.get("images") or block.get("is_table") or str(block.get("text") or "").strip():
+            return True
+    next_text = str(q_blocks[next_b_idx].get("text") or "")
+    return bool(next_text[:next_st].strip())
+
+
+def _find_text_option_start(
+    q_blocks: list[dict[str, Any]], block_hits: list[list[tuple[int, int, str]] | None]
+) -> tuple[int, int] | None:
+    """Find the confirmed A marker that begins a real text option list.
+
+    A single ``A.`` inside stem prose (``点 A.`` / ``点 A. B 两点``) must not
+    start option A.  Prefer the latest A that is followed by a consecutive
+    A→B→… chain with real A content; earlier A tokens stay in the stem.
+    """
+    tokens: list[tuple[int, int, int, int, str]] = []
+    for b_idx, hits in enumerate(block_hits):
+        if not hits:
+            continue
+        for h_idx, (st, ed, letter) in enumerate(hits):
+            tokens.append((b_idx, h_idx, st, ed, letter))
+    if len(tokens) < 2:
+        return None
+
+    best: tuple[int, int] | None = None
+    for idx, tok in enumerate(tokens):
+        if tok[4] != "A":
+            continue
+        expected = ord("B")
+        confirmed_b = False
+        for other in tokens[idx + 1 :]:
+            letter = other[4]
+            if letter == "A":
+                if not _option_a_has_value(q_blocks, tok, other):
+                    break
+                # An A. inside option A's own text (e.g. "点 A. 在…") is content, not a new option label.
+                continue
+            if ord(letter) != expected:
+                if letter in "ABCDEFGH":
+                    break
+                continue
+            if not confirmed_b:
+                if not _option_a_has_value(q_blocks, tok, other):
+                    break
+                confirmed_b = True
+                expected += 1
+            else:
+                expected += 1
+            if expected > ord("H"):
+                break
+        if confirmed_b:
+            best = (tok[0], tok[1])
+    return best
+
+
 def _extract_stem_and_options(q_blocks: list[dict[str, Any]]) -> tuple[str, dict[str, str], list[dict[str, Any]]]:
     """Split question blocks into (stem, options_dict, bound_figures_with_slot)."""
     stem_lines: list[str] = []
@@ -1831,7 +1911,23 @@ def _extract_stem_and_options(q_blocks: list[dict[str, Any]]) -> tuple[str, dict
     figures: list[dict[str, Any]] = []
     current_opt: str | None = None
 
-    for block in q_blocks:
+    option_table_idx = next(
+        (
+            idx
+            for idx, block in enumerate(q_blocks)
+            if isinstance(block.get("option_cells"), dict) and block.get("option_cells")
+        ),
+        None,
+    )
+    block_hits: list[list[tuple[int, int, str]] | None] = [
+        None
+        if block.get("is_table") or (isinstance(block.get("option_cells"), dict) and block.get("option_cells"))
+        else _option_token_hits(str(block.get("text") or ""))
+        for block in q_blocks
+    ]
+    text_option_start = None if option_table_idx is not None else _find_text_option_start(q_blocks, block_hits)
+
+    for b_idx, block in enumerate(q_blocks):
         opt_cells = block.get("option_cells")
         if isinstance(opt_cells, dict) and opt_cells:
             for letter, spec in opt_cells.items():
@@ -1855,14 +1951,20 @@ def _extract_stem_and_options(q_blocks: list[dict[str, Any]]) -> tuple[str, dict
                     figures.append({"slot": "stem", **img})
             continue
 
-        # Check for option markers A. / B. / C. / D. in non-math segments of this paragraph
-        hits = []
-        for m in _OPTION_TOKEN_RE.finditer(text):
-            # Ignore matches inside $...$ math spans
-            prefix_dollars = len(re.findall(r"(?<!\\)\$", text[: m.start()]))
-            if prefix_dollars % 2 == 1:
-                continue
-            hits.append((m.start(), m.end(), _norm_letter(m.group(1))))
+        # Only use option markers from the confirmed option start onward.
+        # A stray ``A.`` in stem prose (e.g. ``点 A. B 两点``) stays in the stem.
+        if option_table_idx is not None:
+            hits = list(block_hits[b_idx] or []) if b_idx > option_table_idx else []
+        elif text_option_start is None:
+            hits = []
+        else:
+            start_b, start_h = text_option_start
+            if b_idx < start_b:
+                hits = []
+            elif b_idx == start_b:
+                hits = list((block_hits[b_idx] or [])[start_h:])
+            else:
+                hits = list(block_hits[b_idx] or [])
 
         # Validate monotonic option progression (e.g. starts at A if no options yet, or continues next letter)
         valid_hits: list[tuple[int, int, str]] = []
