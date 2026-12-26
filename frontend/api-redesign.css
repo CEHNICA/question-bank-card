@@ -1702,30 +1702,110 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 
 /* 更新安装确认：下载完成不自动安装，确认前提示正在使用题库的 AI 助手进程 */
 dialog.qb-update-confirm {
-  width: min(488px, calc(100vw - 32px));
+  width: min(500px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   overflow-y: auto;
-  border: 1px solid #d9e5df;
-  border-radius: 18px;
-  padding: 26px 26px 22px;
-  background: #ffffff;
-  color: #0f172a;
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);
+  border: 1px solid rgba(4, 120, 87, 0.16);
+  border-radius: 20px;
+  padding: 28px 28px 24px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfdfc 100%);
+  color: #17211d;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.06);
 }
-dialog.qb-update-confirm::backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(2px); }
-dialog.qb-update-confirm h2 { margin: 0 0 10px; font-size: 20px; line-height: 1.35; font-weight: 700; color: #0f172a; }
-.qb-update-confirm-lead { margin: 0 0 14px; font-size: 13.5px; line-height: 1.7; color: #475569; }
-.qb-update-confirm-warn { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #ecd3a2; border-radius: 12px; background: #fbf3e2; color: #704208; }
-.qb-update-confirm-warn strong { display: block; margin-bottom: 5px; font-size: 13.5px; font-weight: 700; color: #93590b; }
-.qb-update-confirm-warn p { margin: 0; font-size: 12.5px; line-height: 1.65; color: #7a4a0c; }
-.qb-update-confirm-ack { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 16px; padding: 10px 12px; border: 1px solid #d9e5df; border-radius: 10px; background: #f8fafc; font-size: 13px; line-height: 1.5; color: #334155; cursor: pointer; }
+dialog.qb-update-confirm::backdrop { background: rgba(15, 23, 42, 0.46); backdrop-filter: blur(4px); }
+dialog.qb-update-confirm h2 { margin: 0 0 10px; font-size: 21px; line-height: 1.35; font-weight: 700; letter-spacing: 0.01em; color: #17211d; }
+.qb-update-confirm-lead { margin: 0 0 16px; font-size: 13.5px; line-height: 1.75; color: #5b6b63; }
+.qb-update-confirm-warn {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid #eed9b4;
+  border-radius: 14px;
+  background: #fdf8ee;
+  color: #6f4711;
+}
+.qb-update-confirm-warn[hidden] { display: none; }
+.qb-update-confirm-warn::before {
+  content: "!";
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: #f2c26b;
+  color: #5b3707;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+}
+.qb-update-confirm-warn strong { grid-column: 2; margin: 0 0 4px; font-size: 13.5px; font-weight: 700; line-height: 1.45; color: #8a5208; }
+.qb-update-confirm-warn p { grid-column: 2; margin: 0; font-size: 12.5px; line-height: 1.7; color: #7a4a0c; }
+.qb-update-confirm-ack {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 11px 14px;
+  border: 1px solid #d9e5df;
+  border-radius: 12px;
+  background: #f7faf8;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #2f4038;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
 .qb-update-confirm-ack[hidden] { display: none; }
-.qb-update-confirm-ack input { margin-top: 3px; accent-color: #047857; }
-.qb-update-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
-.qb-update-confirm-actions .button { min-width: 112px; }
-.qb-update-confirm-actions .button.primary { background: #047857; border-color: #047857; color: #ffffff; }
-.qb-update-confirm-actions .button.primary:hover:not(:disabled) { background: #065f46; border-color: #065f46; }
-.qb-update-confirm-actions .button.primary:disabled { background: #cbd5e1; border-color: #cbd5e1; color: #64748b; opacity: 1; }
+.qb-update-confirm-ack:hover { border-color: #b9d4c7; background: #f2f8f4; }
+.qb-update-confirm-ack:has(input:checked) { border-color: #a7d9c6; background: #f0faf5; }
+.qb-update-confirm-ack input { width: 18px; height: 18px; margin: 0; flex: none; accent-color: #047857; cursor: pointer; }
+.qb-update-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Eagle 页面不加载 styles.css 的全局 .button，弹窗按钮必须自带完整样式。 */
+.qb-update-confirm-actions .button {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 120px;
+  min-height: 40px;
+  padding: 0 18px;
+  border: 1px solid #d4e2db;
+  border-radius: 10px;
+  background: #f7faf8;
+  color: #2c3c35;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.08s ease;
+}
+.qb-update-confirm-actions .button:hover:not(:disabled) { background: #edf5f1; border-color: #b8d2c5; }
+.qb-update-confirm-actions .button:active:not(:disabled) { transform: translateY(1px); }
+.qb-update-confirm-actions .button:focus-visible { outline: 2px solid #047857; outline-offset: 2px; }
+.qb-update-confirm-actions .button.primary {
+  min-width: 148px;
+  background: #047857;
+  border-color: #047857;
+  color: #ffffff;
+  box-shadow: 0 6px 14px rgba(4, 120, 87, 0.2);
+}
+.qb-update-confirm-actions .button.primary:hover:not(:disabled) { background: #036b4d; border-color: #036b4d; }
+.qb-update-confirm-actions .button.primary:active:not(:disabled) { background: #03573f; border-color: #03573f; }
+.qb-update-confirm-actions .button.primary:disabled { background: #e7eeea; border-color: #dbe6e0; color: #9aa9a2; box-shadow: none; cursor: not-allowed; opacity: 1; }
+@media (max-width: 480px) {
+  dialog.qb-update-confirm { padding: 22px 20px 20px; }
+  .qb-update-confirm-actions .button,
+  .qb-update-confirm-actions .button.primary { flex: 1 1 100%; }
+}
 
 /* 关于与更新：与工作台一致的浅色松石绿视觉 */
 .eagle-about-card.settings-section { padding: 0; overflow: hidden; border: 1px solid #d9e5df; border-radius: 16px; background: #ffffff; }

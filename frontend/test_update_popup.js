@@ -87,3 +87,16 @@ test("Main workspace & settings page render a matching floating update popup", (
   assert.match(js, /const duplicateStage = !state\.error[\s\S]{0,260}state\.message === state\.progress\.stage_label/);
   assert.match(js, /setFloatStatus\(duplicateStage \? "" : state\.message, state\.error\)/);
 });
+
+test("安装确认弹窗在 Eagle 页面自带完整按钮与警告样式，不依赖全局 styles.css", () => {
+  const apiCss = fs.readFileSync(path.join(FRONTEND, "api-redesign.css"), "utf8");
+  const dialogBlock = apiCss.match(/dialog\.qb-update-confirm\s*\{[\s\S]*?\n\}/);
+  assert.ok(dialogBlock, "Missing dialog.qb-update-confirm rule");
+  assert.match(apiCss, /\.qb-update-confirm-actions \.button\s*\{[^}]*display:\s*inline-flex;[^}]*min-height:\s*40px;[^}]*padding:\s*0 18px;[^}]*border-radius:\s*10px;[^}]*font-size:\s*13\.5px;/);
+  assert.match(apiCss, /\.qb-update-confirm-actions \.button\.primary\s*\{[^}]*background:\s*#047857;[^}]*border-color:\s*#047857;[^}]*color:\s*#ffffff;/);
+  assert.match(apiCss, /\.qb-update-confirm-actions \.button\.primary:disabled\s*\{[^}]*background:\s*#e7eeea;[^}]*cursor:\s*not-allowed;/);
+  assert.match(apiCss, /\.qb-update-confirm-warn\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+  for (const page of ["index.html", "eagle/index.html", "whiteboard/index.html"]) {
+    assert.match(fs.readFileSync(path.join(FRONTEND, page), "utf8"), /api-redesign\.css\?v=9/, `${page} should bust api-redesign.css cache`);
+  }
+});
