@@ -87,6 +87,60 @@ def _build_ole2_single_stream(stream_name: str, payload: bytes) -> bytes:
     return bytes(header) + fat_bytes + bytes(dir_sec) + stream_padded
 
 
+class WordOptionSplitTests(SimpleTestCase):
+    def _blocks(self, *texts: str) -> list[dict]:
+        return [{"kind": "paragraph", "text": text, "images": []} for text in texts]
+
+    def test_stem_letter_a_before_point_b_is_not_taken_as_option_a(self):
+        stem, options, figures = word_extract._extract_stem_and_options(
+            self._blocks("已知点 A. B 两点间的距离为 5，求 AB 的长。", "A. 3  B. 4  C. 5  D. 6")
+        )
+        self.assertEqual(stem, "已知点 A. B 两点间的距离为 5，求 AB 的长。")
+        self.assertEqual(options, {"A": "3", "B": "4", "C": "5", "D": "6"})
+        self.assertEqual(figures, [])
+
+    def test_stem_sentence_ending_a_and_next_paragraph_options(self):
+        stem, options, _figures = word_extract._extract_stem_and_options(
+            self._blocks("求点 A．", "A. 3  B. 4  C. 5  D. 6")
+        )
+        self.assertEqual(stem, "求点 A．")
+        self.assertEqual(options, {"A": "3", "B": "4", "C": "5", "D": "6"})
+
+    def test_false_a_and_real_inline_options_in_same_paragraph(self):
+        stem, options, _figures = word_extract._extract_stem_and_options(
+            self._blocks("已知点 A. B 两点在抛物线上（ ） A. 3  B. 4  C. 5  D. 6")
+        )
+        self.assertEqual(stem, "已知点 A. B 两点在抛物线上（ ）")
+        self.assertEqual(options, {"A": "3", "B": "4", "C": "5", "D": "6"})
+
+    def test_options_across_paragraphs_still_split(self):
+        stem, options, _figures = word_extract._extract_stem_and_options(
+            self._blocks("下列结论正确的是（ ）", "A. 3", "B. 4", "C. 5", "D. 6")
+        )
+        self.assertEqual(stem, "下列结论正确的是（ ）")
+        self.assertEqual(options, {"A": "3", "B": "4", "C": "5", "D": "6"})
+
+    def test_image_options_with_bare_labels_still_split(self):
+        blocks = [
+            {"kind": "paragraph", "text": "下列图形中正确的是（ ）", "images": []},
+            {"kind": "paragraph", "text": "A.", "images": [{"id": "img-a"}]},
+            {"kind": "paragraph", "text": "B.", "images": [{"id": "img-b"}]},
+            {"kind": "paragraph", "text": "C.", "images": [{"id": "img-c"}]},
+            {"kind": "paragraph", "text": "D.", "images": [{"id": "img-d"}]},
+        ]
+        stem, options, figures = word_extract._extract_stem_and_options(blocks)
+        self.assertEqual(stem, "下列图形中正确的是（ ）")
+        self.assertEqual(options, {"A": "", "B": "", "C": "", "D": ""})
+        self.assertEqual([fig["slot"] for fig in figures], ["A", "B", "C", "D"])
+
+    def test_single_prose_a_never_creates_option_a(self):
+        text = "已知集合 A. 是所有正整数的集合。"
+        stem, options, figures = word_extract._extract_stem_and_options(self._blocks(text))
+        self.assertEqual(stem, text)
+        self.assertEqual(options, {})
+        self.assertEqual(figures, [])
+
+
 class OmmlAndMtefUnitTests(SimpleTestCase):
     def test_omml_converts_fractions_radicals_cases_and_vectors(self):
         ns = f'xmlns:m="{word_omml.OMML_NS}"'
@@ -289,6 +343,18 @@ class WordDirectIntakeTests(TestCase):
         config.enable()
         self.addCleanup(config.disable)
         self.factory = RequestFactory()
+
+    def test_docx_stem_point_a_not_misread_as_option_a(self):
+        path = self.folder / "point-a.docx"
+        doc = Document()
+        doc.add_paragraph("1. 已知点 A. B 两点间的距离为 5，求 AB 的长。")
+        doc.add_paragraph("A. 3  B. 4  C. 5  D. 6")
+        doc.save(path)
+
+        result = word_extract.extract_docx(path)
+        question = result["questions"][0]
+        self.assertEqual(question["stem"], "已知点 A. B 两点间的距离为 5，求 AB 的长。")
+        self.assertEqual(question["options"], {"A": "3", "B": "4", "C": "5", "D": "6"})
 
     def _build_rich_exam_docx(self, path: Path) -> tuple[bytes, bytes]:
         """Build a synthetic multi-question .docx with OMML, option table, stem figure, inline answer, and answer chapter with solution figure."""
