@@ -2432,6 +2432,18 @@ body {
   display: none;
 }
 
+.wb-lasso-ext-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 5px;
+  margin-left: 1px;
+  border-left: 1px solid var(--wb-border);
+}
+.wb-lasso-ext-slot[hidden] {
+  display: none !important;
+}
+
 /* =========================== 白板内照片 / 题卡配图自由缩放 =========================== */
 
 .wb-canvas-stage.is-ink-drawing .wb-card-fig-handle,

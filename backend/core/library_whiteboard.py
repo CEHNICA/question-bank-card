@@ -1552,6 +1552,158 @@ def companion_sticker_file_view(request: HttpRequest, sticker_id: str) -> HttpRe
         return JsonResponse({"ok": False, "error": str(exc)}, status=404)
 
 
+_HW_ENTRY_ID_RE = re.compile(r"^hw_[a-f0-9]{12}$")
+_HW_SAMPLE_ID_RE = re.compile(r"^smp_[a-f0-9]{12}(?:\.png)?$")
+
+
+def _guard_handwriting_local_only(request: HttpRequest) -> HttpResponse | None:
+    if getattr(request, "lan_device", None):
+        return JsonResponse({"ok": False, "error": "仅限本机访问"}, status=403)
+    from . import plugins
+
+    if not companion_client.is_configured():
+        if plugins.is_companion_enabled():
+            plugins.ensure_companion_running(raise_on_fail=False)
+    return None
+
+
+@csrf_exempt
+def companion_handwriting_view(request: HttpRequest) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method == "GET":
+        try:
+            status_code, body = companion_client.request_json("GET", "/v1/handwriting")
+            return JsonResponse(body, status=status_code)
+        except companion_client.SidecarUnavailableError as exc:
+            return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+    if request.method == "POST":
+        rejected = _guard(request)
+        if rejected:
+            return rejected
+        try:
+            payload = _json_body(request)
+            status_code, body = companion_client.request_json("POST", "/v1/handwriting", payload)
+            return JsonResponse(body, status=status_code)
+        except WhiteboardError as exc:
+            return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+        except companion_client.SidecarUnavailableError as exc:
+            return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+    return HttpResponseNotAllowed(["GET", "POST"])
+
+
+@csrf_exempt
+def companion_handwriting_item_view(request: HttpRequest, entry_id: str) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method not in {"PATCH", "PUT", "DELETE"}:
+        return HttpResponseNotAllowed(["PATCH", "PUT", "DELETE"])
+    if not _HW_ENTRY_ID_RE.fullmatch(str(entry_id or "").strip()):
+        return JsonResponse({"ok": False, "error": "无效的字迹条目编号"}, status=404)
+    rejected = _guard(request, json_body=request.method != "DELETE")
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request) if request.method != "DELETE" else None
+        encoded_id = urllib.parse.quote(entry_id.strip(), safe="")
+        status_code, body = companion_client.request_json(request.method, f"/v1/handwriting/{encoded_id}", payload)
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+
+
+def companion_handwriting_sample_view(request: HttpRequest, sample_id: str) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    clean_id = str(sample_id or "").strip()
+    if not _HW_SAMPLE_ID_RE.fullmatch(clean_id):
+        return JsonResponse({"ok": False, "error": "无效的手写样本编号"}, status=404)
+    try:
+        encoded_id = urllib.parse.quote(clean_id, safe="")
+        status_code, raw, mime, cache = companion_client.request_bytes(f"/v1/handwriting/samples/{encoded_id}")
+        resp = HttpResponse(raw, status=status_code, content_type=mime)
+        resp["Cache-Control"] = cache
+        return resp
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=404)
+
+
+def companion_handwriting_sheet_view(request: HttpRequest) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    raw_syms = str(request.GET.get("symbols") or "").strip()[:120]
+    path = (
+        f"/v1/handwriting/sheet.png?{urllib.parse.urlencode({'symbols': raw_syms})}"
+        if raw_syms
+        else "/v1/handwriting/sheet.png"
+    )
+    try:
+        status_code, raw, mime, cache = companion_client.request_bytes(path)
+        resp = HttpResponse(raw, status=status_code, content_type=mime)
+        resp["Cache-Control"] = cache
+        return resp
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=404)
+
+
+@csrf_exempt
+def companion_handwriting_distill_view(request: HttpRequest) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+        _meta, brains_exec = companion_client.resolve_brains_context(include_keys=True)
+        payload["brains"] = brains_exec
+        status_code, body = companion_client.request_json(
+            "POST", "/v1/handwriting/distill", payload, timeout=(5.0, 90.0)
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+
+
+@csrf_exempt
+def companion_handwriting_quiz_view(request: HttpRequest) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+        mode = str(payload.get("mode") or "local").strip().lower()
+        if mode == "vlm":
+            _meta, brains_exec = companion_client.resolve_brains_context(include_keys=True)
+            payload["brains"] = brains_exec
+        status_code, body = companion_client.request_json("POST", "/v1/handwriting/quiz", payload, timeout=(5.0, 90.0))
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+
+
 @csrf_exempt
 def companion_avatar_view(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":

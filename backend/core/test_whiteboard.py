@@ -125,6 +125,26 @@ class _MockSidecarServer:
                 if self.path == "/v1/stickers":
                     self._send_json(200, {"ok": True, "stickers": {"custom_stickers": [], "custom_count": 0}})
                     return
+                if self.path == "/v1/handwriting":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "handwriting": {"count": 1, "entries": [{"id": "hw_aabbccddeeff", "symbol": "α"}]},
+                        },
+                    )
+                    return
+                if self.path.startswith("/v1/handwriting/sheet.png") or self.path.startswith(
+                    "/v1/handwriting/samples/"
+                ):
+                    raw_png = base64.b64decode(_sample_png_data_url(64, 64).split(",", 1)[1])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(raw_png)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw_png)
+                    return
                 if self.path.startswith("/v1/usage/export.csv"):
                     csv_raw = "\ufeffusage_id,total_tokens\r\nusg_1,1200\r\n".encode("utf-8")
                     self.send_response(200)
@@ -149,12 +169,27 @@ class _MockSidecarServer:
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
+            def do_PATCH(self) -> None:  # noqa: N802
+                if not self._check_auth():
+                    return
+                body = self._read_json()
+                parent.received_requests.append(("PATCH", self.path, body))
+                if self.path.startswith("/v1/handwriting/"):
+                    self._send_json(
+                        200, {"ok": True, "entry": {"id": "hw_aabbccddeeff", "cue_text": body.get("cue_text", "")}}
+                    )
+                    return
+                self._send_json(404, {"ok": False, "error": "not_found"})
+
             def do_DELETE(self) -> None:  # noqa: N802
                 if not self._check_auth():
                     return
                 parent.received_requests.append(("DELETE", self.path, None))
                 if self.path == "/v1/usage":
                     self._send_json(200, {"ok": True, "usage": {"all_time": {"calls": 0, "total_tokens": 0}}})
+                    return
+                if self.path.startswith("/v1/handwriting/"):
+                    self._send_json(200, {"ok": True, "deleted": True})
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -233,6 +268,26 @@ class _MockSidecarServer:
                             "brain": "deep",
                             "result": {"action": "soft_whisper", "suggestion": "同步核对完成"},
                             "_state_update": updated_state,
+                        },
+                    )
+                    return
+                if self.path == "/v1/handwriting":
+                    self._send_json(
+                        201, {"ok": True, "entry": {"id": "hw_aabbccddeeff", "symbol": body.get("symbol", "")}}
+                    )
+                    return
+                if self.path == "/v1/handwriting/distill":
+                    self._send_json(200, {"ok": True, "has_brains": isinstance(body.get("brains"), dict)})
+                    return
+                if self.path == "/v1/handwriting/quiz":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "mode": body.get("mode", "local"),
+                            "predicted_symbol": "α",
+                            "tokens_used": 0,
+                            "has_brains": isinstance(body.get("brains"), dict),
                         },
                     )
                     return
@@ -839,3 +894,85 @@ class WhiteboardTests(TestCase):
         self.assertEqual(res_fail.status_code, 200)
         self.assertFalse(res_fail.json()["ok"])
         self.assertIn("仍可正常使用", res_fail.json()["error"])
+
+    def test_handwriting_proxy_and_local_quiz_never_attaches_keys(self) -> None:
+        # 1. Sidecar offline -> 503 graceful JSON without crashing
+        off_resp = self.client.get("/api/whiteboards/companion/handwriting")
+        self.assertEqual(off_resp.status_code, 503)
+        self.assertFalse(off_resp.json()["engine_installed"])
+
+        # 2. Invalid IDs / path traversal strictly 404 before touching Sidecar
+        self.assertEqual(self.client.get("/api/whiteboards/companion/handwriting/samples/..secret").status_code, 404)
+        self.assertEqual(
+            self.client.patch(
+                "/api/whiteboards/companion/handwriting/bad-id", data="{}", content_type="application/json", **self.hdr
+            ).status_code,
+            404,
+        )
+
+        # 3. With Sidecar running -> full CRUD, sheet PNG, sample PNG, local quiz (no brains), VLM quiz/distill (with brains)
+        mock_srv = _MockSidecarServer()
+        self.addCleanup(mock_srv.close)
+        companion_client.set_override_endpoint(mock_srv.url, mock_srv.expected_token)
+
+        r_get = self.client.get("/api/whiteboards/companion/handwriting")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(r_get.json()["handwriting"]["count"], 1)
+
+        r_post = self.client.post(
+            "/api/whiteboards/companion/handwriting",
+            data=json.dumps({"symbol": "α", "data_url": _sample_png_data_url(64, 64)}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(r_post.status_code, 201)
+
+        r_smp = self.client.get("/api/whiteboards/companion/handwriting/samples/smp_aabbccddeeff.png")
+        self.assertEqual(r_smp.status_code, 200)
+        self.assertEqual(r_smp["Content-Type"], "image/png")
+
+        r_sheet = self.client.get("/api/whiteboards/companion/handwriting/sheet.png?symbols=α,a")
+        self.assertEqual(r_sheet.status_code, 200)
+        self.assertEqual(r_sheet["Content-Type"], "image/png")
+
+        with patch.object(
+            companion_client, "resolve_brains_context", return_value=({}, {"deep": {"model": "m"}})
+        ) as m_br:
+            r_local = self.client.post(
+                "/api/whiteboards/companion/handwriting/quiz",
+                data=json.dumps({"mode": "local", "data_url": _sample_png_data_url(64, 64)}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_local.status_code, 200)
+            self.assertFalse(r_local.json()["has_brains"])
+            m_br.assert_not_called()
+
+            r_vlm = self.client.post(
+                "/api/whiteboards/companion/handwriting/quiz",
+                data=json.dumps({"mode": "vlm", "data_url": _sample_png_data_url(64, 64)}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_vlm.status_code, 200)
+            self.assertTrue(r_vlm.json()["has_brains"])
+            self.assertEqual(m_br.call_count, 1)
+
+            r_distill = self.client.post(
+                "/api/whiteboards/companion/handwriting/distill",
+                data=json.dumps({"symbols": ["α", "a"]}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_distill.status_code, 200)
+            self.assertTrue(r_distill.json()["has_brains"])
+
+        r_patch = self.client.patch(
+            "/api/whiteboards/companion/handwriting/hw_aabbccddeeff",
+            data=json.dumps({"cue_text": "绕圈交叉"}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        r_del = self.client.delete("/api/whiteboards/companion/handwriting/hw_aabbccddeeff", **self.hdr)
+        self.assertEqual(r_del.status_code, 200)

@@ -19,6 +19,8 @@ const companionClientPy = fs.readFileSync(path.join(__dirname, "..", "backend", 
 
 // 1. 白板零占位（Zero Ghost UI）：伴学侧栏 HTML/CSS/JS 与预设头像已彻底迁入闭源侧车仓，宿主仅保留空挂载槽与 v2 协议
 assert.match(wbHtml, /<aside id="wbCompanionMount"[^>]*\bhidden\b/, "白板伴学挂载槽默认必须 hidden");
+assert.match(wbHtml, /<span id="wbLassoExtSlot"[^>]*\bhidden\b/, "白板套索通用扩展槽默认必须 hidden（零占位）");
+assert.doesNotMatch(wbHtml, /教认字|handwriting/i, "开源白板 HTML 不应硬编码伴学笔迹或教认字字样");
 assert.doesNotMatch(wbHtml, /id="wbCompanionPanel"|id="wbToolsPopover"|id="wbTutorDialog"|id="wbBrainPopover"/, "白板静态 HTML 不应包含伴学专属侧栏或浮层");
 assert.doesNotMatch(wbHtml, /\/whiteboard-companion\.js|\/whiteboard-stickers\.js/, "白板静态 HTML 不应无条件预加载伴学脚本");
 assert.doesNotMatch(wbHtml, /伴学记忆|memoryDrawer|wbMemoryBtn|wbAskAttachTeachBtn/i, "白板静态 HTML 不应残留伴学记忆或贴纸控件");
@@ -33,6 +35,11 @@ assert.equal(
   "伴学预设头像已迁入闭源侧车仓，开源主仓不应保留 frontend/whiteboard/avatars"
 );
 assert.match(wbJs, /window\.TugWhiteboardHost\s*=\s*buildTugWhiteboardHost\(/, "whiteboard.js 应暴露标准 TugWhiteboardHost v2 接口");
+assert.match(wbJs, /\bregisterLassoAction\b/, "TugWhiteboardHost 应暴露插件无关的通用套索扩展点 registerLassoAction");
+assert.match(wbJs, /mod\?\.openModal\?\.\(opts\)/, "白板打开伴学设置应透传 opts（如 section）");
+assert.match(pluginsJs, /mod\?\.openModal\?\.\(opts\)/, "plugins.js 打开伴学设置应透传 opts");
+assert.match(urlsPy, /companion_handwriting_view/, "后端应代理个人笔迹词典 CRUD 接口");
+assert.match(urlsPy, /companion_handwriting_quiz_view/, "后端应代理个人笔迹考考它接口");
 assert.match(wbJs, /version:\s*2\b/, "TugWhiteboardHost 应声明 v2 协议版本");
 assert.match(wbJs, /loadCompanionWhiteboardPlugin/, "whiteboard.js 应按需懒加载闭源伴学侧栏 UI 模块");
 assert.match(wbJs, /unloadCompanionWhiteboardPlugin/, "whiteboard.js 应在伴学停用或热更新时完整卸载侧栏");

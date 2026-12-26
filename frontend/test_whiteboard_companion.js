@@ -556,4 +556,75 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     const clampedMin = ctx.computeCornerResizeTransformSpec(orig, "se", { x: 50, y: 150 }, { minDim: 40 });
     assert.ok(clampedMin.nextBox.h >= 39.9 && clampedMin.nextBox.w >= 79.9, "最小尺寸应被安全夹紧");
   });
+
+  it("10. 宿主通用套索扩展点 registerLassoAction 保持插件无关、零占位、可按图过滤并支持规范化矢量笔画提取", () => {
+    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const regSrc = functionSource(js, "registerLassoAction");
+    const renSrc = functionSource(js, "renderLassoExtensionSlot");
+    const extSrc = functionSource(js, "extractNormalizedStrokesFromElements");
+    assert.ok(regSrc && renSrc && extSrc, "应包含通用套索扩展点与规范化笔画提取函数");
+    assert.doesNotMatch(regSrc + renSrc + extSrc, /伴学|教认字|handwriting/i, "宿主套索扩展实现不应包含任何伴学业务词");
+
+    const slot = {
+      hidden: true,
+      children: [],
+      replaceChildren(...items) { this.children = [...items]; },
+      appendChild(el) { this.children.push(el); return el; },
+    };
+    class FakeStroke {
+      constructor(parts) { this.parts = parts; }
+    }
+    const ctx = {
+      Map,
+      Array,
+      Math,
+      Number,
+      String,
+      Boolean,
+      lassoExtensionActions: new Map(),
+      els: { lassoExtSlot: slot, lassoBar: { classList: { contains: () => false } } },
+      window: { jsdraw: { Stroke: FakeStroke } },
+      document: {
+        createElement: (tag) => ({ tagName: tag.toUpperCase(), className: "", dataset: {}, textContent: "", title: "" }),
+      },
+    };
+    vm.runInNewContext(`${renSrc}\n${regSrc}\n${extSrc}`, ctx);
+
+    // 1. 注册前零占位；注册后动态渲染按钮；imagesOnly 时隐藏 hideWhenImagesOnly 按钮；卸载后自动恢复 hidden
+    const unreg = ctx.registerLassoAction({
+      id: "demo-ext",
+      label: "示例操作",
+      title: "示例扩展按钮",
+      hideWhenImagesOnly: true,
+      onSelect: () => {},
+    });
+    assert.equal(slot.hidden, false);
+    assert.equal(slot.children.length, 1);
+    assert.equal(slot.children[0].dataset.lassoExtId, "demo-ext");
+    assert.equal(slot.children[0].textContent, "示例操作");
+
+    ctx.renderLassoExtensionSlot(true);
+    assert.equal(slot.hidden, true, "仅选中图片时应隐藏 hideWhenImagesOnly 扩展按钮");
+    assert.equal(slot.children.length, 0);
+
+    ctx.renderLassoExtensionSlot(false);
+    assert.equal(slot.hidden, false);
+
+    unreg();
+    assert.equal(slot.hidden, true, "插件卸载注销扩展按钮后应恢复零占位 hidden");
+    assert.equal(slot.children.length, 0);
+
+    // 2. 矢量笔画提取应按正方形外框保比例归一化到 [0, 1]
+    const stroke = new FakeStroke([
+      {
+        startPoint: { x: 100, y: 200 },
+        commands: [{ point: { x: 200, y: 250 } }, { endPoint: { x: 150, y: 300 } }],
+      },
+    ]);
+    const normStrokes = ctx.extractNormalizedStrokesFromElements([stroke], { x: 100, y: 200, w: 100, h: 100 });
+    assert.ok(Array.isArray(normStrokes) && normStrokes.length === 1);
+    assert.deepEqual(Array.from(normStrokes[0][0]), [0, 0]);
+    assert.deepEqual(Array.from(normStrokes[0][1]), [1, 0.5]);
+    assert.deepEqual(Array.from(normStrokes[0][2]), [0.5, 1]);
+  });
 });
