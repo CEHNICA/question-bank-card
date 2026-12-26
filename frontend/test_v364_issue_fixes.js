@@ -99,20 +99,15 @@ test("#121 returning from whiteboard defers default render until NavReturn snaps
   assert.match(applyMatch[0], /revealList\(\)/);
 });
 
-test("#122 whiteboard companion tip buttons support left-hand Q/W shortcuts safely", () => {
+test("#122 whiteboard host delegates left-hand Q/W shortcuts safely through companion event bus", () => {
   const wbJs = read("whiteboard/whiteboard.js");
   const wbHtml = read("whiteboard/index.html");
-  const wbCss = read("whiteboard/whiteboard.css");
 
-  assert.match(wbJs, /expandBtn\.dataset\.wbTipAction = 'primary';[\s\S]{0,120}aria-keyshortcuts', 'Q'/);
-  assert.match(wbJs, /dismissBtn\.dataset\.wbTipAction = 'later';[\s\S]{0,120}aria-keyshortcuts', 'W'/);
-  assert.match(wbJs, /helpBtn\.dataset\.wbTipAction = 'primary';[\s\S]{0,120}aria-keyshortcuts', 'Q'/);
-  assert.match(wbJs, /laterBtn\.dataset\.wbTipAction = 'later';[\s\S]{0,120}aria-keyshortcuts', 'W'/);
   assert.match(
     wbJs,
     /if \(\(lower === 'q' \|\| lower === 'w'\) && !evt\.repeat && !evt\.shiftKey && !hasBlockingWhiteboardOverlay\(\)\) \{[\s\S]{0,160}triggerCompanionTipShortcut\(lower === 'q' \? 'primary' : 'later'\)/,
   );
-  assert.match(wbJs, /const target = buttons\[buttons\.length - 1\];[\s\S]{0,60}target\.click\(\);/);
-  assert.match(wbCss, /\.wb-chip-kbd\s*\{/);
+  assert.match(wbJs, /emitCompanionEvent\('tip-shortcut',\s*evtObj\)/);
+  assert.match(wbJs, /emitCompanionEvent\('has-blocking-overlay',\s*overlayCheck\)/);
   assert.match(wbHtml, /伴学提示：听听看（给点方向） \/ 我再想想[\s\S]{0,120}<kbd>Q<\/kbd>[\s\S]{0,80}<kbd>W<\/kbd>/);
 });

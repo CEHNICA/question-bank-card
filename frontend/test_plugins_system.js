@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+const wbCss = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
 const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
 const apiJs = fs.readFileSync(path.join(__dirname, "api-settings.js"), "utf8");
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
@@ -16,14 +17,31 @@ const pluginsJs = fs.readFileSync(path.join(__dirname, "plugins.js"), "utf8");
 const urlsPy = fs.readFileSync(path.join(__dirname, "..", "backend", "qb_server", "urls.py"), "utf8");
 const companionClientPy = fs.readFileSync(path.join(__dirname, "..", "backend", "core", "companion_client.py"), "utf8");
 
-// 1. 白板零占位（Zero Ghost UI）：未装伴学时默认无侧栏、无分隔条、无顶部伴学按钮
-assert.match(wbHtml, /<aside id="wbCompanionPanel"[^>]*\bhidden\b/, "白板伴学侧栏默认必须 hidden");
+// 1. 白板零占位（Zero Ghost UI）：伴学侧栏 HTML/CSS/JS 与预设头像已彻底迁入闭源侧车仓，宿主仅保留空挂载槽与 v2 协议
+assert.match(wbHtml, /<aside id="wbCompanionMount"[^>]*\bhidden\b/, "白板伴学挂载槽默认必须 hidden");
+assert.doesNotMatch(wbHtml, /id="wbCompanionPanel"|id="wbToolsPopover"|id="wbTutorDialog"|id="wbBrainPopover"/, "白板静态 HTML 不应包含伴学专属侧栏或浮层");
+assert.doesNotMatch(wbHtml, /\/whiteboard-companion\.js|\/whiteboard-stickers\.js/, "白板静态 HTML 不应无条件预加载伴学脚本");
+assert.doesNotMatch(wbHtml, /伴学记忆|memoryDrawer|wbMemoryBtn|wbAskAttachTeachBtn/i, "白板静态 HTML 不应残留伴学记忆或贴纸控件");
 assert.match(wbHtml, /<div id="wbResizer"[^>]*\bhidden\b/, "白板分隔条默认必须 hidden");
 assert.match(wbHtml, /<button id="wbToggleCompanionBtn"[^>]*\bhidden\b/, "白板顶部伴学按钮默认必须 hidden");
 assert.match(wbHtml, /id="wbCompanionDiscoverySlot"[^>]*\bhidden\b/, "白板应提供伴学借机轻提示槽");
-assert.match(wbHtml, /id="wbCompanionSettingsBtn"/, "白板伴学栏顶部应提供插件设置齿轮入口");
-assert.match(wbJs, /window\.TugWhiteboardHost\s*=/, "whiteboard.js 应暴露标准 TugWhiteboardHost 接口");
+assert.match(wbCss, /\.wb-companion-mount\[hidden\]\s*\{\s*display:\s*none\s*!important;/, "白板挂载槽 hidden 时必须零占位");
+assert.doesNotMatch(wbCss, /\.wb-companion\s+\.wb-msg-user\b/, "开源白板 CSS 不应保留伴学对话专属样式");
+assert.equal(
+  fs.existsSync(path.join(__dirname, "whiteboard", "avatars")),
+  false,
+  "伴学预设头像已迁入闭源侧车仓，开源主仓不应保留 frontend/whiteboard/avatars"
+);
+assert.match(wbJs, /window\.TugWhiteboardHost\s*=\s*buildTugWhiteboardHost\(/, "whiteboard.js 应暴露标准 TugWhiteboardHost v2 接口");
+assert.match(wbJs, /version:\s*2\b/, "TugWhiteboardHost 应声明 v2 协议版本");
+assert.match(wbJs, /loadCompanionWhiteboardPlugin/, "whiteboard.js 应按需懒加载闭源伴学侧栏 UI 模块");
+assert.match(wbJs, /unloadCompanionWhiteboardPlugin/, "whiteboard.js 应在伴学停用或热更新时完整卸载侧栏");
 assert.match(wbJs, /handleCompanionHotInstalled/, "whiteboard.js 应支持同意安装后原地热加载伴学");
+assert.match(wbJs, /lastCompanionPluginVersion/, "whiteboard.js 应在伴学版本变更时自动热重载侧栏脚本");
+assert.match(urlsPy, /companion_asset_view\("whiteboard-companion-ui\.js"\)/, "后端应代理闭源白板伴学侧栏 JS");
+assert.match(urlsPy, /companion_asset_view\("whiteboard-companion-ui\.css"\)/, "后端应代理闭源白板伴学侧栏 CSS");
+assert.match(urlsPy, /library_whiteboard\.companion_avatar_asset_view/, "后端应代理闭源伴学预设头像");
+assert.match(companionClientPy, /_FALLBACK_COMPANION_UI_JS_STUB/, "旧版 Sidecar 缺少独立侧栏包时应提供优雅升级降级桩");
 
 // 2. 主设置页 API 配置（api-settings.js）已彻底剥离伴学快脑/记忆/贴纸面板
 assert.doesNotMatch(apiJs, /apiCompanionMemoryPanel/, "主设置 api-settings.js 不应保留伴学记忆面板");

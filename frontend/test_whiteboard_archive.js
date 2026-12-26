@@ -286,12 +286,12 @@ test("P0-3 局域网隔离：whiteboard.js 在 data-qb-lan=1 下不启动档案�
   assert.match(js, /document\.getElementById\('wbArchiveBtn'\)\?\.remove\(\);/);
 });
 
-test("聊天和档案不展示模型路径，保留内部调度与设置入口", () => {
+test("思考档案不展示模型路径，宿主白板零占位剥离伴学聊天 UI", () => {
   const src = name => fs.readFileSync(path.join(root, "frontend/whiteboard", name), "utf8");
   assert.doesNotMatch(src("whiteboard.js"), /wb-tip-route-meta|routeMetaEl|brainPillText\.textContent = pillLabel/);
   assert.doesNotMatch(src("whiteboard-archive.js"), /wb-archive-model|brainLabel/);
-  assert.match(src("index.html"), /id="wbBrainPillText">模型</);
-  assert.match(src("whiteboard.js"), /routeModel: String\(data.model/);
+  assert.match(src("index.html"), /id="wbCompanionMount"[^>]*\bhidden\b/);
+  assert.doesNotMatch(src("index.html"), /id="wbBrainPillText"/);
 });
 
 test("旧插件不支持档案时保留两条记录，升级后按原事件 ID 重试", async () => {

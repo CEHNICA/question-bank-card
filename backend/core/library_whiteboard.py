@@ -1832,7 +1832,7 @@ def companion_asset_view(asset_name: str) -> Callable[[HttpRequest], HttpRespons
             plugins.ensure_companion_running(raise_on_fail=False)
         if companion_client.is_configured():
             try:
-                encoded = urllib.parse.quote(asset_name, safe="")
+                encoded = urllib.parse.quote(asset_name, safe="/")
                 status_code, raw, mime, _cache = companion_client.request_bytes(f"/v1/assets/{encoded}")
                 if status_code == 200:
                     resp = HttpResponse(raw, status=200, content_type=mime)
@@ -1853,6 +1853,35 @@ def companion_asset_view(asset_name: str) -> Callable[[HttpRequest], HttpRespons
         return JsonResponse({"ok": False, "error": "not_found"}, status=404)
 
     return _view
+
+
+_PRESET_AVATAR_RE = re.compile(r"^(?:lively|gentle|mentor|minimal)\.(?:webp|png)$")
+
+
+def companion_avatar_asset_view(request: HttpRequest, asset: str) -> HttpResponse:
+    """Proxy companion preset avatar assets from the Sidecar with strict filename validation."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    clean = str(asset or "").strip()
+    if not _PRESET_AVATAR_RE.fullmatch(clean):
+        return JsonResponse({"ok": False, "error": "not_found"}, status=404)
+    if getattr(request, "lan_device", None):
+        return JsonResponse({"ok": False, "error": "该功能仅限本机使用"}, status=403)
+    from . import plugins
+
+    if not companion_client.has_test_override() and plugins.is_companion_enabled():
+        plugins.ensure_companion_running(raise_on_fail=False)
+    if companion_client.is_configured():
+        try:
+            encoded = urllib.parse.quote(f"avatars/{clean}", safe="/")
+            status_code, raw, mime, _cache = companion_client.request_bytes(f"/v1/assets/{encoded}")
+            if status_code == 200:
+                resp = HttpResponse(raw, status=200, content_type=mime)
+                resp["Cache-Control"] = "public, max-age=31536000, immutable"
+                return resp
+        except companion_client.SidecarUnavailableError:
+            pass
+    return JsonResponse({"ok": False, "error": "not_found"}, status=404)
 
 
 # ---------------------------------------------------------------------------

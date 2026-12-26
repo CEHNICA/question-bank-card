@@ -79,44 +79,23 @@ test("#157: toolbar SVGs share 24x24 / 1.75px spec, 45deg bottom-left pen alignm
   assert.match(js, /if \(idx === 3\) return 'brush';/);
 });
 
-test("#124: companion quote UI, Esc clear, payload passthrough, and scroll-to-highlight are wired", () => {
-  assert.match(html, /id="wbAskQuote"/);
-  assert.match(html, /id="wbAskQuoteText"/);
-  assert.match(html, /id="wbAskQuoteClearBtn"/);
-  assert.match(css, /\.wb-composer-quote\b/);
-  assert.match(css, /\.wb-msg-quote\b/);
-  assert.match(css, /\.wb-tip-card\.is-quote-highlight\b/);
-  assert.match(js, /function setChatQuote\(tip\)/);
-  assert.match(js, /function scrollToQuotedTip\(tipId\)/);
-  assert.match(js, /quoted_tip_id:\s*quotedTipId \|\| ''/);
-  assert.match(js, /quoted_text:\s*quotedText \|\| ''/);
-  assert.match(js, /quoteBtn\.textContent = '引用'/);
+test("#124: host whiteboard delegates Escape and companion UI slot cleanly to decoupled sidecar plugin", () => {
+  assert.match(html, /id="wbCompanionMount"[^>]*\bhidden\b/);
+  assert.doesNotMatch(html, /id="wbAskQuote"|id="wbCompanionPanel"/);
+  assert.match(js, /emitCompanionEvent\('escape',\s*\{\}\)/);
+  assert.match(js, /emitCompanionEvent\('close-popovers',\s*\{\}\)/);
 });
 
-test("companion style sync: warm stone + graphite tokens and unified 24x24 / 1.75px SVGs across sidebar and host plugin dialog", () => {
+test("companion style sync: host plugin dialog keeps warm stone + graphite tokens and whiteboard strips proprietary companion UI", () => {
   const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
 
-  // 1. 白板右侧伴学栏移除高饱和橙/绿渐变底纹，用户气泡使用深石墨灰
-  assert.doesNotMatch(css, /rgba\(255,\s*148,\s*66/, "伴学侧栏不应保留高饱和橙色径向渐变");
-  assert.doesNotMatch(css, /linear-gradient\(135deg,\s*#ff8f3f/, "用户气泡不应保留强橙色渐变");
-  assert.match(css, /\.wb-companion\s*\{[\s\S]*?--cp-ivory:\s*var\(--wb-rail\);[\s\S]*?background:\s*var\(--wb-rail\);/);
-  assert.match(css, /\.wb-companion \.wb-msg-user\s*\{[\s\S]*?background:\s*#26313b;/i);
+  // 1. 宿主白板已彻底剥离伴学侧栏 HTML/CSS（由闭源侧车仓按需加载），仅保留空挂载槽
+  assert.doesNotMatch(css, /rgba\(255,\s*148,\s*66/, "白板宿主样式不应保留高饱和橙色径向渐变");
+  assert.doesNotMatch(css, /linear-gradient\(135deg,\s*#ff8f3f/, "白板宿主样式不应保留强橙色渐变");
+  assert.match(css, /\.wb-companion-mount\s*\{[\s\S]*?background:\s*var\(--wb-rail\);/);
+  assert.doesNotMatch(html, /id="wbCompanionPanel"/, "伴学侧栏 HTML 应已剥离至闭源侧车仓");
 
-  // 2. #wbCompanionPanel 内全部 9 枚操作 SVG 统一 24x24 / 1.75px（排除小橘子角色插画 #wbHeroAvatarSvg）
-  const panelStart = html.indexOf('id="wbCompanionPanel"');
-  const panelEnd = html.indexOf("</aside>", panelStart);
-  assert.ok(panelStart > 0 && panelEnd > panelStart, "应能定位 #wbCompanionPanel");
-  const panelHtml = html.slice(panelStart, panelEnd);
-  const actionSvgs = (panelHtml.match(/<svg[\s\S]*?<\/svg>/g) || []).filter(
-    (svg) => !svg.includes('id="wbHeroAvatarSvg"')
-  );
-  assert.equal(actionSvgs.length, 9, `期望伴学侧栏包含 9 枚操作 SVG，实际 ${actionSvgs.length}`);
-  for (const svg of actionSvgs) {
-    assert.match(svg, /viewBox="0 0 24 24"/, `伴学侧栏 SVG 需统一 24x24: ${svg.slice(0, 80)}`);
-    assert.match(svg, /stroke-width="1\.75"/, `伴学侧栏 SVG 需统一 stroke-width=1.75: ${svg.slice(0, 80)}`);
-  }
-
-  // 3. 开源宿主插件弹窗保持暖灰纸感 + 石墨灰，且伴学设置脚本已剥离至闭源插件仓
+  // 2. 开源宿主插件弹窗保持暖灰纸感 + 石墨灰，且伴学设置脚本已剥离至闭源插件仓
   assert.match(pluginsCss, /--comp-paper:\s*#f7f6f2;/i);
   assert.match(pluginsCss, /--comp-pine:\s*#26313b;/i);
   assert.doesNotMatch(pluginsCss, /#0e7c5c|#095f46/i, "宿主插件弹窗不应残留旧冷薄荷绿硬编码");
