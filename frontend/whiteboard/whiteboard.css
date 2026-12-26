@@ -1722,44 +1722,6 @@ body {
   background: #225f45;
 }
 
-@media (max-width: 960px) {
-  .wb-tool-dock {
-    top: auto;
-    bottom: 12px;
-  }
-  .wb-aids-popover {
-    top: auto;
-    bottom: calc(100% + 10px);
-    transform-origin: bottom right;
-  }
-  .wb-aids-popover::before {
-    top: auto;
-    bottom: -5px;
-    border-top: none;
-    border-left: none;
-    border-right: 1px solid var(--wb-border-strong);
-    border-bottom: 1px solid var(--wb-border-strong);
-  }
-  .wb-aids-btn .wb-aids-chevron {
-    transform: rotate(180deg);
-  }
-  .wb-aids-btn[aria-expanded="true"] .wb-aids-chevron {
-    transform: rotate(0deg);
-  }
-  .wb-tool-popover {
-    top: auto;
-    bottom: 60px;
-  }
-  .wb-popover-arrow {
-    top: auto;
-    bottom: -5px;
-    border-top: none;
-    border-left: none;
-    border-right: 1px solid rgba(22, 27, 34, 0.09);
-    border-bottom: 1px solid rgba(22, 27, 34, 0.09);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .wb-cue-ring,
   .wb-cue-guide,
@@ -2090,6 +2052,45 @@ body {
   }
   .wb-tool-kbd {
     display: none;
+  }
+}
+
+/* 窄屏工具栏位于底部，弹层与箭头的方向覆盖必须放在默认样式之后。 */
+@media (max-width: 960px) {
+  .wb-tool-dock {
+    top: auto;
+    bottom: 12px;
+  }
+  .wb-aids-popover {
+    top: auto;
+    bottom: calc(100% + 10px);
+    transform-origin: bottom right;
+  }
+  .wb-aids-popover::before {
+    top: auto;
+    bottom: -5px;
+    border-top: none;
+    border-left: none;
+    border-right: 1px solid var(--wb-border-strong);
+    border-bottom: 1px solid var(--wb-border-strong);
+  }
+  .wb-aids-btn .wb-aids-chevron {
+    transform: rotate(180deg);
+  }
+  .wb-aids-btn[aria-expanded="true"] .wb-aids-chevron {
+    transform: rotate(0deg);
+  }
+  .wb-tool-popover {
+    top: auto;
+    bottom: 60px;
+  }
+  .wb-popover-arrow {
+    top: auto;
+    bottom: -5px;
+    border-top: none;
+    border-left: none;
+    border-right: 1px solid rgba(22, 27, 34, 0.09);
+    border-bottom: 1px solid rgba(22, 27, 34, 0.09);
   }
 }
 

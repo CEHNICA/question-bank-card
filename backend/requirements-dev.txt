@@ -4,3 +4,4 @@
 ruff==0.17.2
 mypy==1.18.2
 coverage==7.10.7
+playwright==1.65.1
