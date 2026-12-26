@@ -63,8 +63,10 @@ test("#157: toolbar SVGs share 24x24 / 1.75px spec, 45deg bottom-left pen alignm
   // pen-0 钢笔应统一 45° 朝左下（笔尖位于左下角 (3.5, 20.5)），不再反向朝左上 (2, 2)
   assert.match(penPaths[0], /M3\.5 20\.5/, "pen-0 钢笔笔尖应统一朝左下");
   assert.doesNotMatch(penPaths[0], /M2 2L9\.5 9\.5/, "pen-0 不应再使用朝左上的反向路径");
-  // 顶部主栏保持 12 枚高频直达，低频讲课教具收进 #wbAidsPopover 二级菜单
-  assert.match(dock, /id="wbAidsMenuBtn"/, "顶栏应提供讲课教具折叠入口 #wbAidsMenuBtn");
+  // 顶部主栏保持高频直达，低频讲课教具收进 #wbAidsPopover 下拉菜单，入口使用下拉箭头而非四宫格
+  assert.match(dock, /id="wbAidsMenuBtn"/, "顶栏应提供讲课教具下拉入口 #wbAidsMenuBtn");
+  assert.match(dock, /id="wbAidsMenuBtn"[\s\S]*?class="wb-aids-chevron"/, "折叠入口应使用下拉箭头图标 .wb-aids-chevron");
+  assert.match(css, /\.wb-aids-btn\[aria-expanded="true"\]\s+\.wb-aids-chevron\s*\{[\s\S]*?rotate\(180deg\)/);
   assert.match(dock, /id="wbAidsPopover"/, "低频教具应收纳在 #wbAidsPopover 内");
   const aidsStart = dock.indexOf('id="wbAidsPopover"');
   const aidsHtml = dock.slice(aidsStart);
@@ -77,6 +79,45 @@ test("#157: toolbar SVGs share 24x24 / 1.75px spec, 45deg bottom-left pen alignm
   assert.match(js, /if \(idx === 1\) return 'pencil';/);
   assert.match(js, /if \(idx === 2\) return 'fineliner';/);
   assert.match(js, /if \(idx === 3\) return 'brush';/);
+});
+
+test("all frontend CSS files have strictly balanced braces and closed comments", () => {
+  const walkCss = (dir, out = []) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === "node_modules" || ent.name === "vendor" || ent.name === "dist") continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkCss(full, out);
+      else if (ent.name.endsWith(".css")) out.push(full);
+    }
+    return out;
+  };
+  const cssFiles = walkCss(__dirname);
+  assert.ok(cssFiles.length >= 15, `期望扫描到 >=15 份 CSS，实际 ${cssFiles.length}`);
+  for (const file of cssFiles) {
+    const rel = path.relative(__dirname, file);
+    const src = fs.readFileSync(file, "utf8");
+    const cleaned = src.replace(/\/\*[\s\S]*?\*\//g, (m) => "\n".repeat((m.match(/\n/g) || []).length));
+    assert.equal(cleaned.includes("/*"), false, `${rel} 存在未闭合 /* 注释`);
+    let depth = 0;
+    let inStr = null;
+    let escaped = false;
+    for (let i = 0; i < cleaned.length; i += 1) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === inStr) inStr = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') inStr = ch;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        assert.ok(depth >= 0, `${rel} 出现多余闭合大括号 '}'`);
+      }
+    }
+    assert.equal(depth, 0, `${rel} 存在 ${depth} 个未闭合 '{'`);
+  }
 });
 
 test("#124: host whiteboard delegates Escape and companion UI slot cleanly to decoupled sidecar plugin", () => {

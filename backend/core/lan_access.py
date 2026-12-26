@@ -839,7 +839,12 @@ PUBLIC_API = frozenset({("POST", "/api/lan/pair")})
 
 #: 禁止局域网设备拉取的本机伴学 / 监控静态资源（避免被静态扩展名通配放行）
 _DENIED_LAN_STATIC = frozenset(
-    {"/whiteboard-monitor.js", "/whiteboard-monitor.css", "/static/companion-plugin-settings.js"}
+    {
+        "/whiteboard-monitor.js",
+        "/whiteboard-monitor.css",
+        "/static/companion-plugin-settings.js",
+        "/static/companion-plugin-settings.css",
+    }
 )
 
 
