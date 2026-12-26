@@ -5900,6 +5900,7 @@
     }
     const imagesOnly = elems.length > 0 && elems.every((el) => isCanvasImageComponent(el));
     els.lassoBar.classList.toggle('is-images-only', imagesOnly);
+    renderLassoExtensionSlot(imagesOnly);
     const stageW = els.canvasStage.clientWidth || 1000;
     const stageH = els.canvasStage.clientHeight || 700;
     const barHalfW = imagesOnly ? 135 : 195;
@@ -6086,31 +6087,70 @@
     return true;
   }
 
-  async function saveSelectedRegionAsSolutionImage(elems) {
-    if (!state.board || !state.board.publication_id) {
-      showToast('自由白板未绑定题目，请使用菜单下载 PNG/SVG', 'info', 2400);
-      return;
-    }
+  function extractNormalizedStrokesFromElements(elems, union) {
     const jd = window.jsdraw;
-    if (!jd || !elems.length) return;
+    if (!jd || !Array.isArray(elems) || !union || union.w <= 0 || union.h <= 0) return null;
+    const size = Math.max(union.w, union.h, 1);
+    const padX = (size - union.w) * 0.5;
+    const padY = (size - union.h) * 0.5;
+    const norm = (x, y) => [
+      Number(Math.max(0, Math.min(1, (x - union.x + padX) / size)).toFixed(4)),
+      Number(Math.max(0, Math.min(1, (y - union.y + padY) / size)).toFixed(4)),
+    ];
+    const strokes = [];
+    for (const el of elems) {
+      if (strokes.length >= 16) break;
+      if (!(el instanceof jd.Stroke) || !Array.isArray(el.parts) || !el.parts.length) continue;
+      const pts = [];
+      for (const part of el.parts) {
+        if (part?.startPoint && Number.isFinite(part.startPoint.x) && Number.isFinite(part.startPoint.y)) {
+          pts.push(norm(part.startPoint.x, part.startPoint.y));
+        }
+        if (Array.isArray(part?.commands)) {
+          for (const cmd of part.commands) {
+            const p = cmd?.point || cmd?.endPoint;
+            if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+              pts.push(norm(p.x, p.y));
+            }
+          }
+        }
+      }
+      if (pts.length) {
+        if (pts.length > 128) {
+          const step = (pts.length - 1) / 127;
+          const sampled = [];
+          for (let i = 0; i < 128; i += 1) sampled.push(pts[Math.round(i * step)]);
+          strokes.push(sampled);
+        } else {
+          strokes.push(pts);
+        }
+      }
+    }
+    return strokes.length ? strokes : null;
+  }
+
+  function renderElementsToPngDataUrl(elems, { pad = 20, dpr = 2, maxDim = 2200 } = {}) {
+    const jd = window.jsdraw;
+    if (!jd || !Array.isArray(elems) || !elems.length) return null;
     let union = null;
+    let strokeCount = 0;
     elems.forEach((el) => {
+      if (el instanceof jd.Stroke) strokeCount += 1;
       const b = el.getBBox?.();
       if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return;
       union = union ? union.union(b) : b;
     });
-    if (!union || union.w <= 0 || union.h <= 0) return;
+    if (!union || union.w <= 0 || union.h <= 0) return null;
 
-    const pad = 20;
-    const dpr = 2;
-    const outW = Math.min(2200, Math.max(80, Math.round((union.w + pad * 2) * dpr)));
-    const outH = Math.min(2200, Math.max(80, Math.round((union.h + pad * 2) * dpr)));
+    const outW = Math.min(maxDim, Math.max(80, Math.round((union.w + pad * 2) * dpr)));
+    const outH = Math.min(maxDim, Math.max(80, Math.round((union.h + pad * 2) * dpr)));
     const scale = Math.min(outW / (union.w + pad * 2), outH / (union.h + pad * 2));
 
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
-    const ctx = canvas.getContext('2d');
+    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx) return null;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, outW, outH);
 
@@ -6124,11 +6164,23 @@
       try { el.render(renderer, vp.visibleRect); } catch (_) {}
     });
 
-    const dataUrl = canvas.toDataURL('image/png');
+    const dataUrl = typeof canvas.toDataURL === 'function' ? canvas.toDataURL('image/png') : '';
+    const bbox = { x: union.x, y: union.y, w: union.w, h: union.h };
+    const strokes = extractNormalizedStrokesFromElements(elems, union);
+    return { dataUrl, bbox, strokeCount, strokes };
+  }
+
+  async function saveSelectedRegionAsSolutionImage(elems) {
+    if (!state.board || !state.board.publication_id) {
+      showToast('自由白板未绑定题目，请使用菜单下载 PNG/SVG', 'info', 2400);
+      return;
+    }
+    const rendered = renderElementsToPngDataUrl(elems);
+    if (!rendered || !rendered.dataUrl) return;
     try {
       const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}/save-solution-image`, {
         method: 'POST',
-        body: JSON.stringify({ snapshot_data_url: dataUrl }),
+        body: JSON.stringify({ snapshot_data_url: rendered.dataUrl }),
       });
       showToast(data.message || '已将选区图形存为本题解析配图', 'success', 3400);
     } catch (err) {
@@ -6198,6 +6250,58 @@
     showToast(`已将 ${toAdd.length} 笔转为虚线`, 'info', 1800);
   }
 
+  // 通用插件套索选区扩展槽（与任何具体插件完全解耦，无插件注册时隐藏零占位）
+  const lassoExtensionActions = new Map();
+
+  function renderLassoExtensionSlot(imagesOnly = false) {
+    const slot = els.lassoExtSlot;
+    if (!slot) return;
+    slot.replaceChildren();
+    let visibleCount = 0;
+    for (const spec of lassoExtensionActions.values()) {
+      if (spec.hideWhenImagesOnly && imagesOnly) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-lasso-btn';
+      btn.dataset.lassoExtId = spec.id;
+      btn.textContent = spec.label;
+      btn.title = spec.title || spec.label;
+      slot.appendChild(btn);
+      visibleCount += 1;
+    }
+    slot.hidden = visibleCount === 0;
+  }
+
+  function registerLassoAction(spec) {
+    if (
+      !spec ||
+      typeof spec !== 'object' ||
+      typeof spec.id !== 'string' ||
+      !spec.id.trim() ||
+      typeof spec.label !== 'string' ||
+      !spec.label.trim() ||
+      typeof spec.onSelect !== 'function'
+    ) {
+      return () => {};
+    }
+    const id = spec.id.trim();
+    const entry = {
+      id,
+      label: spec.label.trim().slice(0, 16),
+      title: String(spec.title || spec.label).trim().slice(0, 80),
+      hideWhenImagesOnly: Boolean(spec.hideWhenImagesOnly),
+      onSelect: spec.onSelect,
+    };
+    lassoExtensionActions.set(id, entry);
+    renderLassoExtensionSlot(Boolean(els.lassoBar?.classList?.contains('is-images-only')));
+    return () => {
+      if (lassoExtensionActions.get(id) === entry) {
+        lassoExtensionActions.delete(id);
+        renderLassoExtensionSlot(Boolean(els.lassoBar?.classList?.contains('is-images-only')));
+      }
+    };
+  }
+
   function setupLassoMagicBar() {
     if (!els.lassoBar) return;
     els.lassoBar.addEventListener('pointerdown', (evt) => evt.stopPropagation());
@@ -6208,6 +6312,31 @@
       const elems = getActiveSelectedElements();
       if (!editor || !jd || !elems.length) {
         hideLassoMagicBar();
+        return;
+      }
+
+      const extBtn = evt.target.closest('button[data-lasso-ext-id]');
+      if (extBtn) {
+        const spec = lassoExtensionActions.get(extBtn.dataset.lassoExtId);
+        if (spec) {
+          const rendered = renderElementsToPngDataUrl(elems);
+          if (rendered && rendered.dataUrl) {
+            try {
+              spec.onSelect({
+                dataUrl: rendered.dataUrl,
+                bbox: rendered.bbox,
+                strokeCount: rendered.strokeCount,
+                strokes: rendered.strokes,
+                clearSelection: () => {
+                  state.tools.select?.clearSelection?.();
+                  hideLassoMagicBar();
+                },
+              });
+            } catch (err) {
+              console.error('[whiteboard] lasso extension action failed:', err);
+            }
+          }
+        }
         return;
       }
 
@@ -12240,7 +12369,9 @@
       appendInlineMarkdownMath,
       readPref,
       writePref,
-      openCompanionSettings: (opts) => ensureCompanionPluginSettingsLoaded(opts).then((mod) => mod?.openModal?.()),
+      openCompanionSettings: (opts) =>
+        ensureCompanionPluginSettingsLoaded(opts).then((mod) => mod?.openModal?.(opts)),
+      registerLassoAction,
       refreshPluginState: () => refreshCompanionApiStatus(),
       reloadCompanionPlugin: () => handleCompanionHotInstalled(),
       recordArchiveUserMessage: (payload, opts) => archiveRuntime.client?.record('user_message', payload, opts),
@@ -14202,6 +14333,7 @@
     els.snapPillLabel = $('wbSnapPillLabel');
     els.axesPrompt = $('wbAxesPrompt');
     els.lassoBar = $('wbLassoBar');
+    els.lassoExtSlot = $('wbLassoExtSlot');
     els.cardFigHandle = $('wbCardFigHandle');
     els.cardFigBar = $('wbCardFigBar');
     els.cardFigSizeLabel = $('wbCardFigSizeLabel');

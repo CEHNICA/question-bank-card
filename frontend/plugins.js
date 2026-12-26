@@ -1187,7 +1187,7 @@
     renderDiscoveryPrompt,
     ensureCompanionSettingsLoaded,
     openCompanionSettings: (opts) =>
-      ensureCompanionSettingsLoaded(opts || {}).then((mod) => mod?.openModal?.()),
+      ensureCompanionSettingsLoaded(opts || {}).then((mod) => mod?.openModal?.(opts)),
     openWhiteboardSettings: (plugin) => openWhiteboardSettingsDialog(plugin || { id: "tiyouju-whiteboard" }),
   };
 })();

@@ -878,7 +878,7 @@ def request_allowed(method: str, path: str, *, whiteboard_write: bool = False) -
         # 题库工作台（Eagle 现代视图）及它的排版预览 iframe、手写白板；/library 经典页早已废弃，不再对局域网开放
         if path in {"/eagle", "/eagle/", "/eagle-print-preview.html", "/whiteboard", "/whiteboard/"}:
             return True
-        if _STATIC_PATH.match(path) and ".." not in path and _STATIC_EXT.search(path):
+        if not path.startswith("/api/") and _STATIC_PATH.match(path) and ".." not in path and _STATIC_EXT.search(path):
             return True
         if path in {
             "/api/health",

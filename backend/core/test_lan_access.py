@@ -458,6 +458,12 @@ class AddressAndRuleTests(SimpleTestCase):
             ("GET", "/api/whiteboards/companion/status"),
             ("GET", "/api/whiteboards/companion/settings"),
             ("GET", "/api/whiteboards/companion/avatar"),
+            ("GET", "/api/whiteboards/companion/handwriting"),
+            ("POST", "/api/whiteboards/companion/handwriting"),
+            ("GET", "/api/whiteboards/companion/handwriting/sheet.png"),
+            ("GET", "/api/whiteboards/companion/handwriting/samples/smp_aabbccddeeff.png"),
+            ("POST", "/api/whiteboards/companion/handwriting/quiz"),
+            ("POST", "/api/whiteboards/companion/handwriting/distill"),
             ("POST", f"/api/whiteboards/{QUESTION}/companion/check"),
             ("POST", f"/api/whiteboards/{QUESTION}/companion/prethink"),
             ("POST", f"/api/whiteboards/{QUESTION}/save-solution-image"),
@@ -1055,6 +1061,9 @@ class LanGatewayTests(LanStateTestCase, TestCase):
             ("get", "/"),
             ("post", "/api/lan/enable"),
             ("get", "/api/lan/settings"),
+            ("get", "/api/whiteboards/companion/handwriting"),
+            ("get", "/api/whiteboards/companion/handwriting/sheet.png"),
+            ("post", "/api/whiteboards/companion/handwriting/quiz"),
         ):
             with self.subTest(path=path):
                 extra = {"HTTP_X_QB_REQUEST": "1", "content_type": "application/json"} if method == "post" else {}
