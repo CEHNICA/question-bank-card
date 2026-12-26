@@ -330,12 +330,37 @@ def health(*, timeout: float = 1.5) -> dict[str, Any] | None:
     return None
 
 
+def _ensure_endpoint_or_raise() -> tuple[str, str]:
+    url, token = get_endpoint()
+    if url:
+        return url, token
+    if not has_test_override():
+        from . import plugins
+
+        if plugins.is_companion_enabled() and plugins.ensure_companion_running(raise_on_fail=False):
+            url, token = get_endpoint()
+            if url:
+                return url, token
+    raise SidecarUnavailableError
+
+
+def _try_recover_managed_endpoint(failed_url: str) -> tuple[str, str] | None:
+    if has_test_override() or not _is_loopback_url(failed_url):
+        return None
+    from . import plugins
+
+    if not plugins.is_companion_enabled():
+        return None
+    if not plugins.ensure_companion_running(raise_on_fail=False):
+        return None
+    url, token = get_endpoint()
+    return (url, token) if url else None
+
+
 def request_json(
     method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: tuple[float, float] = (5.0, 180.0)
 ) -> tuple[int, dict[str, Any]]:
-    url, token = get_endpoint()
-    if not url:
-        raise SidecarUnavailableError
+    url, token = _ensure_endpoint_or_raise()
     try:
         resp = requests.request(
             method=method.upper(),
@@ -345,6 +370,22 @@ def request_json(
             timeout=timeout,
             allow_redirects=False,
         )
+    except requests.ConnectionError as exc:
+        recovered = _try_recover_managed_endpoint(url)
+        if recovered is None:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
+        rec_url, rec_token = recovered
+        try:
+            resp = requests.request(
+                method=method.upper(),
+                url=f"{rec_url}{path}",
+                json=payload if payload is not None else None,
+                headers=_headers(rec_token),
+                timeout=timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc2:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc2}") from exc2
     except requests.RequestException as exc:
         raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
     try:
@@ -357,11 +398,18 @@ def request_json(
 
 
 def request_bytes(path: str, *, timeout: tuple[float, float] = (3.0, 20.0)) -> tuple[int, bytes, str, str]:
-    url, token = get_endpoint()
-    if not url:
-        raise SidecarUnavailableError
+    url, token = _ensure_endpoint_or_raise()
     try:
         resp = requests.get(f"{url}{path}", headers=_headers(token), timeout=timeout, allow_redirects=False)
+    except requests.ConnectionError as exc:
+        recovered = _try_recover_managed_endpoint(url)
+        if recovered is None:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
+        rec_url, rec_token = recovered
+        try:
+            resp = requests.get(f"{rec_url}{path}", headers=_headers(rec_token), timeout=timeout, allow_redirects=False)
+        except requests.RequestException as exc2:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc2}") from exc2
     except requests.RequestException as exc:
         raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
     return (
@@ -375,9 +423,7 @@ def request_bytes(path: str, *, timeout: tuple[float, float] = (3.0, 20.0)) -> t
 def open_stream(
     method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: tuple[float, float] = (10.0, 240.0)
 ) -> requests.Response:
-    url, token = get_endpoint()
-    if not url:
-        raise SidecarUnavailableError
+    url, token = _ensure_endpoint_or_raise()
     try:
         return requests.request(
             method=method.upper(),
@@ -388,6 +434,23 @@ def open_stream(
             allow_redirects=False,
             stream=True,
         )
+    except requests.ConnectionError as exc:
+        recovered = _try_recover_managed_endpoint(url)
+        if recovered is None:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
+        rec_url, rec_token = recovered
+        try:
+            return requests.request(
+                method=method.upper(),
+                url=f"{rec_url}{path}",
+                json=payload if payload is not None else None,
+                headers=_headers(rec_token, extra={"Accept": "text/event-stream"}),
+                timeout=timeout,
+                allow_redirects=False,
+                stream=True,
+            )
+        except requests.RequestException as exc2:
+            raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc2}") from exc2
     except requests.RequestException as exc:
         raise SidecarUnavailableError(f"独立伴学引擎暂不可达：{exc}") from exc
 

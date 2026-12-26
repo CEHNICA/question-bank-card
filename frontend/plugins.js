@@ -23,16 +23,31 @@
   }
 
   function loadStylesheetOnce(id, href, { forceReload = false } = {}) {
-    if (typeof document === "undefined") return;
+    if (typeof document === "undefined") return Promise.resolve();
     let link = document.getElementById(id);
-    if (link && !forceReload) return;
-    if (!link) {
-      link = document.createElement("link");
-      link.id = id;
-      link.rel = "stylesheet";
-      document.head.append(link);
-    }
-    link.href = href;
+    if (link && !forceReload) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const timer = typeof setTimeout === "function" ? setTimeout(finish, 1500) : null;
+      const onDone = () => {
+        if (timer) clearTimeout(timer);
+        finish();
+      };
+      if (!link) {
+        link = document.createElement("link");
+        link.id = id;
+        link.rel = "stylesheet";
+        document.head.append(link);
+      }
+      link.onload = onDone;
+      link.onerror = onDone;
+      link.href = href;
+    });
   }
 
   function loadScriptDynamic(src) {
@@ -60,7 +75,7 @@
     }
     const bust = Date.now();
     const task = (async () => {
-      loadStylesheetOnce("tugCompanionSettingsCss", `/static/companion-plugin-settings.css?v=${bust}`, {
+      const cssReady = loadStylesheetOnce("tugCompanionSettingsCss", `/static/companion-plugin-settings.css?v=${bust}`, {
         forceReload: true,
       });
       if (
@@ -69,7 +84,7 @@
       ) {
         await loadScriptDynamic(`/static/whiteboard-stickers.js?v=${bust}`);
       }
-      await loadScriptDynamic(`/static/companion-plugin-settings.js?v=${bust}`);
+      await Promise.all([cssReady, loadScriptDynamic(`/static/companion-plugin-settings.js?v=${bust}`)]);
       const loaded = typeof window !== "undefined" ? window.CompanionPluginSettings || null : null;
       if (!loaded || loaded.__stub) {
         state.companionSettingsLoadPromise = null;
@@ -320,7 +335,11 @@
     try {
       const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/check-update`);
       state.updateInfoById[pluginId] = res;
-      if (res.has_update && res.latest_version) {
+      if (res.requires_host_upgrade && res.min_host_version) {
+        state.statusText = `云端新版（v${res.latest_version || ""}）需要题有据主程序 ≥ v${res.min_host_version}，请先升级主程序`;
+        state.statusTone = "";
+        setCardStatus(pluginId, state.statusText, "");
+      } else if (res.has_update && res.latest_version) {
         state.statusText = `${pluginName || pluginId} 发现新版 v${res.latest_version}，点击「更新至 v${res.latest_version}」即可在线升级（数据自动保留）`;
         state.statusTone = "is-success";
         setCardStatus(pluginId, `发现新版 v${res.latest_version}，点击上方按钮即可在线更新（个人数据自动保留）`, "is-success");

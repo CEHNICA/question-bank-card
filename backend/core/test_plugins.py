@@ -420,7 +420,12 @@ class PluginSystemTests(TestCase):
                 with mock.patch.object(
                     companion_client,
                     "request_bytes",
-                    return_value=(200, b"/* proprietary-settings-js */", "application/javascript; charset=utf-8", "no-cache"),
+                    return_value=(
+                        200,
+                        b"/* proprietary-settings-js */",
+                        "application/javascript; charset=utf-8",
+                        "no-cache",
+                    ),
                 ):
                     live_js = self.client.get("/static/companion-plugin-settings.js")
                     self.assertEqual(live_js.status_code, 200)
@@ -434,3 +439,72 @@ class PluginSystemTests(TestCase):
                     self.assertEqual(live_css.status_code, 200)
                     self.assertEqual(live_css.content, b".tug-companion-settings-root{}")
 
+    def test_entitlement_enforcement_and_min_host_version_guard(self) -> None:
+        with override_settings(DATA_ROOT=self.data_root, PLUGINS_ROOT=self.plugins_root):
+            with mock.patch.object(plugins, "_sibling_companion_repo", return_value=None):
+                # 1) 未授权时，离线包安装、开关启用与启动 Sidecar 均被 403 拦截
+                denied = {"mode": "paid", "granted": False, "requires_code": True, "label": "需激活"}
+                archive_ok = _make_zip_bytes(
+                    {
+                        "tiyouju-companion/tiyouju-companion.exe": b"stub-ok",
+                        "tiyouju-companion/manifest.json": json.dumps({"version": "3.10.0"}).encode("utf-8"),
+                    }
+                )
+                with mock.patch.object(plugins, "check_entitlement", return_value=denied):
+                    with self.assertRaises(plugins.PluginError) as ctx_arch:
+                        plugins.install_plugin_archive(plugins.PLUGIN_COMPANION, archive_ok)
+                    self.assertEqual(ctx_arch.exception.status, 403)
+                    with self.assertRaises(plugins.PluginError) as ctx_en:
+                        plugins.set_plugin_enabled(plugins.PLUGIN_COMPANION, True)
+                    self.assertEqual(ctx_en.exception.status, 403)
+
+                # 2) 离线插件包声明的 min_host_version 高于主程序版本时拒绝安装
+                archive_future = _make_zip_bytes(
+                    {
+                        "tiyouju-companion/tiyouju-companion.exe": b"stub-future",
+                        "tiyouju-companion/manifest.json": json.dumps(
+                            {"version": "9.0.0", "min_host_version": "99.0.0"}
+                        ).encode("utf-8"),
+                    }
+                )
+                with self.assertRaises(plugins.PluginError) as ctx_min:
+                    plugins.install_plugin_archive(plugins.PLUGIN_COMPANION, archive_future)
+                self.assertIn("99.0.0", str(ctx_min.exception))
+
+                # 3) 云端目录新版要求更高主程序版本时，check_plugin_update 标记 requires_host_upgrade 且不开放升级
+                plugins.install_plugin_archive(plugins.PLUGIN_COMPANION, archive_ok)
+                future_catalog = {
+                    "plugins": [
+                        {
+                            "id": plugins.PLUGIN_COMPANION,
+                            "version": "9.0.0",
+                            "min_host_version": "99.0.0",
+                            "download_url": "https://example.invalid/future.zip",
+                        }
+                    ]
+                }
+                with mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=future_catalog):
+                    chk = plugins.check_plugin_update(plugins.PLUGIN_COMPANION)
+                    self.assertFalse(chk["compatible"])
+                    self.assertTrue(chk["requires_host_upgrade"])
+                    self.assertFalse(chk["has_update"])
+                    with self.assertRaises(plugins.PluginError):
+                        plugins.update_plugin(plugins.PLUGIN_COMPANION)
+
+                # 4) Sidecar 偶发断连（ConnectionError）时自动重拉一次并成功恢复请求
+                companion_client.set_managed_endpoint("http://127.0.0.1:41234", "tok-a")
+                resp_ok = mock.Mock(status_code=200)
+                resp_ok.json.return_value = {"ok": True, "recovered": True}
+                with (
+                    mock.patch.object(
+                        companion_client.requests,
+                        "request",
+                        side_effect=[companion_client.requests.ConnectionError("refused"), resp_ok],
+                    ) as m_req,
+                    mock.patch.object(plugins, "ensure_companion_running", return_value=True) as m_ensure,
+                ):
+                    code, payload = companion_client.request_json("GET", "/v1/status")
+                self.assertEqual(code, 200)
+                self.assertTrue(payload.get("recovered"))
+                m_ensure.assert_called_once()
+                self.assertEqual(m_req.call_count, 2)
