@@ -3,11 +3,11 @@
  *
  * 覆盖能力：
  *  1. Draw & Hold 智能图形规整：直线 / 箭头 / 正圆 / 椭圆 / 三角形 /
- *     矩形与正方形 / 平行四边形 / 菱形 / 梯形 / 圆弧 / 直角坐标系
- *  2. 规整后不抬笔橡皮筋微调（端点 / 角度 / 半径 / 缩放与旋转）
+ *     矩形与正方形 / 平行四边形 / 菱形 / 梯形 / 圆弧 / 抛物线 / 双曲线 / 直角坐标系
+ *  2. 规整后不抬笔橡皮筋微调（端点 / 角度 / 半径 / 开口 / 缩放与旋转）
  *  3. OneNote 风格「乱划擦除」（Scratch-to-Erase）多保险防误触识别
- *  4. 实线 / 虚线 / 立体几何半虚线椭圆路径生成与 js-draw Stroke 构图
- *  5. 顶点 / 端点 / 圆心磁吸吸附与虚拟数学直尺贴边投影
+ *  4. 实线 / 虚线 / 立体几何半虚线椭圆 / 焦点准线与渐近线路径生成
+ *  5. 顶点 / 端点 / 圆心 / 焦点 / 相切 / 对齐的对象靠近磁吸（含滞回拉脱）与虚拟数学直尺贴边投影
  * ========================================================================== */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -875,18 +875,27 @@
 
     const armA = fitStraightArm(strokes[0]);
     const armB = fitStraightArm(strokes[1]);
-    if (!armA || !armB) return null;
+    if (armA && armB) {
+      const cross = validateCrossSegments(
+        armA.start,
+        armA.end,
+        armB.start,
+        armB.end,
+        (armA.err + armB.err) / 2,
+      );
+      if (cross) {
+        cross.score = Math.max(0, Math.min(1, 1 - cross.error * 4));
+        return cross;
+      }
+    }
 
-    const cross = validateCrossSegments(
-      armA.start,
-      armA.end,
-      armB.start,
-      armB.end,
-      (armA.err + armB.err) / 2,
-    );
-    if (!cross) return null;
-    cross.score = Math.max(0, Math.min(1, 1 - cross.error * 4));
-    return cross;
+    // 两笔背向弯弧自动合体识别为标准双曲线（支持左右、上下及 45° 反比例双支）
+    const hyp = fitHyperbolaFromTwoBranches(strokes[0], strokes[1], options);
+    if (hyp) {
+      hyp.score = Math.max(0, Math.min(1, 1 - Math.max(0, hyp.error) * 4));
+      return hyp;
+    }
+    return null;
   }
 
   function isRoughlyClosed(pts, bbox) {
@@ -1583,6 +1592,7 @@
       dashed: false,
       sagittaRatio,
       error: rms / Math.max(12, r),
+      pxNormRms: rms / Math.max(24, bbox.maxDim),
       anchors: [
         { x: ux, y: uy, kind: 'center' },
         { x: ux + Math.cos(startAngle) * r, y: uy + Math.sin(startAngle) * r, kind: 'endpoint' },
@@ -1600,8 +1610,687 @@
     return arcShape;
   }
 
+  // =========================== 圆锥曲线：抛物线与双曲线 ===========================
+
   /**
-   * 综合图形识别入口（Draw & Hold）—— #93 + #98 + #102 并行候选打分排序 + 多解释返回
+   * 3x3 线性方程组部分主元高斯消元（用于二次曲线最小二乘拟合，防病态奇异）
+   */
+  function solveLinear3x3(mat, rhs) {
+    const a = [
+      [mat[0][0], mat[0][1], mat[0][2], rhs[0]],
+      [mat[1][0], mat[1][1], mat[1][2], rhs[1]],
+      [mat[2][0], mat[2][1], mat[2][2], rhs[2]],
+    ];
+    for (let col = 0; col < 3; col += 1) {
+      let pivot = col;
+      let maxAbs = Math.abs(a[col][col]);
+      for (let r = col + 1; r < 3; r += 1) {
+        const v = Math.abs(a[r][col]);
+        if (v > maxAbs) {
+          maxAbs = v;
+          pivot = r;
+        }
+      }
+      if (!Number.isFinite(maxAbs) || maxAbs < 1e-12) return null;
+      if (pivot !== col) {
+        const tmp = a[col];
+        a[col] = a[pivot];
+        a[pivot] = tmp;
+      }
+      const diag = a[col][col];
+      for (let c = col; c < 4; c += 1) a[col][c] /= diag;
+      for (let r = 0; r < 3; r += 1) {
+        if (r === col) continue;
+        const factor = a[r][col];
+        if (Math.abs(factor) < 1e-15) continue;
+        for (let c = col; c < 4; c += 1) a[r][c] -= factor * a[col][c];
+      }
+    }
+    const sol = [a[0][3], a[1][3], a[2][3]];
+    if (sol.some((v) => !Number.isFinite(v))) return null;
+    return sol;
+  }
+
+  /**
+   * 计算标准抛物线上横向局部坐标 u 处的世界点
+   * 局部坐标系：vertex 为原点，ev = (cos(axisAngle), sin(axisAngle)) 为开口对称轴正方向，eu = (-sin, cos)
+   */
+  function parabolaPointAt(shape, u) {
+    const vtx = shape?.vertex || { x: 0, y: 0 };
+    const ang = Number(shape?.axisAngle) || 0;
+    const a = Math.max(1e-6, Number(shape?.a) || 0.01);
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const v = a * u * u;
+    return {
+      x: vtx.x - u * sinA + v * cosA,
+      y: vtx.y + u * cosA + v * sinA,
+    };
+  }
+
+  function parabolaFocus(shape) {
+    const vtx = shape?.vertex || { x: 0, y: 0 };
+    const ang = Number(shape?.axisAngle) || 0;
+    const a = Math.max(1e-6, Number(shape?.a) || 0.01);
+    // 焦距 f = p/2 = 1/(4a)，限幅避免极扁抛物线焦点飘到画布外太远
+    const uMax = Math.max(12, Number(shape?.uMax) || 60);
+    const f = Math.min(uMax * 4, Math.max(4, 1 / (4 * a)));
+    return {
+      x: vtx.x + Math.cos(ang) * f,
+      y: vtx.y + Math.sin(ang) * f,
+    };
+  }
+
+  function parabolaDirectrixSegment(shape) {
+    const vtx = shape?.vertex || { x: 0, y: 0 };
+    const ang = Number(shape?.axisAngle) || 0;
+    const a = Math.max(1e-6, Number(shape?.a) || 0.01);
+    const uMax = Math.max(12, Number(shape?.uMax) || 60);
+    const f = Math.min(uMax * 3.2, Math.max(6, 1 / (4 * a)));
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const footX = vtx.x - cosA * f;
+    const footY = vtx.y - sinA * f;
+    const halfSpan = Math.max(uMax * 1.08, 28);
+    return [
+      { x: footX + sinA * halfSpan, y: footY - cosA * halfSpan },
+      { x: footX - sinA * halfSpan, y: footY + cosA * halfSpan },
+    ];
+  }
+
+  function sampleParabolaPoints(shape, steps = 48) {
+    const uMax = Math.max(6, Number(shape?.uMax) || 60);
+    const n = Math.max(16, steps);
+    const out = [];
+    for (let i = 0; i <= n; i += 1) {
+      const u = -uMax + (2 * uMax * i) / n;
+      out.push(parabolaPointAt(shape, u));
+    }
+    return out;
+  }
+
+  /**
+   * 计算标准双曲线上某一支（sign = +1 或 -1）在双曲角 t 处的世界点
+   * 局部坐标系：中心 (cx, cy)，实轴沿 rotation 方向：u = sign * a * cosh(t), v = b * sinh(t)
+   */
+  function hyperbolaBranchPoint(shape, sign, t) {
+    const cx = Number(shape?.cx) || 0;
+    const cy = Number(shape?.cy) || 0;
+    const a = Math.max(4, Number(shape?.a) || 30);
+    const b = Math.max(4, Number(shape?.b) || 30);
+    const rot = Number(shape?.rotation) || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const u = (sign >= 0 ? 1 : -1) * a * Math.cosh(t);
+    const v = b * Math.sinh(t);
+    return {
+      x: cx + u * cosR - v * sinR,
+      y: cy + u * sinR + v * cosR,
+    };
+  }
+
+  function sampleHyperbolaBranch(shape, sign, steps = 40) {
+    const tMax = Math.max(0.45, Math.min(2.2, Number(shape?.tMax) || 1.25));
+    const n = Math.max(14, steps);
+    const out = [];
+    for (let i = 0; i <= n; i += 1) {
+      const t = -tMax + (2 * tMax * i) / n;
+      out.push(hyperbolaBranchPoint(shape, sign, t));
+    }
+    return out;
+  }
+
+  function hyperbolaFoci(shape) {
+    const cx = Number(shape?.cx) || 0;
+    const cy = Number(shape?.cy) || 0;
+    const a = Math.max(4, Number(shape?.a) || 30);
+    const b = Math.max(4, Number(shape?.b) || 30);
+    const c = Math.hypot(a, b);
+    const rot = Number(shape?.rotation) || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    return [
+      { x: cx + c * cosR, y: cy + c * sinR },
+      { x: cx - c * cosR, y: cy - c * sinR },
+    ];
+  }
+
+  function hyperbolaAsymptoteSegments(shape) {
+    const cx = Number(shape?.cx) || 0;
+    const cy = Number(shape?.cy) || 0;
+    const a = Math.max(4, Number(shape?.a) || 30);
+    const b = Math.max(4, Number(shape?.b) || 30);
+    const tMax = Math.max(0.45, Math.min(2.2, Number(shape?.tMax) || 1.25));
+    const rot = Number(shape?.rotation) || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const uSpan = a * Math.cosh(tMax) * 1.04;
+    const vSpan = (b / a) * uSpan;
+    const toWorld = (u, v) => ({
+      x: cx + u * cosR - v * sinR,
+      y: cy + u * sinR + v * cosR,
+    });
+    return [
+      [toWorld(-uSpan, -vSpan), toWorld(uSpan, vSpan)],
+      [toWorld(-uSpan, vSpan), toWorld(uSpan, -vSpan)],
+    ];
+  }
+
+  function buildFocusMarkerSubpaths(pt, radius = 4.5) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return [];
+    const r = Math.max(2.5, Number(radius) || 4.5);
+    return [
+      {
+        points: [
+          { x: pt.x, y: pt.y - r },
+          { x: pt.x + r, y: pt.y },
+          { x: pt.x, y: pt.y + r },
+          { x: pt.x - r, y: pt.y },
+          { x: pt.x, y: pt.y - r },
+        ],
+        closed: false,
+      },
+    ];
+  }
+
+  /**
+   * 给定候选对称轴角 theta，将点列投影到局部坐标系并执行二次多项式最小二乘拟合 v = c2*u^2 + c1*u + c0
+   */
+  function evaluateParabolaAxisCandidate(work, theta, bboxMaxDim) {
+    const cosA = Math.cos(theta);
+    const sinA = Math.sin(theta);
+    const n = work.length;
+    const us = new Array(n);
+    const vs = new Array(n);
+    let uMin = Infinity;
+    let uMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (let i = 0; i < n; i += 1) {
+      const p = work[i];
+      // eu = (-sinA, cosA), ev = (cosA, sinA)
+      const u = -p.x * sinA + p.y * cosA;
+      const v = p.x * cosA + p.y * sinA;
+      us[i] = u;
+      vs[i] = v;
+      if (u < uMin) uMin = u;
+      if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+    }
+    const spanU = uMax - uMin;
+    const spanV = vMax - vMin;
+    if (spanU < 16 || spanV < 10) return null;
+
+    // 校验沿 u 方向单调推进（排除超过 180° 内卷的 C 形圆弧、闭合环和 S 形曲线）
+    let posSteps = 0;
+    let negSteps = 0;
+    const uStepFloor = Math.max(0.25, spanU * 0.008);
+    for (let i = 1; i < n; i += 1) {
+      const du = us[i] - us[i - 1];
+      if (du > uStepFloor) posSteps += 1;
+      else if (du < -uStepFloor) negSteps += 1;
+    }
+    const totalDirSteps = posSteps + negSteps;
+    if (totalDirSteps < 4) return null;
+    const monoRatio = Math.max(posSteps, negSteps) / totalDirSteps;
+    if (monoRatio < 0.84) return null;
+
+    // 归一化局部横坐标以保证正规方程数值稳定
+    const uMid = (uMin + uMax) / 2;
+    const halfU = Math.max(1, spanU / 2);
+    let s0 = 0;
+    let s1 = 0;
+    let s2 = 0;
+    let s3 = 0;
+    let s4 = 0;
+    let t0 = 0;
+    let t1 = 0;
+    let t2 = 0;
+    for (let i = 0; i < n; i += 1) {
+      const x = (us[i] - uMid) / halfU;
+      const x2 = x * x;
+      const y = vs[i];
+      s0 += 1;
+      s1 += x;
+      s2 += x2;
+      s3 += x2 * x;
+      s4 += x2 * x2;
+      t0 += y;
+      t1 += x * y;
+      t2 += x2 * y;
+    }
+    const sol = solveLinear3x3(
+      [
+        [s4, s3, s2],
+        [s3, s2, s1],
+        [s2, s1, s0],
+      ],
+      [t2, t1, t0],
+    );
+    if (!sol) return null;
+    const [k2, k1, k0] = sol;
+    // 要求开口向 +ev 方向（k2 > 0）
+    const a = k2 / (halfU * halfU);
+    if (!Number.isFinite(a) || a <= 1e-6) return null;
+
+    const x0 = -k1 / (2 * k2);
+    const u0 = uMid + x0 * halfU;
+    const v0 = k0 - (k1 * k1) / (4 * k2);
+
+    // 校验顶点必须落在曲线内部而非边缘，确保画的是对称双臂抛物线而非半段斜弧
+    const leftSpan = u0 - uMin;
+    const rightSpan = uMax - u0;
+    if (leftSpan <= 0 || rightSpan <= 0) return null;
+    const minorWingRatio = Math.min(leftSpan, rightSpan) / spanU;
+    if (minorWingRatio < 0.24) return null;
+
+    // 计算正交近似几何距离（比纯垂直残差对陡峭两翼精准得多）
+    let sumSq = 0;
+    let maxErr = 0;
+    let apexIdx = 0;
+    let minAbsDu = Infinity;
+    for (let i = 0; i < n; i += 1) {
+      const du = us[i] - u0;
+      if (Math.abs(du) < minAbsDu) {
+        minAbsDu = Math.abs(du);
+        apexIdx = i;
+      }
+      const predV = v0 + a * du * du;
+      const slope = 2 * a * du;
+      const orthoErr = Math.abs(vs[i] - predV) / Math.hypot(1, slope);
+      sumSq += orthoErr * orthoErr;
+      if (orthoErr > maxErr) maxErr = orthoErr;
+    }
+    const orthoRms = Math.sqrt(sumSq / n);
+    const symUMax = Math.max(10, (leftSpan + rightSpan) * 0.5);
+    const depth = a * symUMax * symUMax;
+    const depthWidthRatio = depth / Math.max(1, symUMax * 2);
+
+    const vertex = {
+      x: -u0 * sinA + v0 * cosA,
+      y: u0 * cosA + v0 * sinA,
+    };
+    return {
+      theta,
+      vertex,
+      a,
+      uMax: symUMax,
+      depth,
+      depthWidthRatio,
+      minorWingRatio,
+      orthoRms,
+      maxErr,
+      pxNormRms: orthoRms / Math.max(24, bboxMaxDim),
+      pxNormMax: maxErr / Math.max(24, bboxMaxDim),
+      apexIdx,
+    };
+  }
+
+  /**
+   * 标准抛物线识别器（开放单笔 U / ∩ / ⊂ / ⊃）
+   * 核心防误判策略：
+   *  1. 双段折线 V 对照检验：抛物线每翼均呈二次弯曲，其 RMS 必然远小于折线 [start->apex->end]（挡住全部 V/L/对号 ✓）；
+   *  2. 深度跨度比 >= 0.28（挡住 30°~115° 浅圆弧与轻微弯直线）；
+   *  3. 沿横轴单调推进 >= 84%（挡住超 180° 内卷 C 形圆弧）；
+   *  4. 与 fitArc 共享同一像素级归一化误差 pxNormRms，供 recognizeShape 公平裁决并互留 alternatives。
+   */
+  function fitParabola(pts, bbox, features = null, options = {}) {
+    if (!Array.isArray(pts) || pts.length < 5 || isRoughlyClosed(pts, bbox)) return null;
+    if (bbox.maxDim < 28) return null;
+    const work = pts.length < 24 ? resampleToCount(pts, 32) : resampleToCount(pts, Math.min(64, pts.length));
+    const start = work[0];
+    const end = work[work.length - 1];
+    const chord = dist(start, end);
+    const pathLen = polylineLength(work);
+    if (chord < 18 || pathLen < 34) return null;
+    // 太直的线绝不是抛物线
+    if (pathLen / chord < 1.07 || pathLen / chord > 4.2) return null;
+
+    // 构造初始候选对称轴角：弦法向正反、四正交轴、四对角轴
+    const chordAng = Math.atan2(end.y - start.y, end.x - start.x);
+    const seedAngles = [
+      normalizeAngle(chordAng + Math.PI / 2),
+      normalizeAngle(chordAng - Math.PI / 2),
+      0,
+      Math.PI / 2,
+      -Math.PI / 2,
+      Math.PI,
+      Math.PI / 4,
+      -Math.PI / 4,
+      (3 * Math.PI) / 4,
+      -(3 * Math.PI) / 4,
+    ];
+
+    let best = null;
+    for (let i = 0; i < seedAngles.length; i += 1) {
+      const cand = evaluateParabolaAxisCandidate(work, seedAngles[i], bbox.maxDim);
+      if (!cand) continue;
+      if (!best || cand.orthoRms < best.orthoRms) best = cand;
+    }
+    if (!best) return null;
+
+    // 在最佳轴向附近做精细角度搜索（±12° 内逐步细化至 1°）
+    let centerTheta = best.theta;
+    for (const stepDeg of [4, 1.5]) {
+      let improved = best;
+      for (let k = -3; k <= 3; k += 1) {
+        if (k === 0) continue;
+        const cand = evaluateParabolaAxisCandidate(work, normalizeAngle(centerTheta + k * stepDeg * DEG), bbox.maxDim);
+        if (cand && cand.orthoRms < improved.orthoRms) {
+          improved = cand;
+        }
+      }
+      best = improved;
+      centerTheta = best.theta;
+    }
+
+    // 轴向规整：接近水平/竖直（±13°）或 ±45°（±5°）时吸附为标准方位并重拟合
+    let snappedTheta = snapAngleRad(best.theta, 90, 13);
+    if (snappedTheta === best.theta) {
+      snappedTheta = snapAngleRad(best.theta, 45, 5);
+    }
+    if (snappedTheta !== best.theta) {
+      const snappedFit = evaluateParabolaAxisCandidate(work, snappedTheta, bbox.maxDim);
+      if (snappedFit && snappedFit.orthoRms <= Math.max(best.orthoRms * 1.45, best.orthoRms + 2.4)) {
+        best = snappedFit;
+      }
+    }
+
+    // 深度/开口宽比门槛：浅弧（θ <= 115°）归圆弧，典型抛物线要求 H/W >= 0.28
+    const minDepthRatio = Number(options.minDepthWidthRatio) || 0.28;
+    if (best.depthWidthRatio < minDepthRatio || best.depthWidthRatio > 3.2) return null;
+    if (best.pxNormRms > 0.062 || best.pxNormMax > 0.165) return null;
+
+    // 双段折线 V 对照基线：100% 排除 V 形折线、L 折角、对号 ✓
+    const apexPt = work[Math.max(1, Math.min(work.length - 2, best.apexIdx))];
+    let vSumSq = 0;
+    for (let i = 0; i < work.length; i += 1) {
+      const d = i <= best.apexIdx
+        ? pointToSegmentDist(work[i], start, apexPt)
+        : pointToSegmentDist(work[i], apexPt, end);
+      vSumSq += d * d;
+    }
+    const vCornerRms = Math.sqrt(vSumSq / work.length);
+    if (best.orthoRms > vCornerRms * 0.80) return null;
+
+    // 防止尖锐单折角仍以微弱优势混入
+    const feat = features || computeDirectionFeatures(work);
+    if (feat.dcr > 3.6 && best.orthoRms > vCornerRms * 0.62) return null;
+
+    const shape = recomputeAnchors({
+      kind: 'parabola',
+      label: '抛物线',
+      vertex: best.vertex,
+      axisAngle: best.theta,
+      a: best.a,
+      uMax: best.uMax,
+      showFocusDirectrix: false,
+      dashed: false,
+      depthWidthRatio: best.depthWidthRatio,
+      error: best.pxNormRms,
+      pxNormRms: best.pxNormRms,
+    });
+    return shape;
+  }
+
+  /**
+   * 双曲线单支轻量特征拟合（允许比完整抛物线更浅的对称弯曲，如双曲线单支或反比例单支）
+   */
+  function fitSingleHyperbolaBranchFeature(rawPts) {
+    if (!Array.isArray(rawPts) || rawPts.length < 4) return null;
+    const pts = trimStationaryTail(rawPts, 3.5);
+    const bbox = bboxOfPoints(pts);
+    if (bbox.maxDim < 22 || isRoughlyClosed(pts, bbox)) return null;
+    const work = resampleToCount(pts, Math.min(48, Math.max(20, pts.length)));
+    const start = work[0];
+    const end = work[work.length - 1];
+    const chord = dist(start, end);
+    const pathLen = polylineLength(work);
+    if (chord < 16 || pathLen < 24 || pathLen / chord < 1.05 || pathLen / chord > 3.8) return null;
+
+    const chordAng = Math.atan2(end.y - start.y, end.x - start.x);
+    const seeds = [
+      normalizeAngle(chordAng + Math.PI / 2),
+      normalizeAngle(chordAng - Math.PI / 2),
+      0, Math.PI / 2, -Math.PI / 2, Math.PI,
+      Math.PI / 4, -Math.PI / 4, (3 * Math.PI) / 4, -(3 * Math.PI) / 4,
+    ];
+    let best = null;
+    for (let i = 0; i < seeds.length; i += 1) {
+      const c = evaluateParabolaAxisCandidate(work, seeds[i], bbox.maxDim);
+      if (c && (!best || c.orthoRms < best.orthoRms)) best = c;
+    }
+    if (!best) return null;
+    if (best.depthWidthRatio < 0.14 || best.pxNormRms > 0.085) return null;
+
+    // 排除纯直线 V 折角（防止把两个尖括号 < > 误判成双曲线）
+    const apexPt = work[Math.max(1, Math.min(work.length - 2, best.apexIdx))];
+    let vSumSq = 0;
+    for (let i = 0; i < work.length; i += 1) {
+      const d = i <= best.apexIdx
+        ? pointToSegmentDist(work[i], start, apexPt)
+        : pointToSegmentDist(work[i], apexPt, end);
+      vSumSq += d * d;
+    }
+    const vCornerRms = Math.sqrt(vSumSq / work.length);
+    if (best.orthoRms > vCornerRms * 0.88) return null;
+
+    return {
+      work,
+      bbox,
+      vertex: best.vertex,
+      axisAngle: best.theta,
+      openDir: { x: Math.cos(best.theta), y: Math.sin(best.theta) },
+      uMax: best.uMax,
+      depth: best.depth,
+      chord,
+    };
+  }
+
+  /**
+   * 创造性双曲线识别：两笔背向弯弧自动合体为标准双曲线（左右 / 上下 / ±45° 反比例双支）
+   * 严格防误判：
+   *  - 两支不得相交；
+   *  - 两支开口必须严格背向向外（(V1 - O)·d1 > 0 且 (V2 - O)·d2 > 0，绝不误判合抱括号 ()）；
+   *  - 支持附近直角坐标系原点自动微吸对齐。
+   */
+  function fitHyperbolaFromTwoBranches(rawPtsA, rawPtsB, options = {}) {
+    const brA = fitSingleHyperbolaBranchFeature(rawPtsA);
+    const brB = fitSingleHyperbolaBranchFeature(rawPtsB);
+    if (!brA || !brB) return null;
+
+    // 1. 开口方向必须近似相反（夹角 >= 134°）
+    const dirDot = brA.openDir.x * brB.openDir.x + brA.openDir.y * brB.openDir.y;
+    if (dirDot > -0.68) return null;
+
+    // 2. 两支不能相交
+    const segA = resampleToCount(brA.work, 14);
+    const segB = resampleToCount(brB.work, 14);
+    for (let i = 1; i < segA.length; i += 1) {
+      for (let j = 1; j < segB.length; j += 1) {
+        if (segmentsIntersect(segA[i - 1], segA[i], segB[j - 1], segB[j])) return null;
+      }
+    }
+
+    // 3. 核心背向校验：两顶点连线方向必须与开口方向一致，且各自背离中心向外张开（排除 () 括号）
+    const vDist = dist(brA.vertex, brB.vertex);
+    const maxSpan = Math.max(brA.chord, brB.chord);
+    const minSpan = Math.min(brA.chord, brB.chord);
+    if (minSpan < 16 || maxSpan / Math.max(1, minSpan) > 2.65) return null;
+    if (vDist < 14 || vDist > maxSpan * 4.2) return null;
+
+    let cx = (brA.vertex.x + brB.vertex.x) / 2;
+    let cy = (brA.vertex.y + brB.vertex.y) / 2;
+    const wA = { x: (brA.vertex.x - cx) / (vDist / 2), y: (brA.vertex.y - cy) / (vDist / 2) };
+    const wB = { x: (brB.vertex.x - cx) / (vDist / 2), y: (brB.vertex.y - cy) / (vDist / 2) };
+    const outA = wA.x * brA.openDir.x + wA.y * brA.openDir.y;
+    const outB = wB.x * brB.openDir.x + wB.y * brB.openDir.y;
+    if (outA < 0.62 || outB < 0.62) return null;
+
+    // 4. 实轴方向融合（顶点连线 + 开口方向均值），规范到 [-π/2, π/2) 并吸附 0°/90°/±45°
+    const axisDirX = wA.x + (brA.openDir.x - brB.openDir.x) * 0.5;
+    const axisDirY = wA.y + (brA.openDir.y - brB.openDir.y) * 0.5;
+    let rot = Math.atan2(axisDirY, axisDirX);
+    while (rot >= Math.PI / 2) rot -= Math.PI;
+    while (rot < -Math.PI / 2) rot += Math.PI;
+    const snappedOrtho = snapAngleRad(rot, 90, 14);
+    if (snappedOrtho !== rot) {
+      rot = snappedOrtho;
+    } else {
+      rot = snapAngleRad(rot, 45, 13);
+    }
+    while (rot >= Math.PI / 2) rot -= Math.PI;
+    while (rot < -Math.PI / 2) rot += Math.PI;
+
+    // 若附近有直角坐标系且中心靠近原点，自动微吸到坐标原点
+    const axesTol = Number(options.axesOriginSnapPx) || 26;
+    if (Array.isArray(options.contextAxes)) {
+      let bestOrigin = null;
+      let bestOD = axesTol;
+      for (let i = 0; i < options.contextAxes.length; i += 1) {
+        const ax = options.contextAxes[i];
+        const o = ax?.origin;
+        if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)) continue;
+        const d = Math.hypot(o.x - cx, o.y - cy);
+        if (d <= bestOD) {
+          bestOD = d;
+          bestOrigin = o;
+        }
+      }
+      if (bestOrigin) {
+        cx = bestOrigin.x;
+        cy = bestOrigin.y;
+      }
+    }
+
+    // 5. 投影两支点列到 (u, v) 局部坐标，拟合实半轴 a、虚半轴 b 与对称截断角 tMax
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const allPts = brA.work.concat(brB.work);
+    const posPts = [];
+    const negPts = [];
+    for (let i = 0; i < allPts.length; i += 1) {
+      const dx = allPts[i].x - cx;
+      const dy = allPts[i].y - cy;
+      const u = dx * cosR + dy * sinR;
+      const v = -dx * sinR + dy * cosR;
+      if (u >= 0) posPts.push({ u, v, raw: allPts[i] });
+      else negPts.push({ u, v, raw: allPts[i] });
+    }
+    if (posPts.length < 4 || negPts.length < 4) return null;
+
+    const minPosU = Math.min(...posPts.map((p) => p.u));
+    const minNegU = Math.min(...negPts.map((p) => -p.u));
+    // 顶点实半轴取两支最近点的均衡值，确保非负且不过度收缩
+    let a = Math.max(8, (minPosU + minNegU) * 0.5);
+    if (!Number.isFinite(a) || a < 8) return null;
+
+    // 最小二乘 + 中位数稳健拟合 k = b^2 / a^2，基于 v^2 = k * (u^2 - a^2)
+    let num = 0;
+    let den = 0;
+    const kSamples = [];
+    const mergedUV = posPts.concat(negPts);
+    for (let i = 0; i < mergedUV.length; i += 1) {
+      const absU = Math.abs(mergedUV[i].u);
+      const absV = Math.abs(mergedUV[i].v);
+      const du2 = absU * absU - a * a;
+      if (du2 <= a * a * 0.08 || absV < 2) continue;
+      const v2 = absV * absV;
+      num += du2 * v2;
+      den += du2 * du2;
+      kSamples.push(v2 / du2);
+    }
+    if (!kSamples.length || den <= 1e-6) return null;
+    kSamples.sort((x, y) => x - y);
+    const medK = kSamples[Math.floor(kSamples.length * 0.5)];
+    const lsK = num / den;
+    const k = Math.max(0.06, Math.min(13, medK * 0.55 + lsK * 0.45));
+    let b = a * Math.sqrt(k);
+    if (!Number.isFinite(b) || b < 6) return null;
+
+    // 45° 反比例双曲线若接近等轴（b/a ∈ [0.74, 1.35]），规整为标准等轴双曲线 a = b
+    const isDiag45 = Math.abs(Math.abs(rot) - Math.PI / 4) < 3 * DEG;
+    if (isDiag45 && b / a >= 0.74 && b / a <= 1.35) {
+      const eq = (a + b) * 0.5;
+      a = eq;
+      b = eq;
+    }
+
+    // 估算对称截断范围 tMax
+    const tVals = [];
+    for (let i = 0; i < mergedUV.length; i += 1) {
+      const tu = Math.acosh(Math.max(1, Math.abs(mergedUV[i].u) / a));
+      const tv = Math.asinh(Math.abs(mergedUV[i].v) / b);
+      tVals.push(Math.max(tu, tv));
+    }
+    tVals.sort((x, y) => x - y);
+    const p95T = tVals[Math.min(tVals.length - 1, Math.floor(tVals.length * 0.95))] || 1.2;
+    const tMax = Math.max(0.68, Math.min(1.85, p95T));
+
+    const candidate = recomputeAnchors({
+      kind: 'hyperbola',
+      label: isDiag45 ? '反比例双曲线' : '双曲线',
+      cx,
+      cy,
+      a,
+      b,
+      rotation: rot,
+      tMax,
+      showAsymptotes: true,
+      showFoci: false,
+      dashed: false,
+    });
+
+    // 6. 计算所有原始点到拟合双曲线两支的最近几何距离，严格验收拟合质量
+    const polyPos = sampleHyperbolaBranch(candidate, 1, 36);
+    const polyNeg = sampleHyperbolaBranch(candidate, -1, 36);
+    const combinedBox = bboxOfPoints(allPts);
+    const scaleRef = Math.max(28, combinedBox.maxDim);
+    let sumSq = 0;
+    let maxErr = 0;
+    for (let i = 0; i < posPts.length; i += 1) {
+      const d = pointToPolygonDist(posPts[i].raw, polyPos, false);
+      sumSq += d * d;
+      if (d > maxErr) maxErr = d;
+    }
+    for (let i = 0; i < negPts.length; i += 1) {
+      const d = pointToPolygonDist(negPts[i].raw, polyNeg, false);
+      sumSq += d * d;
+      if (d > maxErr) maxErr = d;
+    }
+    const rms = Math.sqrt(sumSq / allPts.length);
+    const normRms = rms / scaleRef;
+    const normMax = maxErr / scaleRef;
+    if (normRms > 0.088 || normMax > 0.24) return null;
+
+    candidate.error = normRms;
+    return candidate;
+  }
+
+  /**
+   * 支持“第一支已停顿规整为抛物线/圆弧，紧接着在对面画第二支”自动合体为双曲线
+   */
+  function detectHyperbolaFromExistingBranch(existingShape, newBranchPtsOrShape, options = {}) {
+    if (!existingShape || (existingShape.kind !== 'parabola' && existingShape.kind !== 'arc')) return null;
+    const sampleExisting = (sh) => {
+      if (sh.kind === 'parabola') return sampleParabolaPoints(sh, 36);
+      if (sh.kind === 'arc') {
+        return sampleEllipsePoints(sh.cx, sh.cy, sh.r, sh.r, 0, sh.startAngle, sh.startAngle + sh.sweepAngle, 36);
+      }
+      return null;
+    };
+    const ptsA = sampleExisting(existingShape);
+    if (!ptsA || ptsA.length < 6) return null;
+    const ptsB = Array.isArray(newBranchPtsOrShape)
+      ? newBranchPtsOrShape
+      : sampleExisting(newBranchPtsOrShape);
+    if (!ptsB || ptsB.length < 4) return null;
+    return fitHyperbolaFromTwoBranches(ptsA, ptsB, options);
+  }
+
+  /**
+   * 综合图形识别入口（Draw & Hold）—— #93 + #98 + #102 + 圆锥曲线并行候选打分排序 + 多解释返回
    * @param {Array<{x:number,y:number}>} rawScreenPoints 屏幕像素坐标点列
    * @param {Object} [options]
    */
@@ -1647,11 +2336,27 @@
           candidates.push(arc);
         }
       }
+      if (!allowSmallArcOnly) {
+        const parabola = fitParabola(pts, bbox, features, options);
+        if (parabola) candidates.push(parabola);
+      }
     }
 
     if (!candidates.length) return null;
 
     const hasMildArrow = candidates.some((c) => c.kind === 'arrow' && c.mildFlick);
+    const arcCand = candidates.find((c) => c.kind === 'arc');
+    const parabCand = candidates.find((c) => c.kind === 'parabola');
+    // 圆弧 vs 抛物线同尺度公平裁决：使用像素级归一化误差 pxNormRms 对比，标角弧无条件让位给圆弧
+    let parabolaBeatsArc = false;
+    if (parabCand && arcCand && !arcCand.angleContext) {
+      const arcPxErr = Number.isFinite(arcCand.pxNormRms) ? arcCand.pxNormRms : arcCand.error;
+      const parabPxErr = Number.isFinite(parabCand.pxNormRms) ? parabCand.pxNormRms : parabCand.error;
+      if (parabPxErr < arcPxErr * 0.86 || (arcPxErr > 0.022 && parabPxErr < arcPxErr * 0.94)) {
+        parabolaBeatsArc = true;
+      }
+    }
+
     const rankScore = (c) => {
       let err = Number.isFinite(c.error) ? c.error : 0.1;
       // #102 D: 三角形折角偏好改为有条件（只有高精度拟合 <0.030 才给偏好）
@@ -1668,8 +2373,14 @@
       // #102: 明确开放对号与一笔叉号优先于弱匹配候选
       if (c.kind === 'check' && features.dcr >= 2.0) err -= 0.010;
       if (c.kind === 'cross') err -= 0.010;
-      // #98 F: 标角场景先验 —— 靠近两条射线顶点的圆弧优先于直线
+      // #98 F: 标角场景先验 —— 靠近两条射线顶点的圆弧优先于直线与抛物线
       if (c.kind === 'arc' && c.angleContext) err -= 0.025;
+      // 抛物线 vs 圆弧竞争调节：两者均保留于 candidates，败者自动进入 alternatives 供一键互切
+      if (c.kind === 'parabola' && arcCand) {
+        if (arcCand.angleContext) err += 0.05;
+        else if (parabolaBeatsArc) err = Math.min(err, (arcCand.error || 0.03) - 0.008);
+        else err = Math.max(err, (arcCand.error || 0.01) + 0.008);
+      }
       return err;
     };
 
@@ -1700,6 +2411,7 @@
     if (shape.origin) copy.origin = { ...shape.origin };
     if (shape.center) copy.center = { ...shape.center };
     if (shape.apex) copy.apex = { ...shape.apex };
+    if (shape.vertex) copy.vertex = { ...shape.vertex };
     if (shape.lastCircle) copy.lastCircle = { ...shape.lastCircle };
     if (shape.rightAngleMark) {
       copy.rightAngleMark = {
@@ -1868,6 +2580,33 @@
         { x: shape.cx + Math.cos(shape.startAngle) * shape.r, y: shape.cy + Math.sin(shape.startAngle) * shape.r, kind: 'endpoint' },
         { x: shape.cx + Math.cos(endAng) * shape.r, y: shape.cy + Math.sin(endAng) * shape.r, kind: 'endpoint' },
       ];
+    } else if (shape.kind === 'parabola' && shape.vertex) {
+      const focus = parabolaFocus(shape);
+      const uMax = Math.max(8, Number(shape.uMax) || 60);
+      const leftEnd = parabolaPointAt(shape, -uMax);
+      const rightEnd = parabolaPointAt(shape, uMax);
+      shape.anchors = [
+        { x: shape.vertex.x, y: shape.vertex.y, kind: 'vertex' },
+        { x: focus.x, y: focus.y, kind: 'focus' },
+        { x: leftEnd.x, y: leftEnd.y, kind: 'endpoint' },
+        { x: rightEnd.x, y: rightEnd.y, kind: 'endpoint' },
+      ];
+    } else if (shape.kind === 'hyperbola') {
+      const vPos = hyperbolaBranchPoint(shape, 1, 0);
+      const vNeg = hyperbolaBranchPoint(shape, -1, 0);
+      const [fPos, fNeg] = hyperbolaFoci(shape);
+      const tMax = Math.max(0.45, Math.min(2.2, Number(shape.tMax) || 1.25));
+      shape.anchors = [
+        { x: shape.cx, y: shape.cy, kind: 'center' },
+        { x: vPos.x, y: vPos.y, kind: 'vertex' },
+        { x: vNeg.x, y: vNeg.y, kind: 'vertex' },
+        { x: fPos.x, y: fPos.y, kind: 'focus' },
+        { x: fNeg.x, y: fNeg.y, kind: 'focus' },
+        { ...hyperbolaBranchPoint(shape, 1, tMax), kind: 'endpoint' },
+        { ...hyperbolaBranchPoint(shape, 1, -tMax), kind: 'endpoint' },
+        { ...hyperbolaBranchPoint(shape, -1, tMax), kind: 'endpoint' },
+        { ...hyperbolaBranchPoint(shape, -1, -tMax), kind: 'endpoint' },
+      ];
     } else if (shape.kind === 'axes') {
       shape.anchors = [
         { x: shape.origin.x, y: shape.origin.y, kind: 'center' },
@@ -2002,6 +2741,31 @@
       if (baseShape.sweepAngle < 0 && sweep > 0) sweep -= TAU;
       next.sweepAngle = sweep;
       next.r = Math.max(12, dist({ x: next.cx, y: next.cy }, curScreenPt));
+      return recomputeAnchors(next);
+    }
+
+    if (next.kind === 'parabola' && next.vertex) {
+      const ang = Number(next.axisAngle) || 0;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const dx = curScreenPt.x - next.vertex.x;
+      const dy = curScreenPt.y - next.vertex.y;
+      const u = Math.max(14, Math.abs(-dx * sinA + dy * cosA));
+      const v = Math.max(12, dx * cosA + dy * sinA);
+      next.uMax = u;
+      if (!shiftHeld) {
+        next.a = Math.max(1e-4, Math.min(0.25, v / (u * u)));
+      }
+      return recomputeAnchors(next);
+    }
+
+    if (next.kind === 'hyperbola') {
+      const ref = anchorScreenPt || curScreenPt;
+      const baseDist = Math.max(14, Math.hypot(ref.x - next.cx, ref.y - next.cy));
+      const curDist = Math.max(12, Math.hypot(curScreenPt.x - next.cx, curScreenPt.y - next.cy));
+      const sc = Math.max(0.35, Math.min(3.5, curDist / baseDist));
+      next.a = Math.max(8, baseShape.a * sc);
+      next.b = Math.max(8, baseShape.b * sc);
       return recomputeAnchors(next);
     }
 
@@ -2268,6 +3032,40 @@
         steps,
       );
       return emit(arcPts);
+    }
+
+    if (shape.kind === 'parabola' && shape.vertex) {
+      const curvePts = sampleParabolaPoints(shape, 52);
+      const out = emit(curvePts);
+      if (shape.showFocusDirectrix) {
+        const dirSeg = parabolaDirectrixSegment(shape);
+        out.push(...emit(dirSeg, { forceDashed: true }));
+        const focus = parabolaFocus(shape);
+        const markerR = Math.max(3, Math.min(6, (Number(shape.uMax) || 50) * 0.065));
+        out.push(...buildFocusMarkerSubpaths(focus, markerR));
+      }
+      return out;
+    }
+
+    if (shape.kind === 'hyperbola') {
+      const posPts = sampleHyperbolaBranch(shape, 1, 42);
+      const negPts = sampleHyperbolaBranch(shape, -1, 42);
+      const out = [
+        ...emit(posPts),
+        ...emit(negPts),
+      ];
+      if (shape.showAsymptotes) {
+        const asym = hyperbolaAsymptoteSegments(shape);
+        out.push(...emit(asym[0], { forceDashed: true }));
+        out.push(...emit(asym[1], { forceDashed: true }));
+      }
+      if (shape.showFoci) {
+        const [fPos, fNeg] = hyperbolaFoci(shape);
+        const markerR = Math.max(3, Math.min(6, Math.min(shape.a || 30, shape.b || 30) * 0.14));
+        out.push(...buildFocusMarkerSubpaths(fPos, markerR));
+        out.push(...buildFocusMarkerSubpaths(fNeg, markerR));
+      }
+      return out;
     }
 
     if (shape.kind === 'axes') {
@@ -2752,6 +3550,64 @@
         base: [b0, b1, b2, b3],
         showAxis: true,
         showLabels: false,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'parabola') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w < 20 || h < 16) return null;
+      // 从上往下拖默认开口向上（y = ax^2 常见教科书形态）；从下往上拖开口向下
+      const openUp = pEnd.y >= pStart.y;
+      const uMax = w / 2;
+      const effH = shiftHeld ? uMax * 1.15 : h;
+      const a = effH / (uMax * uMax);
+      const vx = (minX + maxX) / 2;
+      const vy = openUp ? maxY : minY;
+      return recomputeAnchors({
+        kind: 'parabola',
+        label: '抛物线',
+        vertex: { x: vx, y: vy },
+        axisAngle: openUp ? -Math.PI / 2 : Math.PI / 2,
+        a,
+        uMax,
+        showFocusDirectrix: false,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'hyperbola') {
+      const minX = Math.min(pStart.x, pEnd.x);
+      const maxX = Math.max(pStart.x, pEnd.x);
+      const minY = Math.min(pStart.y, pEnd.y);
+      const maxY = Math.max(pStart.y, pEnd.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (w < 28 || h < 24) return null;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const vertical = !shiftHeld && h > w * 1.25;
+      const tMax = 1.25;
+      const halfMajor = (vertical ? h : w) / 2;
+      const halfMinor = (vertical ? w : h) / 2;
+      const a = Math.max(10, halfMajor / Math.cosh(tMax));
+      const b = shiftHeld ? a : Math.max(10, halfMinor / Math.sinh(tMax));
+      return recomputeAnchors({
+        kind: 'hyperbola',
+        label: '双曲线',
+        cx,
+        cy,
+        a,
+        b,
+        rotation: vertical ? Math.PI / 2 : 0,
+        tMax,
+        showAsymptotes: true,
+        showFoci: false,
         dashed,
       });
     }
@@ -4606,6 +5462,30 @@
       handles.push({ id: 'apex', role: 'vertex', x: shape.apex.x, y: shape.apex.y });
       handles.push({ id: 'baseCenter', role: 'center', x: baseO.x, y: baseO.y });
       handles.push({ id: 'baseCorner', role: 'vertex', x: shape.base[1].x, y: shape.base[1].y });
+    } else if (shape.kind === 'parabola' && shape.vertex) {
+      const uMax = Math.max(8, Number(shape.uMax) || 60);
+      const focus = parabolaFocus(shape);
+      const rightWing = parabolaPointAt(shape, uMax);
+      const leftWing = parabolaPointAt(shape, -uMax);
+      handles.push({ id: 'vertex', role: 'vertex', x: shape.vertex.x, y: shape.vertex.y });
+      handles.push({ id: 'focus', role: 'focus', x: focus.x, y: focus.y });
+      handles.push({ id: 'wing', role: 'endpoint', x: rightWing.x, y: rightWing.y });
+      handles.push({ id: 'wingL', role: 'endpoint', x: leftWing.x, y: leftWing.y });
+    } else if (shape.kind === 'hyperbola') {
+      const vPos = hyperbolaBranchPoint(shape, 1, 0);
+      const rot = Number(shape.rotation) || 0;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+      const tMax = Math.max(0.45, Math.min(2.2, Number(shape.tMax) || 1.25));
+      const bHandle = {
+        x: shape.cx + shape.a * cosR - shape.b * sinR,
+        y: shape.cy + shape.a * sinR + shape.b * cosR,
+      };
+      const extHandle = hyperbolaBranchPoint(shape, 1, tMax);
+      handles.push({ id: 'center', role: 'center', x: shape.cx, y: shape.cy });
+      handles.push({ id: 'vertexA', role: 'vertex', x: vPos.x, y: vPos.y });
+      handles.push({ id: 'asymptoteB', role: 'focus', x: bHandle.x, y: bHandle.y });
+      handles.push({ id: 'extent', role: 'endpoint', x: extHandle.x, y: extHandle.y });
     } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles)) {
       const verts = inscribedPolygonVertices(shape);
       verts.forEach((v, idx) => {
@@ -4755,6 +5635,96 @@
       return { shape: next, hint, degenerate };
     }
 
+    if (next.kind === 'parabola' && next.vertex) {
+      const ang = Number(next.axisAngle) || 0;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      if (handleId === 'vertex') {
+        next.vertex = { x: effTarget.x, y: effTarget.y };
+        hint = '平移顶点';
+      } else if (handleId === 'focus') {
+        const dx = effTarget.x - next.vertex.x;
+        const dy = effTarget.y - next.vertex.y;
+        const fProj = dx * cosA + dy * sinA;
+        if (Math.abs(fProj) < 4) {
+          degenerate = true;
+        } else {
+          if (fProj < 0) {
+            next.axisAngle = normalizeAngle(ang + Math.PI);
+          }
+          const f = Math.max(4, Math.abs(fProj));
+          next.a = 1 / (4 * f);
+          hint = `焦距 p/2 ≈ ${Math.round(f)}`;
+        }
+      } else if (handleId === 'wing' || handleId === 'wingL') {
+        const dx = effTarget.x - next.vertex.x;
+        const dy = effTarget.y - next.vertex.y;
+        const u = Math.max(10, Math.abs(-dx * sinA + dy * cosA));
+        const v = dx * cosA + dy * sinA;
+        if (v < 6) {
+          degenerate = true;
+        } else {
+          next.uMax = u;
+          if (!shiftKey) {
+            next.a = Math.max(1e-5, Math.min(0.4, v / (u * u)));
+            hint = '调整开口与宽度';
+          } else {
+            hint = '锁定焦距延展臂长';
+          }
+        }
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'hyperbola') {
+      const rot = Number(next.rotation) || 0;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+      if (handleId === 'center') {
+        next.cx = effTarget.x;
+        next.cy = effTarget.y;
+        hint = '平移中心';
+      } else if (handleId === 'vertexA') {
+        const dx = effTarget.x - next.cx;
+        const dy = effTarget.y - next.cy;
+        const u = Math.abs(dx * cosR + dy * sinR);
+        if (u < 6) {
+          degenerate = true;
+        } else {
+          next.a = u;
+          if (shiftKey) {
+            next.b = u;
+            hint = '等轴双曲线 (a = b)';
+          } else {
+            hint = `实半轴 a ≈ ${Math.round(u)}`;
+          }
+        }
+      } else if (handleId === 'asymptoteB') {
+        const dx = effTarget.x - next.cx;
+        const dy = effTarget.y - next.cy;
+        const v = Math.abs(-dx * sinR + dy * cosR);
+        if (v < 6) {
+          degenerate = true;
+        } else {
+          next.b = v;
+          const slope = (next.b / Math.max(1, next.a)).toFixed(2);
+          hint = `渐近线斜率 b/a ≈ ${slope}`;
+        }
+      } else if (handleId === 'extent') {
+        const dx = effTarget.x - next.cx;
+        const dy = effTarget.y - next.cy;
+        const u = Math.abs(dx * cosR + dy * sinR);
+        const v = Math.abs(-dx * sinR + dy * cosR);
+        const tu = Math.acosh(Math.max(1, u / Math.max(4, next.a)));
+        const tv = Math.asinh(v / Math.max(4, next.b));
+        next.tMax = Math.max(0.55, Math.min(2.1, Math.max(tu, tv)));
+        hint = '调整两支延伸长度';
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
     if (next.kind === 'inscribedPolygon' && String(handleId).startsWith('v:')) {
       const idx = Number(String(handleId).slice(2));
       if (Number.isInteger(idx) && idx >= 0 && idx < (next.angles || []).length) {
@@ -4814,6 +5784,9 @@
     if (shape.dashedBackHalf) out.dashedBackHalf = true;
     if (shape.showLabels) out.showLabels = true;
     if (shape.showAxis) out.showAxis = true;
+    if (shape.showFocusDirectrix) out.showFocusDirectrix = true;
+    if (shape.showAsymptotes) out.showAsymptotes = true;
+    if (shape.showFoci) out.showFoci = true;
     if (shape.start) out.start = [r2(shape.start.x), r2(shape.start.y)];
     if (shape.end) out.end = [r2(shape.end.x), r2(shape.end.y)];
     if (Number.isFinite(shape.headSize)) out.headSize = r2(shape.headSize);
@@ -4839,6 +5812,15 @@
     } else if (shape.kind === 'pyramid' && shape.apex && Array.isArray(shape.base)) {
       out.apex = [r2(shape.apex.x), r2(shape.apex.y)];
       out.base = shape.base.map((p) => [r2(p.x), r2(p.y)]);
+    } else if (shape.kind === 'parabola' && shape.vertex) {
+      out.vertex = [r2(shape.vertex.x), r2(shape.vertex.y)];
+      out.axisAngle = Math.round((Number(shape.axisAngle) || 0) * 10000) / 10000;
+      out.a = Math.round((Number(shape.a) || 0.01) * 1000000) / 1000000;
+      out.uMax = r2(shape.uMax);
+    } else if (shape.kind === 'hyperbola') {
+      out.a = r2(shape.a);
+      out.b = r2(shape.b);
+      out.tMax = Math.round((Number(shape.tMax) || 1.25) * 10000) / 10000;
     } else if (Array.isArray(shape.angles)) {
       out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
     } else if (Array.isArray(shape.vertices)) {
@@ -4888,6 +5870,9 @@
         dashedBackHalf: Boolean(data.dashedBackHalf),
         showLabels: Boolean(data.showLabels),
         showAxis: Boolean(data.showAxis),
+        showFocusDirectrix: Boolean(data.showFocusDirectrix),
+        showAsymptotes: Boolean(data.showAsymptotes),
+        showFoci: Boolean(data.showFoci),
       };
       if (Array.isArray(data.start) && data.start.length === 2) shape.start = { x: Number(data.start[0]), y: Number(data.start[1]) };
       if (Array.isArray(data.end) && data.end.length === 2) shape.end = { x: Number(data.end[0]), y: Number(data.end[1]) };
@@ -4916,6 +5901,15 @@
         shape.base = data.base
           .filter((p) => Array.isArray(p) && p.length === 2)
           .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+      } else if (shape.kind === 'parabola' && Array.isArray(data.vertex) && data.vertex.length === 2) {
+        shape.vertex = { x: Number(data.vertex[0]), y: Number(data.vertex[1]) };
+        shape.axisAngle = Number(data.axisAngle) || 0;
+        shape.a = Math.max(1e-6, Number(data.a) || 0.01);
+        shape.uMax = Math.max(8, Number(data.uMax) || 60);
+      } else if (shape.kind === 'hyperbola') {
+        shape.a = Math.max(4, Number(data.a) || 30);
+        shape.b = Math.max(4, Number(data.b) || 30);
+        shape.tMax = Math.max(0.45, Math.min(2.2, Number(data.tMax) || 1.25));
       }
       if (Array.isArray(data.angles)) shape.angles = data.angles.map(Number).filter(Number.isFinite);
       if (Array.isArray(data.vertices)) {
@@ -4960,6 +5954,752 @@
     }
   }
 
+  // =========================== 对象靠近磁吸与滞回拉脱 ===========================
+
+  const SNAP_ANCHOR_LABEL_MAP = Object.freeze({
+    origin: '原点',
+    center: '圆心/中心',
+    vertex: '顶点',
+    focus: '焦点',
+    midpoint: '中点',
+    endpoint: '端点',
+    cardinal: '象限点',
+    anchor: '锚点',
+  });
+
+  const SNAP_ANCHOR_PRIORITY = Object.freeze({
+    origin: 0,
+    center: 1,
+    vertex: 1,
+    focus: 1,
+    endpoint: 2,
+    midpoint: 3,
+    cardinal: 3,
+    anchor: 4,
+  });
+
+  function getShapeAnchorsWithSemantics(shape) {
+    if (!shape) return [];
+    const anchors = Array.isArray(shape.anchors) && shape.anchors.length
+      ? shape.anchors
+      : (recomputeAnchors(cloneShape(shape))?.anchors || []);
+    return anchors.map((a, idx) => {
+      let kind = a.kind || 'anchor';
+      if (shape.kind === 'axes' && kind === 'center') kind = 'origin';
+      return { x: a.x, y: a.y, kind, idx };
+    });
+  }
+
+  function getShapeCenterPoint(shape) {
+    if (!shape) return null;
+    if (shape.kind === 'axes' && shape.origin) return { x: shape.origin.x, y: shape.origin.y };
+    if (shape.kind === 'parabola' && shape.vertex) return { x: shape.vertex.x, y: shape.vertex.y };
+    if (Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) return { x: shape.cx, y: shape.cy };
+    if (shape.center && Number.isFinite(shape.center.x) && Number.isFinite(shape.center.y)) {
+      return { x: shape.center.x, y: shape.center.y };
+    }
+    if ((shape.kind === 'line' || shape.kind === 'arrow') && shape.start && shape.end) {
+      return lerpPt(shape.start, shape.end, 0.5);
+    }
+    if (shape.kind === 'cuboid') {
+      return { x: (Number(shape.x) || 0) + (Number(shape.w) || 0) / 2, y: (Number(shape.y) || 0) + (Number(shape.h) || 0) / 2 };
+    }
+    if (Array.isArray(shape.vertices) && shape.vertices.length) {
+      let sx = 0;
+      let sy = 0;
+      for (let i = 0; i < shape.vertices.length; i += 1) {
+        sx += shape.vertices[i].x;
+        sy += shape.vertices[i].y;
+      }
+      return { x: sx / shape.vertices.length, y: sy / shape.vertices.length };
+    }
+    return null;
+  }
+
+  /**
+   * 收集图形上可用于相切/落线吸附的直线段（含多边形各边、直角坐标系 x/y 轴）
+   */
+  function collectShapeLinearSegments(shape) {
+    if (!shape) return [];
+    const segs = [];
+    if ((shape.kind === 'line' || shape.kind === 'arrow') && shape.start && shape.end) {
+      segs.push({ a: shape.start, b: shape.end, role: 'edge' });
+    } else if (shape.kind === 'axes' && shape.origin && Number.isFinite(shape.minX) && Number.isFinite(shape.maxX)) {
+      segs.push({ a: { x: shape.minX, y: shape.origin.y }, b: { x: shape.maxX, y: shape.origin.y }, role: 'axis' });
+      segs.push({ a: { x: shape.origin.x, y: shape.minY }, b: { x: shape.origin.x, y: shape.maxY }, role: 'axis' });
+    } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
+      const verts = inscribedPolygonVertices(shape);
+      for (let i = 0; i < verts.length; i += 1) {
+        segs.push({ a: verts[i], b: verts[(i + 1) % verts.length], role: 'edge' });
+      }
+    } else if (!shape.open && shape.kind !== 'check' && shape.kind !== 'cross' && Array.isArray(shape.vertices) && shape.vertices.length >= 3) {
+      for (let i = 0; i < shape.vertices.length; i += 1) {
+        segs.push({ a: shape.vertices[i], b: shape.vertices[(i + 1) % shape.vertices.length], role: 'edge' });
+      }
+    }
+    return segs;
+  }
+
+  function projectPointToSegment(pt, a, b, clampToSeg = true) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-9) return { x: a.x, y: a.y, t: 0, dist: dist(pt, a) };
+    let t = ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq;
+    if (clampToSeg) t = Math.max(0, Math.min(1, t));
+    const px = a.x + dx * t;
+    const py = a.y + dy * t;
+    return { x: px, y: py, t, dist: Math.hypot(pt.x - px, pt.y - py) };
+  }
+
+  /**
+   * 计算任意点到目标图形轮廓（边线 / 坐标轴 / 圆周 / 抛物线 / 双曲线 / 圆弧）的最近落点
+   */
+  function nearestPointOnShapeContour(pt, shape) {
+    if (!pt || !shape) return null;
+    let best = null;
+    const tryHit = (x, y, d, role, label) => {
+      if (!Number.isFinite(d)) return;
+      if (!best || d < best.dist) {
+        best = { x, y, dist: d, role, label };
+      }
+    };
+
+    const segs = collectShapeLinearSegments(shape);
+    for (let i = 0; i < segs.length; i += 1) {
+      const proj = projectPointToSegment(pt, segs[i].a, segs[i].b, true);
+      tryHit(proj.x, proj.y, proj.dist, segs[i].role, segs[i].role === 'axis' ? '坐标轴' : '边线');
+    }
+
+    if (shape.kind === 'circle' && Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) {
+      const r = Math.max(2, Number(shape.rx || shape.r) || 0);
+      const dx = pt.x - shape.cx;
+      const dy = pt.y - shape.cy;
+      const dCenter = Math.hypot(dx, dy);
+      if (dCenter > 1e-4) {
+        tryHit(
+          shape.cx + (dx / dCenter) * r,
+          shape.cy + (dy / dCenter) * r,
+          Math.abs(dCenter - r),
+          'circle',
+          '圆周',
+        );
+      }
+    } else if (shape.kind === 'arc' && Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) {
+      const r = Math.max(2, Number(shape.r) || 0);
+      const pts = sampleEllipsePoints(shape.cx, shape.cy, r, r, 0, shape.startAngle, shape.startAngle + shape.sweepAngle, 36);
+      for (let i = 1; i < pts.length; i += 1) {
+        const proj = projectPointToSegment(pt, pts[i - 1], pts[i], true);
+        tryHit(proj.x, proj.y, proj.dist, 'curve', '圆弧');
+      }
+    } else if (shape.kind === 'ellipse' && Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) {
+      const pts = sampleEllipsePoints(shape.cx, shape.cy, shape.rx, shape.ry, shape.rotation || 0, 0, TAU, 48);
+      for (let i = 1; i < pts.length; i += 1) {
+        const proj = projectPointToSegment(pt, pts[i - 1], pts[i], true);
+        tryHit(proj.x, proj.y, proj.dist, 'curve', '椭圆');
+      }
+    } else if (shape.kind === 'parabola' && shape.vertex) {
+      const pts = sampleParabolaPoints(shape, 40);
+      for (let i = 1; i < pts.length; i += 1) {
+        const proj = projectPointToSegment(pt, pts[i - 1], pts[i], true);
+        tryHit(proj.x, proj.y, proj.dist, 'curve', '抛物线');
+      }
+    } else if (shape.kind === 'hyperbola') {
+      const pPos = sampleHyperbolaBranch(shape, 1, 32);
+      const pNeg = sampleHyperbolaBranch(shape, -1, 32);
+      for (let i = 1; i < pPos.length; i += 1) {
+        const proj = projectPointToSegment(pt, pPos[i - 1], pPos[i], true);
+        tryHit(proj.x, proj.y, proj.dist, 'curve', '双曲线');
+      }
+      for (let i = 1; i < pNeg.length; i += 1) {
+        const proj = projectPointToSegment(pt, pNeg[i - 1], pNeg[i], true);
+        tryHit(proj.x, proj.y, proj.dist, 'curve', '双曲线');
+      }
+    }
+    return best;
+  }
+
+  /**
+   * 三层几何对象靠近磁吸算法（全画布坐标，阈值由调用方按 px/scale 归一化，缩放无关）：
+   *  Layer 1: 关键特征点 ↔ 关键特征点（原点/圆心/顶点/焦点/端点/中点）
+   *  Layer 2: 几何相切（圆↔线、圆↔圆外切/内切）与核心特征点落在线/圆/坐标轴/曲线上
+   *  Layer 3: 对象中心水平 / 竖直对齐参考线
+   */
+  function computeObjectSnap(movingShape, rawDx, rawDy, targetShapes, options = {}) {
+    if (!movingShape || !Array.isArray(targetShapes) || !targetShapes.length) return null;
+    const pointTol = Math.max(2, Number(options.pointTol) || 12);
+    const tangentTol = Math.max(2, Number(options.tangentTol) || 10);
+    const curveTol = Math.max(2, Number(options.curveTol) || 9);
+    const alignTol = Math.max(2, Number(options.alignTol) || 7);
+    const allowAlign = options.allowAlign !== false;
+    const allowTangent = options.allowTangent !== false;
+
+    const movingAnchors = getShapeAnchorsWithSemantics(movingShape);
+    const movingCenter = getShapeCenterPoint(movingShape);
+
+    // ---- Layer 1: 核心关键特征点 ↔ 关键特征点（原点/圆心/顶点/焦点/端点/中点优先；普通象限点让位于几何相切） ----
+    let bestCorePoint = null;
+    let bestCardinalPoint = null;
+    for (let ti = 0; ti < targetShapes.length; ti += 1) {
+      const target = targetShapes[ti];
+      const tShape = target?.shape || target;
+      if (!tShape) continue;
+      const tid = target?.id ?? `t${ti}`;
+      const tAnchors = getShapeAnchorsWithSemantics(tShape);
+      for (let mi = 0; mi < movingAnchors.length; mi += 1) {
+        const ma = movingAnchors[mi];
+        const mx = ma.x + rawDx;
+        const my = ma.y + rawDy;
+        for (let ai = 0; ai < tAnchors.length; ai += 1) {
+          const ta = tAnchors[ai];
+          const d = Math.hypot(ta.x - mx, ta.y - my);
+          if (d > pointTol) continue;
+          const prio = (SNAP_ANCHOR_PRIORITY[ta.kind] ?? 4) + (SNAP_ANCHOR_PRIORITY[ma.kind] ?? 4);
+          const weighted = d + prio * 0.45;
+          const name = SNAP_ANCHOR_LABEL_MAP[ta.kind] || '锚点';
+          const hit = {
+            dx: ta.x - ma.x,
+            dy: ta.y - ma.y,
+            key: `pt:${tid}:${ta.idx}:${ma.idx}`,
+            tier: 'point',
+            label: `吸附 · ${name}`,
+            snapPoint: { x: ta.x, y: ta.y },
+            guides: [],
+            dist: d,
+            weighted,
+          };
+          const isCardinalPair = ma.kind === 'cardinal' || ta.kind === 'cardinal';
+          if (isCardinalPair) {
+            if (!bestCardinalPoint || weighted < bestCardinalPoint.weighted) bestCardinalPoint = hit;
+          } else if (!bestCorePoint || weighted < bestCorePoint.weighted) {
+            bestCorePoint = hit;
+          }
+        }
+      }
+    }
+    if (bestCorePoint) return bestCorePoint;
+
+    // ---- Layer 2: 几何相切（圆↔线 / 圆↔圆）与核心点落曲线/坐标轴 ----
+    let bestGeom = null;
+    const tryGeom = (cand) => {
+      if (!cand) return;
+      if (!bestGeom || cand.weighted < bestGeom.weighted) bestGeom = cand;
+    };
+
+    if (allowTangent) {
+      // 2a. 被拖对象是圆：吸附与直线/边线/坐标轴相切，或与另一圆外切/内切
+      if (movingShape.kind === 'circle' && Number.isFinite(movingShape.cx) && Number.isFinite(movingShape.cy)) {
+        const r1 = Math.max(2, Number(movingShape.rx || movingShape.r) || 0);
+        const c1x = movingShape.cx + rawDx;
+        const c1y = movingShape.cy + rawDy;
+        for (let ti = 0; ti < targetShapes.length; ti += 1) {
+          const target = targetShapes[ti];
+          const tShape = target?.shape || target;
+          if (!tShape) continue;
+          const tid = target?.id ?? `t${ti}`;
+
+          // 圆 ↔ 圆 外切 / 内切
+          if (tShape.kind === 'circle' && Number.isFinite(tShape.cx) && Number.isFinite(tShape.cy)) {
+            const r2 = Math.max(2, Number(tShape.rx || tShape.r) || 0);
+            const vx = c1x - tShape.cx;
+            const vy = c1y - tShape.cy;
+            const dCenters = Math.hypot(vx, vy);
+            if (dCenters > 1e-4) {
+              const ux = vx / dCenters;
+              const uy = vy / dCenters;
+              const extTarget = r1 + r2;
+              const extErr = Math.abs(dCenters - extTarget);
+              if (extErr <= tangentTol) {
+                const newCx = tShape.cx + ux * extTarget;
+                const newCy = tShape.cy + uy * extTarget;
+                tryGeom({
+                  dx: newCx - movingShape.cx,
+                  dy: newCy - movingShape.cy,
+                  key: `tan-cc-ext:${tid}`,
+                  tier: 'tangent',
+                  label: '吸附 · 外切',
+                  snapPoint: { x: tShape.cx + ux * r2, y: tShape.cy + uy * r2 },
+                  guides: [{ from: { x: tShape.cx, y: tShape.cy }, to: { x: newCx, y: newCy }, axis: 'tangent' }],
+                  dist: extErr,
+                  weighted: extErr,
+                });
+              }
+              const intTarget = Math.abs(r1 - r2);
+              if (intTarget >= 6) {
+                const intErr = Math.abs(dCenters - intTarget);
+                if (intErr <= tangentTol) {
+                  const newCx = tShape.cx + ux * intTarget;
+                  const newCy = tShape.cy + uy * intTarget;
+                  const touchSign = r2 >= r1 ? 1 : -1;
+                  tryGeom({
+                    dx: newCx - movingShape.cx,
+                    dy: newCy - movingShape.cy,
+                    key: `tan-cc-int:${tid}`,
+                    tier: 'tangent',
+                    label: '吸附 · 内切',
+                    snapPoint: { x: tShape.cx + ux * r2 * touchSign, y: tShape.cy + uy * r2 * touchSign },
+                    guides: [{ from: { x: tShape.cx, y: tShape.cy }, to: { x: newCx, y: newCy }, axis: 'tangent' }],
+                    dist: intErr,
+                    weighted: intErr + 0.5,
+                  });
+                }
+              }
+            }
+          }
+
+          // 圆 ↔ 直线 / 多边形边 / 坐标轴相切
+          const segs = collectShapeLinearSegments(tShape);
+          for (let si = 0; si < segs.length; si += 1) {
+            const proj = projectPointToSegment({ x: c1x, y: c1y }, segs[si].a, segs[si].b, true);
+            const err = Math.abs(proj.dist - r1);
+            if (err <= tangentTol && proj.dist > 1e-4) {
+              const nx = (c1x - proj.x) / proj.dist;
+              const ny = (c1y - proj.y) / proj.dist;
+              const newCx = proj.x + nx * r1;
+              const newCy = proj.y + ny * r1;
+              tryGeom({
+                dx: newCx - movingShape.cx,
+                dy: newCy - movingShape.cy,
+                key: `tan-cl:${tid}:${si}`,
+                tier: 'tangent',
+                label: segs[si].role === 'axis' ? '吸附 · 切于坐标轴' : '吸附 · 相切',
+                snapPoint: { x: proj.x, y: proj.y },
+                guides: [{ from: { x: newCx, y: newCy }, to: { x: proj.x, y: proj.y }, axis: 'tangent' }],
+                dist: err,
+                weighted: err + 0.3,
+              });
+            }
+          }
+        }
+      }
+
+      // 2b. 被拖对象是直线/箭头：吸附与目标圆相切
+      if ((movingShape.kind === 'line' || movingShape.kind === 'arrow') && movingShape.start && movingShape.end) {
+        const aMoved = { x: movingShape.start.x + rawDx, y: movingShape.start.y + rawDy };
+        const bMoved = { x: movingShape.end.x + rawDx, y: movingShape.end.y + rawDy };
+        for (let ti = 0; ti < targetShapes.length; ti += 1) {
+          const target = targetShapes[ti];
+          const tShape = target?.shape || target;
+          if (!tShape || tShape.kind !== 'circle') continue;
+          const tid = target?.id ?? `t${ti}`;
+          const r = Math.max(2, Number(tShape.rx || tShape.r) || 0);
+          const proj = projectPointToSegment({ x: tShape.cx, y: tShape.cy }, aMoved, bMoved, true);
+          const err = Math.abs(proj.dist - r);
+          if (err <= tangentTol && proj.dist > 1e-4) {
+            const nx = (proj.x - tShape.cx) / proj.dist;
+            const ny = (proj.y - tShape.cy) / proj.dist;
+            const touch = { x: tShape.cx + nx * r, y: tShape.cy + ny * r };
+            tryGeom({
+              dx: rawDx + (touch.x - proj.x),
+              dy: rawDy + (touch.y - proj.y),
+              key: `tan-lc:${tid}`,
+              tier: 'tangent',
+              label: '吸附 · 相切',
+              snapPoint: touch,
+              guides: [{ from: { x: tShape.cx, y: tShape.cy }, to: touch, axis: 'tangent' }],
+              dist: err,
+              weighted: err + 0.3,
+            });
+          }
+        }
+      }
+    }
+
+    // 2c. 核心特征点落在线段 / 坐标轴 / 圆周 / 抛物线 / 双曲线上
+    const coreAnchors = movingAnchors.filter((a) => ['origin', 'center', 'vertex', 'focus', 'endpoint'].includes(a.kind));
+    for (let ti = 0; ti < targetShapes.length; ti += 1) {
+      const target = targetShapes[ti];
+      const tShape = target?.shape || target;
+      if (!tShape) continue;
+      const tid = target?.id ?? `t${ti}`;
+      for (let mi = 0; mi < coreAnchors.length; mi += 1) {
+        const ma = coreAnchors[mi];
+        const pt = { x: ma.x + rawDx, y: ma.y + rawDy };
+        const hit = nearestPointOnShapeContour(pt, tShape);
+        if (!hit || hit.dist > curveTol) continue;
+        tryGeom({
+          dx: hit.x - ma.x,
+          dy: hit.y - ma.y,
+          key: `crv:${tid}:${hit.role}:${ma.idx}`,
+          tier: 'curve',
+          label: `吸附 · 落在${hit.label}`,
+          snapPoint: { x: hit.x, y: hit.y },
+          guides: [],
+          dist: hit.dist,
+          weighted: hit.dist + 1.8,
+        });
+      }
+    }
+    // 若存在几何相切则优先于普通象限点；否则在象限点与轮廓落点中择优
+    if (bestGeom && bestGeom.tier === 'tangent') return bestGeom;
+    if (bestCardinalPoint) return bestCardinalPoint;
+    if (bestGeom) return bestGeom;
+
+    // ---- Layer 3: 对象中心水平 / 竖直对齐参考线 ----
+    if (allowAlign && movingCenter) {
+      const curCx = movingCenter.x + rawDx;
+      const curCy = movingCenter.y + rawDy;
+      let bestX = null;
+      let bestY = null;
+      for (let ti = 0; ti < targetShapes.length; ti += 1) {
+        const target = targetShapes[ti];
+        const tShape = target?.shape || target;
+        if (!tShape) continue;
+        const tid = target?.id ?? `t${ti}`;
+        const tc = getShapeCenterPoint(tShape);
+        if (!tc) continue;
+        const ex = Math.abs(tc.x - curCx);
+        if (ex <= alignTol && (!bestX || ex < bestX.err)) {
+          bestX = { tid, err: ex, tc, dx: tc.x - movingCenter.x };
+        }
+        const ey = Math.abs(tc.y - curCy);
+        if (ey <= alignTol && (!bestY || ey < bestY.err)) {
+          bestY = { tid, err: ey, tc, dy: tc.y - movingCenter.y };
+        }
+      }
+      if (bestX || bestY) {
+        const finalDx = bestX ? bestX.dx : rawDx;
+        const finalDy = bestY ? bestY.dy : rawDy;
+        const newCenter = { x: movingCenter.x + finalDx, y: movingCenter.y + finalDy };
+        const guides = [];
+        if (bestX) guides.push({ from: bestX.tc, to: newCenter, axis: 'x' });
+        if (bestY) guides.push({ from: bestY.tc, to: newCenter, axis: 'y' });
+        const key = `align:${bestX ? bestX.tid : '-'}:${bestY ? bestY.tid : '-'}`;
+        const label = bestX && bestY ? '对齐 · 中心' : (bestX ? '对齐 · 竖直中心' : '对齐 · 水平中心');
+        return {
+          dx: finalDx,
+          dy: finalDy,
+          key,
+          tier: 'align',
+          label,
+          snapPoint: newCenter,
+          guides,
+          dist: Math.hypot(bestX ? bestX.err : 0, bestY ? bestY.err : 0),
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * 单点吸附（专用于拖拽参数化控制手柄靠近其他对象的特征点、坐标轴或曲线）
+   */
+  function computePointSnap(rawPt, targetShapes, options = {}) {
+    if (!rawPt || !Array.isArray(targetShapes) || !targetShapes.length) return null;
+    const pointTol = Math.max(2, Number(options.pointTol) || 12);
+    const curveTol = Math.max(2, Number(options.curveTol) || 9);
+    const alignTol = Math.max(2, Number(options.alignTol) || 7);
+
+    // Layer 1: 关键锚点
+    let bestPt = null;
+    for (let ti = 0; ti < targetShapes.length; ti += 1) {
+      const target = targetShapes[ti];
+      const tShape = target?.shape || target;
+      if (!tShape) continue;
+      const tid = target?.id ?? `t${ti}`;
+      const anchors = getShapeAnchorsWithSemantics(tShape);
+      for (let ai = 0; ai < anchors.length; ai += 1) {
+        const ta = anchors[ai];
+        const d = Math.hypot(ta.x - rawPt.x, ta.y - rawPt.y);
+        if (d > pointTol) continue;
+        const prio = SNAP_ANCHOR_PRIORITY[ta.kind] ?? 4;
+        const w = d + prio * 0.4;
+        if (!bestPt || w < bestPt.weighted) {
+          const name = SNAP_ANCHOR_LABEL_MAP[ta.kind] || '锚点';
+          bestPt = {
+            x: ta.x,
+            y: ta.y,
+            key: `hpt:${tid}:${ta.idx}`,
+            tier: 'point',
+            label: `吸附 · ${name}`,
+            snapPoint: { x: ta.x, y: ta.y },
+            guides: [],
+            dist: d,
+            weighted: w,
+          };
+        }
+      }
+    }
+    if (bestPt) return bestPt;
+
+    // Layer 2: 目标轮廓 / 坐标轴 / 圆周 / 曲线
+    let bestCrv = null;
+    for (let ti = 0; ti < targetShapes.length; ti += 1) {
+      const target = targetShapes[ti];
+      const tShape = target?.shape || target;
+      if (!tShape) continue;
+      const tid = target?.id ?? `t${ti}`;
+      const hit = nearestPointOnShapeContour(rawPt, tShape);
+      if (!hit || hit.dist > curveTol) continue;
+      if (!bestCrv || hit.dist < bestCrv.dist) {
+        bestCrv = {
+          x: hit.x,
+          y: hit.y,
+          key: `hcrv:${tid}:${hit.role}`,
+          tier: 'curve',
+          label: `吸附 · 落在${hit.label}`,
+          snapPoint: { x: hit.x, y: hit.y },
+          guides: [],
+          dist: hit.dist,
+        };
+      }
+    }
+    if (bestCrv) return bestCrv;
+
+    // Layer 3: 与其他对象中心水平/竖直对齐
+    if (options.allowAlign !== false) {
+      let bx = null;
+      let by = null;
+      for (let ti = 0; ti < targetShapes.length; ti += 1) {
+        const target = targetShapes[ti];
+        const tShape = target?.shape || target;
+        if (!tShape) continue;
+        const tid = target?.id ?? `t${ti}`;
+        const tc = getShapeCenterPoint(tShape);
+        if (!tc) continue;
+        const ex = Math.abs(tc.x - rawPt.x);
+        if (ex <= alignTol && (!bx || ex < bx.err)) bx = { tid, err: ex, tc };
+        const ey = Math.abs(tc.y - rawPt.y);
+        if (ey <= alignTol && (!by || ey < by.err)) by = { tid, err: ey, tc };
+      }
+      if (bx || by) {
+        const x = bx ? bx.tc.x : rawPt.x;
+        const y = by ? by.tc.y : rawPt.y;
+        const guides = [];
+        if (bx) guides.push({ from: bx.tc, to: { x, y }, axis: 'x' });
+        if (by) guides.push({ from: by.tc, to: { x, y }, axis: 'y' });
+        return {
+          x,
+          y,
+          key: `halign:${bx ? bx.tid : '-'}:${by ? by.tid : '-'}`,
+          tier: 'align',
+          label: bx && by ? '对齐 · 中心' : (bx ? '对齐 · 竖直' : '对齐 · 水平'),
+          snapPoint: { x, y },
+          guides,
+          dist: Math.hypot(bx ? bx.err : 0, by ? by.err : 0),
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 对象拖动滞回磁吸状态机：
+   *  - 进入阈值（默认 12）：靠近立即精准吸附；
+   *  - 保持与拉脱（默认 22）：吸附后轻抖稳住不掉，继续用力拖过释放圈瞬间顺滑拉脱；
+   *  - 起步脱磁（默认 14）：若拖动前两对象本就贴合在一起，降低初次拉脱阈值避免粘手；
+   *  - 防抖冷却：刚拉脱的目标必须拖离释放圈外才允许再次回吸，杜绝边界震荡。
+   */
+  function resolveSnapWithHysteresis(snapState, rawDx, rawDy, movingShape, targetShapes, options = {}) {
+    const prev = snapState && typeof snapState === 'object' ? snapState : {};
+    const enabled = options.enabled !== false && !options.altKey;
+    if (!enabled || !movingShape || !Array.isArray(targetShapes) || !targetShapes.length) {
+      return {
+        dx: rawDx,
+        dy: rawDy,
+        snapped: false,
+        snap: null,
+        nextState: { lock: null, cooldownKey: null, cooldownOrigin: null },
+      };
+    }
+
+    const enterTol = Math.max(2, Number(options.pointTol) || 12);
+    const releaseTol = Math.max(enterTol * 1.45, Number(options.releaseTol) || enterTol * 1.85);
+    const initialReleaseTol = Math.max(enterTol * 1.05, Number(options.initialReleaseTol) || enterTol * 1.2);
+
+    let lock = prev.lock || null;
+    let cooldownKey = prev.cooldownKey || null;
+    let cooldownOrigin = prev.cooldownOrigin || null;
+
+    // 1. 当前处于吸附锁定态：判断是否仍在磁吸缓冲带内，或已用力拉脱
+    if (lock) {
+      const effRelease = lock.startedAttached ? initialReleaseTol : releaseTol;
+      // 滑轨式滞回：对于沿轮廓/坐标轴落点（curve）或沿切线滑动（tangent），沿轨道方向自由丝滑滑动，仅对法向拉偏施放滞回释放圈
+      if (lock.tier === 'curve' || lock.tier === 'tangent') {
+        const reEval = computeObjectSnap(movingShape, rawDx, rawDy, targetShapes, {
+          ...options,
+          pointTol: 0.001,
+          tangentTol: effRelease,
+          curveTol: effRelease,
+          allowAlign: false,
+        });
+        if (reEval && reEval.key === lock.key) {
+          const offRail = Math.hypot(rawDx - reEval.dx, rawDy - reEval.dy);
+          if (offRail <= effRelease) {
+            const updated = { ...reEval, startedAttached: lock.startedAttached };
+            return {
+              dx: updated.dx,
+              dy: updated.dy,
+              snapped: true,
+              snap: updated,
+              nextState: { lock: updated, cooldownKey: null, cooldownOrigin: null },
+            };
+          }
+        }
+        // 已沿法向拉离当前轨道，进入短防抖冷却
+        cooldownKey = lock.key;
+        cooldownOrigin = { dx: lock.dx, dy: lock.dy };
+        lock = null;
+      } else {
+        const pullDist = Math.hypot(rawDx - lock.dx, rawDy - lock.dy);
+        if (pullDist <= effRelease) {
+          // 对齐类单轴吸附：未锁定的另一轴继续自由跟随指针，手感自然
+          let outDx = lock.dx;
+          let outDy = lock.dy;
+          let outSnap = lock;
+          if (lock.tier === 'align' && Array.isArray(lock.guides) && lock.guides.length === 1) {
+            const axis = lock.guides[0].axis;
+            const movingCenter = getShapeCenterPoint(movingShape);
+            if (axis === 'x') {
+              outDy = rawDy;
+              const perpDist = Math.abs(rawDx - lock.dx);
+              if (perpDist > effRelease) {
+                lock = null;
+              } else if (movingCenter) {
+                const nc = { x: movingCenter.x + outDx, y: movingCenter.y + outDy };
+                outSnap = { ...lock, dy: outDy, snapPoint: nc, guides: [{ ...lock.guides[0], to: nc }] };
+              }
+            } else if (axis === 'y') {
+              outDx = rawDx;
+              const perpDist = Math.abs(rawDy - lock.dy);
+              if (perpDist > effRelease) {
+                lock = null;
+              } else if (movingCenter) {
+                const nc = { x: movingCenter.x + outDx, y: movingCenter.y + outDy };
+                outSnap = { ...lock, dx: outDx, snapPoint: nc, guides: [{ ...lock.guides[0], to: nc }] };
+              }
+            }
+          }
+          if (lock) {
+            return {
+              dx: outDx,
+              dy: outDy,
+              snapped: true,
+              snap: outSnap,
+              nextState: { lock: outSnap, cooldownKey: null, cooldownOrigin: null },
+            };
+          }
+        }
+        // 超过释放阈值：瞬间顺滑拉脱，进入短防抖冷却避免在边界鬼畜回弹
+        cooldownKey = prev.lock.key;
+        cooldownOrigin = { dx: prev.lock.dx, dy: prev.lock.dy };
+        lock = null;
+      }
+    }
+
+    // 2. 若在冷却中，必须先远离上次拉脱点超过释放圈 1.15 倍才解除同目标冷却
+    if (cooldownKey && cooldownOrigin) {
+      if (Math.hypot(rawDx - cooldownOrigin.dx, rawDy - cooldownOrigin.dy) > releaseTol * 1.15) {
+        cooldownKey = null;
+        cooldownOrigin = null;
+      }
+    }
+
+    // 3. 正常探测附近吸附目标
+    const cand = computeObjectSnap(movingShape, rawDx, rawDy, targetShapes, options);
+    if (cand && cand.key !== cooldownKey) {
+      const startedAttached = Boolean(options.isInitialMove) && Math.hypot(cand.dx, cand.dy) <= 2.5;
+      const locked = { ...cand, startedAttached };
+      return {
+        dx: locked.dx,
+        dy: locked.dy,
+        snapped: true,
+        snap: locked,
+        nextState: { lock: locked, cooldownKey: null, cooldownOrigin: null },
+      };
+    }
+
+    return {
+      dx: rawDx,
+      dy: rawDy,
+      snapped: false,
+      snap: null,
+      nextState: { lock: null, cooldownKey, cooldownOrigin },
+    };
+  }
+
+  /**
+   * 参数化手柄单点滞回吸附状态机
+   */
+  function resolvePointSnapWithHysteresis(snapState, rawPt, targetShapes, options = {}) {
+    const prev = snapState && typeof snapState === 'object' ? snapState : {};
+    const enabled = options.enabled !== false && !options.altKey;
+    if (!enabled || !rawPt || !Array.isArray(targetShapes) || !targetShapes.length) {
+      return {
+        pt: rawPt,
+        snapped: false,
+        snap: null,
+        nextState: { lock: null, cooldownKey: null, cooldownOrigin: null },
+      };
+    }
+
+    const enterTol = Math.max(2, Number(options.pointTol) || 12);
+    const releaseTol = Math.max(enterTol * 1.4, Number(options.releaseTol) || enterTol * 1.75);
+    let lock = prev.lock || null;
+    let cooldownKey = prev.cooldownKey || null;
+    let cooldownOrigin = prev.cooldownOrigin || null;
+
+    if (lock) {
+      if (lock.tier === 'curve') {
+        const reEval = computePointSnap(rawPt, targetShapes, {
+          ...options,
+          pointTol: 0.001,
+          curveTol: releaseTol,
+          allowAlign: false,
+        });
+        if (reEval && reEval.key === lock.key && Math.hypot(rawPt.x - reEval.x, rawPt.y - reEval.y) <= releaseTol) {
+          return {
+            pt: { x: reEval.x, y: reEval.y },
+            snapped: true,
+            snap: reEval,
+            nextState: { lock: reEval, cooldownKey: null, cooldownOrigin: null },
+          };
+        }
+        cooldownKey = lock.key;
+        cooldownOrigin = { x: lock.x, y: lock.y };
+        lock = null;
+      } else {
+        const pullDist = Math.hypot(rawPt.x - lock.x, rawPt.y - lock.y);
+        if (pullDist <= releaseTol) {
+          return {
+            pt: { x: lock.x, y: lock.y },
+            snapped: true,
+            snap: lock,
+            nextState: { lock, cooldownKey: null, cooldownOrigin: null },
+          };
+        }
+        cooldownKey = lock.key;
+        cooldownOrigin = { x: lock.x, y: lock.y };
+        lock = null;
+      }
+    }
+
+    if (cooldownKey && cooldownOrigin) {
+      if (Math.hypot(rawPt.x - cooldownOrigin.x, rawPt.y - cooldownOrigin.y) > releaseTol * 1.15) {
+        cooldownKey = null;
+        cooldownOrigin = null;
+      }
+    }
+
+    const cand = computePointSnap(rawPt, targetShapes, options);
+    if (cand && cand.key !== cooldownKey) {
+      return {
+        pt: { x: cand.x, y: cand.y },
+        snapped: true,
+        snap: cand,
+        nextState: { lock: cand, cooldownKey: null, cooldownOrigin: null },
+      };
+    }
+
+    return {
+      pt: rawPt,
+      snapped: false,
+      snap: null,
+      nextState: { lock: null, cooldownKey, cooldownOrigin },
+    };
+  }
+
   return {
     dist,
     polylineLength,
@@ -4974,6 +6714,17 @@
     trimStationaryTail,
     computeDirectionFeatures,
     fitCircleAlgebraic,
+    parabolaPointAt,
+    parabolaFocus,
+    parabolaDirectrixSegment,
+    sampleParabolaPoints,
+    hyperbolaBranchPoint,
+    sampleHyperbolaBranch,
+    hyperbolaFoci,
+    hyperbolaAsymptoteSegments,
+    fitParabola,
+    fitHyperbolaFromTwoBranches,
+    detectHyperbolaFromExistingBranch,
     recognizeShape,
     recognizeMultiStroke,
     adjustShapeWithPointer,
@@ -4983,6 +6734,12 @@
     buildJsDrawStrokeFromSubpaths,
     buildDashedFreehandStroke,
     findNearestAnchor,
+    getShapeCenterPoint,
+    nearestPointOnShapeContour,
+    computeObjectSnap,
+    computePointSnap,
+    resolveSnapWithHysteresis,
+    resolvePointSnapWithHysteresis,
     snapRulerAngleDeg,
     projectPointOntoRulerEdge,
     buildDirectShape,

@@ -2100,7 +2100,7 @@ body {
   gap: 2px;
 }
 .wb-shape-grid.is-nine {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
 }
 .wb-shape-grid.is-four {
