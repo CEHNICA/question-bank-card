@@ -6321,10 +6321,22 @@
         if (spec) {
           const rendered = renderElementsToPngDataUrl(elems);
           if (rendered && rendered.dataUrl) {
+            const rawScreenRegion = state.tools.select?.selectionBox?.getScreenRegion?.() || null;
+            const screenRegion = rawScreenRegion
+              ? {
+                  x: Math.round(rawScreenRegion.x || 0),
+                  y: Math.round(rawScreenRegion.y || 0),
+                  w: Math.round(rawScreenRegion.w || 0),
+                  h: Math.round(rawScreenRegion.h || 0),
+                }
+              : null;
             try {
               spec.onSelect({
                 dataUrl: rendered.dataUrl,
                 bbox: rendered.bbox,
+                screenRegion,
+                widthPx: screenRegion ? screenRegion.w : Math.round(rendered.bbox?.w || 0),
+                heightPx: screenRegion ? screenRegion.h : Math.round(rendered.bbox?.h || 0),
                 strokeCount: rendered.strokeCount,
                 strokes: rendered.strokes,
                 clearSelection: () => {
@@ -8235,14 +8247,24 @@
           }
         }
         if (fullDataUrl) {
+          // 即使走整板全景导出，也同步附带最新一行笔迹的 2x 局部高清特写，防止小字母在全景中缩糊
+          let fullBoardCloseupUrl = '';
+          if (focusCandidates.length > 0) {
+            const lineFocusEls = expandSameLineFocusElements(focusCandidates, capturedStrokeElements);
+            const closeupRendered = renderElementsToPngDataUrl(lineFocusEls, { pad: 28, dpr: 2, maxDim: 1080 });
+            if (closeupRendered && closeupRendered.dataUrl) {
+              fullBoardCloseupUrl = closeupRendered.dataUrl;
+            }
+          }
           return {
             dataUrl: fullDataUrl,
-            recentCloseupDataUrl: '',
+            recentCloseupDataUrl: fullBoardCloseupUrl,
             diagnosticOverlayDataUrl: '',
             hasTemporalOverlay: false,
             perceptualLayers: {
               clean_main_canvas: true,
               diagnostic_overlay: false,
+              ink_only_closeup: false,
               figure_anchors: anchorMap.figures.length > 0,
             },
             capturedStrokeElements,
@@ -8319,8 +8341,38 @@
             }
           }
         }
+        // 图 2A-2：空白手写区最新一行笔迹也生成高清局部特写（1.85x 放大），避免小字母在整板图里被压成 1-2 个视觉方块
+        if (!recentCloseupDataUrl && focusCandidates.length > 0) {
+          const lineFocusEls = expandSameLineFocusElements(focusCandidates, capturedStrokeElements);
+          const allFocusRects = lineFocusEls
+            .map((el) => elementToScreenRect(el, useVp))
+            .filter(Boolean);
+          const meaningfulFocusRects = allFocusRects.filter(
+            (r) => r.canvasBBox && Math.max(r.canvasBBox.w, r.canvasBBox.h) >= 4,
+          );
+          const targetRects = meaningfulFocusRects.length > 0 ? meaningfulFocusRects : allFocusRects;
+          if (targetRects.length > 0) {
+            const closeupCrop = computeTightSnapshotCrop(
+              targetRects.map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h })),
+              screenW,
+              screenH,
+              { pad: 44, minW: 220, minH: 120, maxAreaRatio: 0.72 },
+            );
+            if (closeupCrop && closeupCrop.cropped) {
+              const renderedCloseup = renderCanvasesCrop(canvases, screenW, screenH, closeupCrop, {
+                maxEdge: 960,
+                minZoomScale: 1.85,
+                colorChannels: false,
+                boxesAndFlow: false,
+              });
+              if (renderedCloseup && renderedCloseup.dataUrl && renderedCloseup.dataUrl !== renderedMain.dataUrl) {
+                recentCloseupDataUrl = renderedCloseup.dataUrl;
+              }
+            }
+          }
+        }
         // 图 2B：空白手写区有手写或近期擦改时，发送全画布后台诊断层（标注先后顺序/擦除残影/刻度，供 AI 拼出整题图景）
-        if (!recentCloseupDataUrl && (groups.length > 0 || ghostErases.length > 0)) {
+        if (!hasInkOnlyCloseup && (groups.length > 0 || ghostErases.length > 0)) {
           const renderedDiag = renderCanvasesCrop(canvases, screenW, screenH, crop, {
             maxEdge: 1120,
             minZoomScale: 1.4,

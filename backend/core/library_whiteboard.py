@@ -1705,6 +1705,33 @@ def companion_handwriting_quiz_view(request: HttpRequest) -> HttpResponse:
 
 
 @csrf_exempt
+def companion_handwriting_feedback_view(request: HttpRequest) -> HttpResponse:
+    lan_block = _guard_handwriting_local_only(request)
+    if lan_block is not None:
+        return lan_block
+    if request.method not in {"POST", "DELETE"}:
+        return HttpResponseNotAllowed(["POST", "DELETE"])
+    rejected = _guard(request, json_body=request.method == "POST")
+    if rejected:
+        return rejected
+    try:
+        if request.method == "POST":
+            payload = _json_body(request)
+            status_code, body = companion_client.request_json("POST", "/v1/handwriting/feedback", payload)
+            return JsonResponse(body, status=status_code)
+        ev_id = str(request.GET.get("id") or "").strip()[:48]
+        path = (
+            f"/v1/handwriting/feedback?{urllib.parse.urlencode({'id': ev_id})}" if ev_id else "/v1/handwriting/feedback"
+        )
+        status_code, body = companion_client.request_json("DELETE", path)
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+
+
+@csrf_exempt
 def companion_avatar_view(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         content_type = str(request.META.get("CONTENT_TYPE") or "").lower()

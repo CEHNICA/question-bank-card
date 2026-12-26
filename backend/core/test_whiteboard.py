@@ -174,6 +174,9 @@ class _MockSidecarServer:
                     return
                 body = self._read_json()
                 parent.received_requests.append(("PATCH", self.path, body))
+                if self.path.startswith("/v1/handwriting/feedback"):
+                    self._send_json(200, {"ok": True, "lexicon": {"feedback_summary": {"total_misreads": 0}}})
+                    return
                 if self.path.startswith("/v1/handwriting/"):
                     self._send_json(
                         200, {"ok": True, "entry": {"id": "hw_aabbccddeeff", "cue_text": body.get("cue_text", "")}}
@@ -187,6 +190,9 @@ class _MockSidecarServer:
                 parent.received_requests.append(("DELETE", self.path, None))
                 if self.path == "/v1/usage":
                     self._send_json(200, {"ok": True, "usage": {"all_time": {"calls": 0, "total_tokens": 0}}})
+                    return
+                if self.path.startswith("/v1/handwriting/feedback"):
+                    self._send_json(200, {"ok": True, "lexicon": {"feedback_summary": {"total_misreads": 0}}})
                     return
                 if self.path.startswith("/v1/handwriting/"):
                     self._send_json(200, {"ok": True, "deleted": True})
@@ -288,6 +294,16 @@ class _MockSidecarServer:
                             "predicted_symbol": "α",
                             "tokens_used": 0,
                             "has_brains": isinstance(body.get("brains"), dict),
+                        },
+                    )
+                    return
+                if self.path == "/v1/handwriting/feedback":
+                    self._send_json(
+                        201,
+                        {
+                            "ok": True,
+                            "actual_symbol": body.get("actual_symbol", ""),
+                            "lexicon": {"feedback_summary": {"total_misreads": 1}},
                         },
                     )
                     return
@@ -976,3 +992,16 @@ class WhiteboardTests(TestCase):
         self.assertEqual(r_patch.status_code, 200)
         r_del = self.client.delete("/api/whiteboards/companion/handwriting/hw_aabbccddeeff", **self.hdr)
         self.assertEqual(r_del.status_code, 200)
+
+        r_fb_post = self.client.post(
+            "/api/whiteboards/companion/handwriting/feedback",
+            data=json.dumps({"kind": "misread", "actual_symbol": "阿尔法", "predicted_symbol": "a"}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(r_fb_post.status_code, 201)
+        self.assertEqual(r_fb_post.json()["lexicon"]["feedback_summary"]["total_misreads"], 1)
+
+        r_fb_del = self.client.delete("/api/whiteboards/companion/handwriting/feedback", **self.hdr)
+        self.assertEqual(r_fb_del.status_code, 200)
+        self.assertEqual(r_fb_del.json()["lexicon"]["feedback_summary"]["total_misreads"], 0)
