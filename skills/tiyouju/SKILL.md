@@ -22,8 +22,8 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 
 - **安装与接入**：升级、权限与命令选择见 [助手操作](references/assistant-operations.md)；安装收尾见 [安装设置](references/install-finish.md)。
 - **录题、审核与已入库修改**：见 [录题与审核](references/intake-review.md) 与 [逐题工作流](references/question-workflow.md)。收到资料先静默查 `status`，**默认省软件看图 API 额度**：① 常规 ≤8 页且当前助手能看图，或复杂教辅 / 0 软件密钥 → 助手看图直录（`upload --parse-mode manual` 或免费 MinerU `--scan-only --wait` → `pages --grid` → `cut --snap-blocks`）；② 大卷 >8 页、不能看图或指定后台跑 → `fast-intake --allow-cloud`（见 [快速录卷](references/fast-intake.md)）。核对后可直接 `approve` / `publish` 入库（如实记录 AI 来源）。已入库题可直接 `edit-library` 生效，或 `propose` + `workbench --accept/--reject` 发布（现行 Eagle 无「助手工作台」入口）；也支持撤回、回收站、恢复和永久删除（永久删除须确认）。云识读按该次授权执行。
-- **豆包手机版「多题」截图（半透明亮框 + 圆形数字标）**：按 [豆包多题截图](references/doubao-multiquestion.md)（`--topic multiquestion`）逐块直录——过滤技巧点拨等讲解块、优先用未标注原图、圆标遮挡不猜、勿整页跑 `fast-intake`。配套脚本 `scripts/doubao_multiquestion_cards.py` 输出裁剪与 0–1000 切题坐标。
-- **配图清稿与脏图判定**：统一按 [配图清稿](references/figure-restoration.md)（`--topic figures`）执行。只清几何/函数等线稿配图，**文字公式裁片不做 AI 清稿**；仅当来图含线稿配图且当前助手具备修图通道时在录题开头问一次，默认原图只读、先出对照（`figure_compare.py`）和预览（`figures-apply`），确认后再写回。
+- **豆包手机版「多题」截图（半透明亮框 + 圆形数字标）**：按 [豆包多题截图](references/doubao-multiquestion.md)（`--topic multiquestion`）逐块直录——过滤技巧点拨等讲解块、优先用未标注原图、圆标遮挡不猜、勿整页跑 `fast-intake`，**含线稿配图且具备修图通道时默认自动清稿并挂入题卡（附左右对照图），无需用户提醒**。配套脚本 `scripts/doubao_multiquestion_cards.py` 输出裁剪与 0–1000 切题坐标。
+- **配图自动清稿与脏图判定**：统一按 [配图清稿](references/figure-restoration.md)（`--topic figures`）执行。只清几何/函数等线稿配图，**文字公式裁片不做 AI 清稿**；豆包多题与常规拍照/截图新录题只要含线稿配图且当前助手具备修图通道即**默认自动清稿**（无需前置追问），自检通过后直接挂入本次新录题卡并附 `figure_compare.py` 对照图（原卷原图只读保留，存疑留原图提醒）；旧题库批量换图仍先预览（`figures-apply`）确认后再写回。
 - **端到端成卷导出**：拍照 → 清稿 → 入库 → 组卷 → 直接导出 PDF/Word 见 [豆包成卷流程](references/paper-export.md)（`--topic export`），用 `tiyouju export`（MCP `export_paper`）服务端自动排公式，无需让用户打开软件点导出。
 - **快速整页直出**：大卷或后台全自动流水线（块引导单遍 + 黄卡局部重读）见 [快速录卷](references/fast-intake.md)（`--topic fast`）。
 - **题面公式**：板书还原成 LaTeX（方程组 `cases`、矩阵、分式根式上下标）见 [题面公式](references/latex-math.md)，落库前跑 `scripts\check_latex_stem.py`。

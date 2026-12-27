@@ -69,7 +69,7 @@ CORE_INSTRUCTIONS = (
     "② 大卷（>8 页，防撑爆对话上下文）、当前客户端不能看图、或用户明确要求交给软件后台跑时，改用 fast_intake_paper(paths=[...], allow_cloud=true) 整页直出。"
     "按需用 capabilities 查询当前工具和版本。读题用 locate_question，批改用 read_onenote_note，录题前先读 intake/fast；"
     "收到豆包手机版「多题」高亮截图时先读 skill_guide(topic='multiquestion') 逐块过滤直录，勿直接整页 fast_intake_paper；"
-    "含线稿配图或脏图且当前助手具备修图通道时，按 skill_guide(topic='figures') 在录题开头询问一次清稿（文字公式裁片不做 AI 清稿）。"
+    "豆包多题与常规拍照/截图新录题只要含线稿配图且当前助手具备修图通道（用户未声明不清稿），按 skill_guide(topic='figures') 默认自动清稿，自检通过后直接挂入本次新录题卡并附左右对照图（无需用户提醒或前置追问，原卷原图只读保留，文字公式裁片不做 AI 清稿；旧题库批量换图仍先预览确认）。"
     "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享按用户明确授权执行。"
     "不要索取密钥或配对码。助手拥有完整题库权限：可直接改已入库题（edit_library_question）、处理待处理提案（read_workbench/decide_workbench_proposal/decide_workbench_batch）、审核入库、撤回/恢复/永久删除；写操作如实记录操作者与 AI 来源，不冒充人工，永久删除前确认目标并显式 confirm=true。现行 Eagle 界面没有独立「助手工作台」入口，提案用 MCP 工具处理。"
 )
@@ -91,7 +91,7 @@ MCP_INSTRUCTIONS = (
     "规则后处理和黄卡局部放大重读，返回待核对题卡、疑点列表和调用统计。随后用 list_cards(filter=todo) / show_card(cards=[...]) "
     "对照原卷核对，batch_fix_cards 一次改字，set_figures 处理配图，核对无误后直接用 approve_cards / publish_paper 审核入库（如实记录 AI 来源，不冒充人工）。\n"
     "题库与资料补充说明：\n"
-    "- 豆包手机版「多题」高亮截图（半透明亮框 + 圆形数字标）不要整页跑 fast_intake_paper：先调用 skill_guide(topic='multiquestion')，过滤技巧点拨/解析块并避开圆标猜字后再 cut_questions 直录；含线稿配图且当前助手具备修图能力时，按 skill_guide(topic='figures') 在录题开头问一次是否清稿（文字公式裁片不做 AI 清稿）。\n"
+    "- 豆包手机版「多题」高亮截图（半透明亮框 + 圆形数字标）不要整页跑 fast_intake_paper：先调用 skill_guide(topic='multiquestion')，过滤技巧点拨/解析块并避开圆标猜字后再 cut_questions 直录；豆包多题与常规拍照/截图新录题只要含线稿配图且当前助手具备修图能力（用户未声明不清稿），按 skill_guide(topic='figures') 默认自动清稿（去高亮框底色/底灰/手写/摆正），自检通过后直接挂入本次新录题卡并附左右对照图，无需用户提醒或前置追问（原卷原图保留，文字公式裁片不做 AI 清稿；旧题库批量换图仍先确认）。\n"
     "- 遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料用 confirm_paper_structure，确实是多份交用户拆分；客户端 HTTP 500/502/503/504 会自动重试 2 次。\n"
     "- 不要索取或输出密钥；缺密钥请使用者在软件「设置 → API 配置」里填写。题型未定（type_blocked）的题先用 fix_card 只传 type 定型再通过。\n"
     "- 用户需要补标签或参考答案时，当前助手可自己完成（configure_features 打开开关 → list_enrichment_tasks / claim_work → prepare_enrichment → submit_enrichment，按每个 kind 的 fingerprint 提交，干不完 release_work 交回）；自动排队默认关闭，仅在明确授权后用 configure_enrichment_auto 设置。\n"
