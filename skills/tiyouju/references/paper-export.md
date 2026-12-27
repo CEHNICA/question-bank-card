@@ -2,7 +2,7 @@
 
 这条流程的目标：老师把一张（或几张）试卷照片发给豆包，豆包调用题有据完成 **上传、切题、去手写/清配图、核对入库、组卷、导出**，最后把一份排版好的 PDF / Word 文件发回给老师。**不需要老师打开桌面端软件点任何按钮，也不需要额外付费工具。** 豆包每天赠送的额度足够处理一套试卷。
 
-题有据只做本地真实数据：改题和换图默认保留历史版本与原卷证据；清稿默认先出对照图，用户确认后才换图。**不要擅自永久删除题库题目、草稿或历史版本**（确需撤回或永久删除时，核对目标后使用 `withdraw` / `purge --confirm`）。
+题有据只做本地真实数据：改题和换图默认保留历史版本与原卷证据；新录题的线稿配图在具备修图通道时**默认自动清稿**、自检通过后直接挂入题卡并随结果附左右对照图（存疑项留原图提醒；旧题库批量换图仍先确认）。**不要擅自永久删除题库题目、草稿或历史版本**（确需撤回或永久删除时，核对目标后使用 `withdraw` / `purge --confirm`）。
 
 ## 0. 先确认本机版本与连接
 
@@ -36,7 +36,7 @@ tiyouju fast-intake <试卷.pdf> --allow-cloud --json
 1. 先看 `fast-intake` 返回的 `fast.flagged` / `todo_numbers`，再用 `tiyouju cards <试卷> --filter todo --json`、`tiyouju pages <试卷> --grid` 或 `tiyouju show <试卷> 3 5 12 --out show`（MCP `list_cards` + `get_paper_pages` / `show_card`）对照原卷核对题面；只有 `flagged` 的题优先，其余也要抽查，不能只凭命令成功就通过。
 2. `tiyouju batch-fix <试卷> --file 修改.json`（MCP `batch_fix_cards(paper, items=[...])`）一次改完所有确有问题的题面错字。
 3. 原图题 / 空白题用 `tiyouju read-cuts <试卷> ... --wait`（MCP `read_cut_questions(paper, cards=[...])`）批量识读，不要一道一道等。
-4. 含线稿配图且当前助手具备修图通道时，按 [配图清稿](figure-restoration.md) 在录题开头问一次（只清线稿配图，文字公式不做 AI 清稿），用户同意才清配图：`tiyouju show <试卷> 3 5 12 --out <目录>` 一次导出多题裁片与配图 → 批量 `image_edit` 清稿（模板已含**摆正纠偏**：照片斜着拍，数学图会拉正为正视图；斜二测立体图保持原有斜视画法）→ `figure_compare.py batch` 出对照 → `tiyouju figures ... --replace-figure` 或 `figures-apply` 一次换多张（MCP `set_figures`）。
+4. 含线稿配图且当前助手具备修图通道（用户未声明不清稿）时，按 [配图清稿](figure-restoration.md) **默认自动执行配图清稿**（无需前置追问，只清线稿配图，文字公式不做 AI 清稿）：`tiyouju show <试卷> 3 5 12 --out <目录>` 一次导出多题裁片与配图 → 批量 `image_edit` 清稿（模板已含**摆正纠偏**与去高亮框底色：照片斜着拍，数学图会拉正为正视图；斜二测立体图保持原有斜视画法）→ 逐张自检并 `figure_compare.py batch` 出对照 → 自检通过的直接用 `tiyouju figures ... --replace-figure`（MCP `set_figures`）挂入本次新录题卡并附对照图交付，两次不合格或存疑的保留原图点名提醒。
 5. 全部核对修正完成后，直接 `tiyouju approve <试卷> <题号...> --green`（MCP `approve_cards(paper, green=true)`）一次通过并自动入库（如实记录 AI 来源；`tiyouju publish <试卷>` 同样可用）。入库后 `tiyouju folders` / `update_paper_folder` 改名归档。
 
 ## 3. 组卷：保存一份草稿（不删任何已有草稿）
