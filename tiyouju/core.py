@@ -53,11 +53,12 @@ ACTIVE = {"queued", "parsing", "segmenting", "reading"}
 FILTERS = ("all", "todo", "green", "approved", "ai", "human")
 
 # 接管指南的正文来源：技能包里的原文件，手册只有一份。
+# 专项长尾指南（如 book-structure / latex-math / video-question-mining / doubao-multiquestion）
+# 通过 SKILL_TOPICS 按需读取，不塞进无参全量输出，避免拖大默认上下文。
 GUIDE_FILES = (
     "SKILL.md",
     "references/assistant-operations.md",
     "references/intake-review.md",
-    "references/doubao-multiquestion.md",
     "references/fast-intake.md",
     "references/paper-export.md",
     "references/library-operations.md",

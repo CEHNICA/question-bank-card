@@ -95,7 +95,7 @@ MCP 对应：`list_cards(filter="todo")`、`show_card(cards=[...])`、`batch_fix
 2. **看策略**：`block_guided` 边界最稳；`vision_then_snap` 纯视觉先跑、MinerU 块到后本地校准题框与配图（`fast.pages[*].source` 为 `vision_snapped`），若出现“未匹配版面块/版面块覆盖不全/混合版面块重叠”黄卡提示需按原卷核对题框；`vision_fallback` 说明没用版面块，题界和公式要更仔细看原图；`mixed` 表示部分页回退。`fast.pages` 里单页的 `retried: true` 表示该页重试过一次，`fallback: true` / `source: ai_fallback` 表示该页最终用了分区识读兜底；出现这些标记时请重点核对该页题界。若提示里出现“块X同时被第…题引用”或“同时匹配第…题，题框会重叠”，说明该版面块混合了相邻两题，题卡已保留但题框需按原卷核对。
 3. **看 `fast.reread`**：黄卡重读只做保守合并——有旁证或能减少实质疑点才会改，`diff/rejected` 的记录要人工对原图确认，`same` 表示重读一致。
 4. `todo_numbers` 非空时先用 `cards --filter todo` 逐题看；不要因为摘要写着「无黄卡」就跳过原卷核对。
-5. **改字一次成型**：一次写全 `fix_all.json` 用 `batch-fix` 提交；配图判定/清稿按需做（录题开头按 skill 要求主动问一次清稿，用户同意才清；不要整页清稿，AI 容易改错公式）。
+5. **改字一次成型**：一次写全 `fix_all.json` 用 `batch-fix` 提交；配图判定与清稿按 [配图清稿](figure-restoration.md) 执行（仅在含线稿配图且当前助手具备修图通道时于录题开头问一次，只清线稿配图，文字公式与整页不做 AI 清稿）。
 6. **核对后直接审核入库**：疑点题核对修正完成后，可直接执行 `approve` / `publish` 入库（如实记录 AI 来源）；照片卷按卷面标题用 `folders paper` 改名。
 
 失败/未完成时：

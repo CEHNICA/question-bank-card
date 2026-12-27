@@ -72,7 +72,7 @@ def register_startup(reg: CommandRegistry) -> None:
     skill.add_argument(
         "--topic",
         choices=list(SKILL_TOPICS),
-        help="只读指定主题。start 导航，fast 快速录卷，export 豆包端到端成卷，connect 版本与连接，intake 录题，figures 配图清稿，onenote-review 批改",
+        help="只读指定主题。start 导航，fast 快速录卷，export 豆包端到端成卷，connect 版本与连接，intake 录题，multiquestion 豆包多题截图，figures 配图清稿，onenote-review 批改",
     )
 
     agents = reg.add(

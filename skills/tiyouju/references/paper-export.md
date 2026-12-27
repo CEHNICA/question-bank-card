@@ -36,7 +36,7 @@ tiyouju fast-intake <试卷.pdf> --allow-cloud --json
 1. 先看 `fast-intake` 返回的 `fast.flagged` / `todo_numbers`，再用 `tiyouju cards <试卷> --filter todo --json`、`tiyouju pages <试卷> --grid` 或 `tiyouju show <试卷> 3 5 12 --out show`（MCP `list_cards` + `get_paper_pages` / `show_card`）对照原卷核对题面；只有 `flagged` 的题优先，其余也要抽查，不能只凭命令成功就通过。
 2. `tiyouju batch-fix <试卷> --file 修改.json`（MCP `batch_fix_cards(paper, items=[...])`）一次改完所有确有问题的题面错字。
 3. 原图题 / 空白题用 `tiyouju read-cuts <试卷> ... --wait`（MCP `read_cut_questions(paper, cards=[...])`）批量识读，不要一道一道等。
-4. 录题开头先主动问一次是否清洗图片，用户同意才按 [配图清稿](figure-restoration.md) 清配图：`tiyouju show <试卷> 3 5 12 --out <目录>` 一次导出多题裁片与配图 → 批量 `image_edit` 清稿（模板已含**摆正纠偏**：照片斜着拍，数学图会拉正为正视图；斜二测立体图保持原有斜视画法）→ `figure_compare.py batch` 出对照 → `tiyouju figures ... --replace-figure` 或 `figures-apply` 一次换多张（MCP `set_figures`）。
+4. 含线稿配图且当前助手具备修图通道时，按 [配图清稿](figure-restoration.md) 在录题开头问一次（只清线稿配图，文字公式不做 AI 清稿），用户同意才清配图：`tiyouju show <试卷> 3 5 12 --out <目录>` 一次导出多题裁片与配图 → 批量 `image_edit` 清稿（模板已含**摆正纠偏**：照片斜着拍，数学图会拉正为正视图；斜二测立体图保持原有斜视画法）→ `figure_compare.py batch` 出对照 → `tiyouju figures ... --replace-figure` 或 `figures-apply` 一次换多张（MCP `set_figures`）。
 5. 全部核对修正完成后，直接 `tiyouju approve <试卷> <题号...> --green`（MCP `approve_cards(paper, green=true)`）一次通过并自动入库（如实记录 AI 来源；`tiyouju publish <试卷>` 同样可用）。入库后 `tiyouju folders` / `update_paper_folder` 改名归档。
 
 ## 3. 组卷：保存一份草稿（不删任何已有草稿）

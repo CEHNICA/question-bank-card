@@ -43,7 +43,7 @@ def register(reg: McpRegistry) -> None:
     """系统状态、能力发现、技能指南与阅读配置。"""
     reg.add(
         "skill_guide",
-            "按主题读安装版操作指南。start 导航，fast 快速录卷（整卷一屏流水线），connect 版本与局域网，intake 录题，question 逐题工作流，figures 配图清稿，library 题库，onenote-review 批改。",
+            "按主题读安装版操作指南。start 导航，fast 快速录卷（整卷一屏流水线），export 豆包端到端成卷，connect 版本与局域网，intake 录题，multiquestion 豆包多题截图，question 逐题工作流，figures 配图清稿，library 题库，onenote-review 批改。",
             _schema({"topic": {"type": "string", "enum": list(SKILL_TOPICS)}}),
         _handle_skill_guide,
     )
