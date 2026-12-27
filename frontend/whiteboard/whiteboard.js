@@ -44,6 +44,7 @@
     cardFigureWidth: 'tiyouju_wb_card_figure_width_v1',
     activePenTool: 'tiyouju_wb_active_pen_v1',
     gridSnap: 'tiyouju_wb_grid_snap_v1',
+    mouseInteractOnly: 'tiyouju_wb_mouse_interact_only_v1',
   };
 
   const CARD_LABEL_PREFIX = 'tiyouju-question-card';
@@ -225,11 +226,16 @@
       moved: false,
       snapTargets: null,
       snapState: null,
+      extraSnapPoints: null,
+      lastSnapMeta: null,
     },
     canvasClipboard: null,
     lastPointerCanvas: null,
     lastPenActivityAt: 0,
+    lastPointerDownType: '',
     inputMode: 'mouse',
+    mouseInteractOnly: false,
+    isParametricRebuild: false,
     sharedNodes: new Map(),
     sharedNodeByEndpoint: new Map(),
     selectedSharedNodeId: null,
@@ -733,6 +739,70 @@
         }
       });
     }
+  }
+
+  /**
+   * 切换「鼠标仅交互（手写笔书写）」模式：
+   *  - 开启后鼠标在画笔工具下只作为标准鼠标用于点击/拖拽图形、手柄与坐标系点，绝不落墨画线；
+   *  - 一旦检测到数位笔事件会自动开启并记忆，用户也可随时在菜单中手动开关。
+   */
+  function applyMouseInteractOnly(enabled, { persist = true } = {}) {
+    state.mouseInteractOnly = Boolean(enabled);
+    if (persist) {
+      writePref(STORAGE_KEYS.mouseInteractOnly, state.mouseInteractOnly ? '1' : '0');
+    }
+    if (els.canvasStage) {
+      els.canvasStage.dataset.mouseInteractOnly = state.mouseInteractOnly ? '1' : '0';
+    }
+    if (document.documentElement?.dataset) {
+      document.documentElement.dataset.wbMouseInteractOnly = state.mouseInteractOnly ? '1' : '0';
+    }
+    if (els.mouseInteractBtn) {
+      els.mouseInteractBtn.setAttribute('aria-pressed', String(state.mouseInteractOnly));
+      els.mouseInteractBtn.classList.toggle('is-active', state.mouseInteractOnly);
+    }
+    if (els.mouseInteractState) {
+      els.mouseInteractState.textContent = state.mouseInteractOnly ? '开' : '关';
+    }
+  }
+
+  function dispatchParametricRebuild(editor, cmd) {
+    if (!editor || !cmd) return;
+    const prev = state.isParametricRebuild;
+    state.isParametricRebuild = true;
+    try {
+      editor.dispatch(cmd);
+    } finally {
+      state.isParametricRebuild = prev;
+    }
+  }
+
+  /**
+   * 手写笔模式禁止一切画布图形/坐标系交互，把画板还原为纯粹的书写画纸
+   */
+  function isPenInputBlocked(evt) {
+    if (evt && evt.pointerType === 'pen') return true;
+    return state.inputMode === 'pen';
+  }
+
+  /**
+   * 几何参数手柄（含圆外侧半径点、坐标系刻度与角点等）严格限定仅鼠标可点击拖动
+   */
+  function isParametricHandleMouseAllowed(evt) {
+    if (!evt || evt.pointerType !== 'mouse') return false;
+    if (state.inputMode === 'pen') return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    return true;
+  }
+
+  /**
+   * 鼠标纯交互模式：在画笔工具下使用鼠标时，鼠标仅作为标准鼠标指针用于选择与交互，不充当画笔落墨
+   */
+  function isMousePureInteractMode(evt) {
+    if (!state.mouseInteractOnly) return false;
+    if (evt && evt.pointerType !== 'mouse') return false;
+    if (state.inputMode === 'pen') return false;
+    return String(state.activeTool || '').startsWith('pen-');
   }
 
   function getStylusTelemetry() {
@@ -1891,6 +1961,10 @@
 
   function setInputMode(mode) {
     const next = mode === 'pen' ? 'pen' : 'mouse';
+    if (next === 'pen' && !state.mouseInteractOnly && readPref(STORAGE_KEYS.mouseInteractOnly, '') !== '0') {
+      // 首次感知数位笔即自动分离「笔写字 / 鼠标仅交互」，避免放下笔用鼠标交互时误画出墨迹
+      applyMouseInteractOnly(true, { persist: true });
+    }
     if (state.inputMode === next) return;
     state.inputMode = next;
     if (els.canvasStage) els.canvasStage.dataset.inputMode = next;
@@ -1902,9 +1976,12 @@
       if (state.axesHover) {
         state.axesHover = null;
         els.canvasStage?.classList.remove('is-axes-interactive-hover');
-        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
       }
+      els.canvasStage?.classList.remove('is-param-handle-hover');
+      setShapeMoveHover(false);
     }
+    // 切换输入源时立即刷新覆盖层：笔模式隐藏所有控制点与高亮框，鼠标模式重新浮现
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   // #155：端点吸附自动合并为共享顶点，联动拖拽与显式 [分解]
@@ -2091,7 +2168,8 @@
     state.selectedSharedNodeId = null;
     hideSharedNodeSplitPill();
     if (cmds.length) {
-      editor.dispatch(jd.uniteCommands(cmds));
+      if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, jd.uniteCommands(cmds));
+      else editor.dispatch(jd.uniteCommands(cmds));
       replacements.forEach(({ oldId, entry, rebuilt, nextShape }) => {
         state.shapeAnchorMap.delete(oldId);
         state.snappedShapeMap.delete(oldId);
@@ -2375,7 +2453,8 @@
         new jd.Erase(consumedElements),
         jd.EditorImage.addComponent(polyStroke, true),
       ]);
-      editor.dispatch(cmd);
+      if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+      else editor.dispatch(cmd);
       consumedElements.forEach((el) => {
         const cid = el.getId?.();
         if (cid) {
@@ -2485,6 +2564,47 @@
     };
   }
 
+  function collectAxesFeatureSnapPoints(excludeElement = null) {
+    const engine = window.WhiteboardInkEngine;
+    if (!engine || typeof getLiveAxesEntries !== 'function' || typeof getAxesComputedFeatures !== 'function') {
+      return [];
+    }
+    const axesEntries = getLiveAxesEntries();
+    if (!axesEntries.length) return [];
+    const out = [];
+    for (let i = 0; i < axesEntries.length; i += 1) {
+      const axEntry = axesEntries[i];
+      if (!axEntry?.shapeScreen || (excludeElement && axEntry.element === excludeElement)) continue;
+      const sh = axEntry.shapeScreen;
+      const axId = axEntry.element?.getId?.() || `ax_${i}`;
+      const feats = getAxesComputedFeatures(sh);
+      for (let fi = 0; fi < feats.length; fi += 1) {
+        const f = feats[fi];
+        if (!f || !Number.isFinite(f.gx) || !Number.isFinite(f.gy)) continue;
+        const cp = engine.axesMathToCanvas(sh, f.gx, f.gy);
+        const coordText = typeof formatAxesCoordPair === 'function'
+          ? formatAxesCoordPair(f.gx, f.gy, sh)
+          : `(${Math.round(f.gx * 100) / 100}, ${Math.round(f.gy * 100) / 100})`;
+        out.push({
+          id: `${axId}:feat:${fi}`,
+          x: cp.x,
+          y: cp.y,
+          label: `${f.label || '特征点'} ${coordText}`,
+          priority: f.kind === 'intersection' ? 0.3 : 0.7,
+          axesMeta: {
+            axesId: axId,
+            kind: f.kind || 'feature',
+            gx: f.gx,
+            gy: f.gy,
+            label: f.label || '',
+            axes: sh,
+          },
+        });
+      }
+    }
+    return out;
+  }
+
   function beginParametricHandleDrag(evt, entry, handle) {
     state.paramHandleDrag = {
       active: true,
@@ -2497,6 +2617,8 @@
       moved: false,
       snapTargets: collectMagneticSnapTargets(entry.element),
       snapState: null,
+      extraSnapPoints: collectAxesFeatureSnapPoints(entry.element),
+      lastSnapMeta: null,
     };
     state.activeParamShapeEntry = entry;
     setObjectSnapFeedback(null);
@@ -2519,8 +2641,9 @@
     let targetPt = { x: canvasVec.x, y: canvasVec.y };
     let snapHint = '';
     let snappedToObject = false;
+    let activeSnapObj = null;
 
-    // 手柄靠近其他对象特征点/坐标轴/轮廓时自动磁吸，按 Alt 临时跳过
+    // 手柄靠近其他对象特征点 / 坐标系已落点与整点 / 坐标轴 / 轮廓时自动磁吸，按 Alt 临时跳过
     if (
       typeof engine.resolvePointSnapWithHysteresis === 'function'
       && Array.isArray(drag.snapTargets)
@@ -2534,10 +2657,12 @@
         {
           enabled: typeof isObjectMagnetSnapEnabled === 'function' ? isObjectMagnetSnapEnabled() : true,
           altKey: altHeld,
-          pointTol: 12 / scale,
+          pointTol: 13 / scale,
           curveTol: 9 / scale,
           alignTol: 7 / scale,
           releaseTol: 21 / scale,
+          allowAxesGrid: true,
+          extraSnapPoints: drag.extraSnapPoints || [],
         },
       );
       drag.snapState = magnetRes.nextState;
@@ -2545,14 +2670,17 @@
         targetPt = magnetRes.pt;
         snapHint = magnetRes.snap.label || '';
         snappedToObject = true;
-        if (typeof setObjectSnapFeedback === 'function') setObjectSnapFeedback(magnetRes.snap);
+        activeSnapObj = magnetRes.snap;
+        drag.lastSnapMeta = magnetRes.snap.axesMeta || null;
         if (magnetRes.snap.key && magnetRes.snap.key !== prevLockKey && magnetRes.snap.snapPoint && typeof triggerFxRipple === 'function') {
           const sp = editor.viewport.canvasToScreen(jd.Vec2.of(magnetRes.snap.snapPoint.x, magnetRes.snap.snapPoint.y));
           triggerFxRipple(sp.x, sp.y, '#157a5e');
         }
-      } else if (typeof setObjectSnapFeedback === 'function') {
-        setObjectSnapFeedback(null);
+      } else {
+        drag.lastSnapMeta = null;
       }
+    } else {
+      drag.lastSnapMeta = null;
     }
 
     const res = engine.applyParametricHandleDrag(
@@ -2562,12 +2690,39 @@
       {
         shiftKey: Boolean(evt.shiftKey || state.keyHold.shift),
         altKey: altHeld,
-        // 已吸附到画布对象时不再二次强拉回格点
+        // 已吸附到画布对象或坐标系点时不再二次强拉回背景格点
         gridStep: snappedToObject ? 0 : getGridSnapStepCanvas(editor.viewport),
       },
     );
+
+    // 拖动圆的外侧半径控制点时，结合关联坐标系实时标注精确半径（如 r = 5、r = √5），方便画出确定半径的圆
+    let radiusHint = '';
+    if (res.shape?.kind === 'circle' && drag.handleId === 'rx' && typeof engine.describeCircleRadiusInAxes === 'function') {
+      let hostAxes = drag.lastSnapMeta?.axes || null;
+      if (!hostAxes && typeof getLiveAxesEntries === 'function' && typeof engine.findHostAxesForShape === 'function') {
+        const liveAxesShapes = getLiveAxesEntries().map((a) => a.shapeScreen);
+        hostAxes = engine.findHostAxesForShape(res.shape, liveAxesShapes)?.axes || null;
+      }
+      if (hostAxes) {
+        const rInfo = engine.describeCircleRadiusInAxes(res.shape, hostAxes, drag.lastSnapMeta);
+        if (rInfo?.label) radiusHint = rInfo.label;
+      }
+    }
+
+    const combinedHint = snapHint && radiusHint
+      ? `${snapHint} · ${radiusHint}`
+      : (snapHint || radiusHint || res.hint || '');
+
+    if (typeof setObjectSnapFeedback === 'function') {
+      if (activeSnapObj) {
+        setObjectSnapFeedback({ ...activeSnapObj, label: combinedHint || activeSnapObj.label });
+      } else {
+        setObjectSnapFeedback(null);
+      }
+    }
+
     drag.previewShape = res.shape;
-    drag.hint = snapHint || res.hint || '';
+    drag.hint = combinedHint;
     drag.degenerate = Boolean(res.degenerate);
     drag.detached = Boolean(res.detached);
     drag.moved = true;
@@ -2589,6 +2744,8 @@
     state.paramHandleDrag.pointerId = null;
     state.paramHandleDrag.snapTargets = null;
     state.paramHandleDrag.snapState = null;
+    state.paramHandleDrag.extraSnapPoints = null;
+    state.paramHandleDrag.lastSnapMeta = null;
     if (typeof setObjectSnapFeedback === 'function') setObjectSnapFeedback(null);
     els.canvasStage?.classList.remove('is-param-handle-drag');
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
@@ -2644,7 +2801,8 @@
       });
     }
     const cmd = jd.uniteCommands(cmds);
-    editor.dispatch(cmd);
+    if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+    else editor.dispatch(cmd);
     if (oldId) {
       state.shapeAnchorMap.delete(oldId);
       state.snappedShapeMap.delete(oldId);
@@ -4232,7 +4390,8 @@
           new jd.Erase([entry.element]),
           ...entry.rawElements.map((el) => jd.EditorImage.addComponent(el, true)),
         ]);
-        editor.dispatch(cmd);
+        if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+        else editor.dispatch(cmd);
         state.shapeAnchorMap.delete(entry.element.getId());
         state.snappedShapeMap.delete(entry.element.getId());
         if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = null;
@@ -4266,7 +4425,8 @@
         new jd.Erase([entry.element]),
         jd.EditorImage.addComponent(strokeToRestore, true),
       ]);
-      editor.dispatch(cmd);
+      if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+      else editor.dispatch(cmd);
       state.shapeAnchorMap.delete(entry.element.getId());
       if (state.paramCard?.entry === entry && typeof closeShapeParamCard === 'function') {
         closeShapeParamCard();
@@ -4360,7 +4520,8 @@
       new jd.Erase([entry.element]),
       jd.EditorImage.addComponent(rebuilt, true),
     ]);
-    editor.dispatch(cmd);
+    if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+    else editor.dispatch(cmd);
     const oldId = entry.element.getId();
     const oldAnchors = state.shapeAnchorMap.get(oldId);
     state.shapeAnchorMap.delete(oldId);
@@ -4547,7 +4708,8 @@
       new jd.Erase([entry.element]),
       jd.EditorImage.addComponent(rebuilt, true),
     ]);
-    editor.dispatch(cmd);
+    if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+    else editor.dispatch(cmd);
 
     const oldId = entry.element.getId?.();
     if (oldId) state.shapeAnchorMap.delete(oldId);
@@ -5776,7 +5938,8 @@
       new jd.Erase([entry.element]),
       jd.EditorImage.addComponent(rebuilt, true),
     ]);
-    editor.dispatch(cmd);
+    if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+    else editor.dispatch(cmd);
 
     const oldId = entry.element.getId?.();
     if (oldId) state.shapeAnchorMap.delete(oldId);
@@ -6514,7 +6677,8 @@
       new jd.Erase([arrowA.element, arrowB.element]),
       jd.EditorImage.addComponent(axesStroke, true),
     ]);
-    editor.dispatch(cmd);
+    if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(editor, cmd);
+    else editor.dispatch(cmd);
 
     state.shapeAnchorMap.delete(arrowA.element.getId?.());
     state.shapeAnchorMap.delete(arrowB.element.getId?.());
@@ -7099,6 +7263,10 @@
     };
 
     tool.onPointerDown = function (evt) {
+      // 鼠标纯交互模式下，画笔工具拒绝接管鼠标按下事件，彻底杜绝鼠标意外落墨
+      if (state.mouseInteractOnly && state.lastPointerDownType === 'mouse') {
+        return false;
+      }
       hideSnapPill();
       clearSessionTimers();
       restoreConsumedPreview(session);
@@ -7398,7 +7566,8 @@
               jd.EditorImage.addComponent(finalSnappedStroke, false),
             ])
           : jd.EditorImage.addComponent(finalSnappedStroke, false);
-        tool.editor.dispatch(atomicCmd);
+        if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(tool.editor, atomicCmd);
+        else tool.editor.dispatch(atomicCmd);
         alreadyErasedConsumed = true;
         newlyAdded = finalSnappedStroke;
         ret = false;
@@ -7439,7 +7608,10 @@
           if (consumedPrev) {
             if (!alreadyErasedConsumed && tool.editor && jd.Erase) {
               const liveElems = tool.editor.image?.getAllElements?.() || [];
-              if (liveElems.includes(consumedPrev)) tool.editor.dispatch(new jd.Erase([consumedPrev]));
+              if (liveElems.includes(consumedPrev)) {
+                if (typeof dispatchParametricRebuild === 'function') dispatchParametricRebuild(tool.editor, new jd.Erase([consumedPrev]));
+                else tool.editor.dispatch(new jd.Erase([consumedPrev]));
+              }
             }
             const prevId = consumedPrev.getId?.();
             if (prevId) {
@@ -7766,9 +7938,9 @@
       ctx.restore();
     }
 
-    // 5b. 右键选中 / 拖动规整图形或坐标系时的柔和高亮轮廓
+    // 5b. 右键选中 / 拖动规整图形或坐标系时的柔和高亮轮廓（手写笔模式下隐藏，保持纯粹画纸体验）
     const dragHighlightEntry = state.shapeDrag?.active && state.shapeDrag.moved ? state.shapeDrag.entry : null;
-    const staticHighlightEntry = !dragHighlightEntry ? getActiveMovableShapeEntry() : null;
+    const staticHighlightEntry = (!dragHighlightEntry && state.inputMode !== 'pen') ? getActiveMovableShapeEntry() : null;
     const highlightEntry = dragHighlightEntry || staticHighlightEntry;
     if (highlightEntry?.shapeScreen && state.editor?.viewport && window.jsdraw?.Vec2 && window.WhiteboardInkEngine) {
       const liveElems = state.editor.image?.getAllElements?.() || [];
@@ -7904,12 +8076,15 @@
         ctx.restore();
       }
 
-      // 渲染当前活跃参数化图形的交互控制点（+ 拖拽时的实时虚线预览与吸附提示）
-      const paramEntry = state.paramHandleDrag?.active ? state.paramHandleDrag.entry : getActiveParametricShapeEntry();
+      // 渲染当前活跃参数化图形的交互控制点（仅鼠标模式可见；手写笔靠近时彻底隐藏，画板即纯粹画纸）
+      const paramEntry = state.paramHandleDrag?.active
+        ? state.paramHandleDrag.entry
+        : (state.inputMode === 'pen' ? null : getActiveParametricShapeEntry());
       if (paramEntry && engine.getParametricHandles) {
         const activeShape = (state.paramHandleDrag?.active && state.paramHandleDrag.previewShape)
           ? state.paramHandleDrag.previewShape
           : paramEntry.shapeScreen;
+        const handles = engine.getParametricHandles(activeShape);
         if (state.paramHandleDrag?.active && state.paramHandleDrag.previewShape) {
           keepRunning = true;
           const previewSub = engine.buildShapeSubpaths({ ...activeShape, dashed: false, dashedBackHalf: false });
@@ -7929,9 +8104,24 @@
             }
             ctx.stroke();
           });
+          // 拖动圆外侧半径点旋转/伸缩时，绘制从圆心到半径点的辅助半径线，直观如圆规作图
+          if (activeShape.kind === 'circle' && state.paramHandleDrag.handleId === 'rx') {
+            const cH = handles.find((x) => x.id === 'center');
+            const rH = handles.find((x) => x.id === 'rx');
+            if (cH && rH) {
+              const sc = toStageP(cH);
+              const sr = toStageP(rH);
+              ctx.strokeStyle = 'rgba(21, 122, 94, 0.78)';
+              ctx.lineWidth = 1.6;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.moveTo(sc.x, sc.y);
+              ctx.lineTo(sr.x, sr.y);
+              ctx.stroke();
+            }
+          }
           ctx.restore();
         }
-        const handles = engine.getParametricHandles(activeShape);
         if (handles.length) {
           ctx.save();
           handles.forEach((h) => {
@@ -7991,7 +8181,9 @@
               }
             }
           });
-          if (state.paramHandleDrag?.active && (state.paramHandleDrag.hint || state.paramHandleDrag.degenerate)) {
+          // 若磁吸反馈层已在当前点绘制合并标签，避免双标签重叠
+          const snapAlreadyBadged = Boolean(state.objectSnapFeedback?.snapPoint && state.objectSnapFeedback?.label);
+          if (state.paramHandleDrag?.active && (state.paramHandleDrag.degenerate || (state.paramHandleDrag.hint && !snapAlreadyBadged))) {
             const dragH = handles.find((x) => x.id === state.paramHandleDrag.handleId) || handles[0];
             const sp = toStageP(dragH);
             const badge = state.paramHandleDrag.degenerate ? '顶点重合' : state.paramHandleDrag.hint;
@@ -8011,7 +8203,7 @@
           ctx.restore();
         }
       }
-      if (state.selectedSharedNodeId && state.sharedNodes.has(state.selectedSharedNodeId)) {
+      if (state.inputMode !== 'pen' && state.selectedSharedNodeId && state.sharedNodes.has(state.selectedSharedNodeId)) {
         const sn = state.sharedNodes.get(state.selectedSharedNodeId);
         const sp = toStageP({ x: sn.x, y: sn.y });
         ctx.save();
@@ -9787,15 +9979,16 @@
       setSaveBadge('未保存…', 'dirty');
       const nowMs = Date.now();
       const cmd = evt && evt.command;
-      const isErase = Boolean(Erase && cmd instanceof Erase);
+      const isParametricRebuild = Boolean(state.isParametricRebuild);
+      const isErase = !isParametricRebuild && Boolean(Erase && cmd instanceof Erase);
       const wasRedo = Boolean(archiveRuntime.nextCommandIsRedo);
       archiveRuntime.nextCommandIsRedo = false;
       archiveRecordBoardChange(wasRedo ? 'redo' : 'done', wasRedo ? {} : { erase_command: isErase });
       let answerSlot = null;
       if (!state.suppressStrokeTelemetry) {
-        syncStrokeTimeline({ now: nowMs });
+        syncStrokeTimeline({ now: nowMs, isParametricRebuild });
         scheduleHistoryFrameCapture({ force: isErase });
-        if (!isErase) {
+        if (!isErase && !isParametricRebuild) {
           const slotHit = detectLatestStrokeAnswerSlot();
           if (slotHit) answerSlot = { answerZone: slotHit.zone, answerTarget: slotHit.target };
         }
@@ -10193,7 +10386,7 @@
     return { x: b.x, y: b.y, w: Math.max(0, b.w), h: Math.max(0, b.h) };
   }
 
-  function syncStrokeTimeline({ now = Date.now(), isHydrate = false, savedTimeline = null } = {}) {
+  function syncStrokeTimeline({ now = Date.now(), isHydrate = false, savedTimeline = null, isParametricRebuild = false } = {}) {
     const activeEls = collectActiveStrokeElements();
     if (isHydrate) {
       state.strokeMetaMap.clear();
@@ -10253,7 +10446,8 @@
     const activeSet = new Set(activeEls);
     for (const [el, meta] of Array.from(state.strokeMetaMap.entries())) {
       if (!activeSet.has(el)) {
-        if (meta && meta.bbox) {
+        // 参数化图形/坐标系原地重绘（调半径、落点连线等）不是学生擦掉草稿，不记入擦改残影，避免误导伴学
+        if (!isParametricRebuild && meta && meta.bbox) {
           const erasedPaths = Array.isArray(meta.pathStrings) && meta.pathStrings.length > 0
             ? meta.pathStrings
             : extractElementPathStrings(el);
@@ -10350,6 +10544,7 @@
         y: bbox.y,
         w: bbox.w,
         h: bbox.h,
+        isDiagram: isParametricDiagramElement(el),
       });
     });
     const builder = window.WhiteboardCompanion && window.WhiteboardCompanion.buildStrokeSpatiotemporalGroups;
@@ -11588,70 +11783,86 @@
       return '题干右侧';
     };
 
+    const isPrimaryHitOnAnswerRegion = (strokeBox, cx, cy, region, expanded, ov) => {
+      const inside = cx >= expanded.x && cx <= expanded.x + expanded.w && cy >= expanded.y && cy <= expanded.y + expanded.h;
+      if (inside) {
+        // 超高大型作图（如坐标轴/大圆）中心偶发落入外扩边沿时，仍需满足合理尺寸约束
+        return strokeBox.h <= Math.max(region.h * 3.4, 150) && strokeBox.w <= Math.max(cardBox.w * 0.85, 360);
+      }
+      if (ov <= 0) return false;
+      const strokeArea = Math.max(1, strokeBox.w * strokeBox.h);
+      const overlapRatio = ov / strokeArea;
+      // 仅当笔迹主体（>=35% 面积）真正压在作答空/选项上，且高度不是跨区域大图时才算命中
+      return overlapRatio >= 0.35 && strokeBox.h <= Math.max(region.h * 2.6, 110);
+    };
+
     const classifySingle = (sb) => {
       const cx = sb.x + sb.w / 2;
       const cy = sb.y + sb.h / 2;
       const strokeBox = { x: sb.x, y: sb.y, w: Math.max(4, sb.w), h: Math.max(4, sb.h) };
 
-      // 优先探测选择题括号作答区 / 填空横线作答空（允许手写字母略大于印刷括号）
-      let matchedBlank = null;
-      let bestBlankScore = -1;
-      blankRegions.forEach((blank) => {
-        const padX = Math.max(16, blank.w * 0.45);
-        const padY = Math.max(14, blank.h * 0.65);
-        const expanded = {
-          x: blank.x - padX,
-          y: blank.y - padY,
-          w: blank.w + padX * 2,
-          h: blank.h + padY * 2,
-        };
-        const ov = overlapArea(strokeBox, expanded);
-        const inside = cx >= expanded.x && cx <= expanded.x + expanded.w && cy >= expanded.y && cy <= expanded.y + expanded.h;
-        if (ov <= 0 && !inside) return;
-        const exactOv = overlapArea(strokeBox, blank);
-        const bCx = blank.x + blank.w / 2;
-        const bCy = blank.y + blank.h / 2;
-        const distSq = (cx - bCx) * (cx - bCx) + (cy - bCy) * (cy - bCy);
-        const score = exactOv * 1200 + ov * 12 + (inside ? 600 : 0) - distSq * 0.01;
-        if (score > bestBlankScore) {
-          bestBlankScore = score;
-          matchedBlank = blank;
+      // 坐标系等参数化作图元素绝不误归为「在题干空或选项上作答」
+      if (!sb.isDiagram) {
+        // 优先探测选择题括号作答区 / 填空横线作答空（允许手写字母略大于印刷括号）
+        let matchedBlank = null;
+        let bestBlankScore = -1;
+        blankRegions.forEach((blank) => {
+          const padX = Math.max(16, blank.w * 0.45);
+          const padY = Math.max(14, blank.h * 0.65);
+          const expanded = {
+            x: blank.x - padX,
+            y: blank.y - padY,
+            w: blank.w + padX * 2,
+            h: blank.h + padY * 2,
+          };
+          const ov = overlapArea(strokeBox, expanded);
+          if (!isPrimaryHitOnAnswerRegion(strokeBox, cx, cy, blank, expanded, ov)) return;
+          const inside = cx >= expanded.x && cx <= expanded.x + expanded.w && cy >= expanded.y && cy <= expanded.y + expanded.h;
+          const exactOv = overlapArea(strokeBox, blank);
+          const bCx = blank.x + blank.w / 2;
+          const bCy = blank.y + blank.h / 2;
+          const distSq = (cx - bCx) * (cx - bCx) + (cy - bCy) * (cy - bCy);
+          const score = exactOv * 1200 + ov * 12 + (inside ? 600 : 0) - distSq * 0.01;
+          if (score > bestBlankScore) {
+            bestBlankScore = score;
+            matchedBlank = blank;
+          }
+        });
+        if (matchedBlank) {
+          const zoneLabel = blankRegions.length > 1
+            ? `题干第 ${matchedBlank.index} 个作答空`
+            : matchedBlank.label;
+          return { kind: 'blank', blank: matchedBlank, option: null, location: `on_blank:${matchedBlank.index}`, zone: zoneLabel };
         }
-      });
-      if (matchedBlank) {
-        const zoneLabel = blankRegions.length > 1
-          ? `题干第 ${matchedBlank.index} 个作答空`
-          : matchedBlank.label;
-        return { kind: 'blank', blank: matchedBlank, option: null, location: `on_blank:${matchedBlank.index}`, zone: zoneLabel };
-      }
 
-      let matchedOpt = null;
-      let bestScore = -1;
-      optionRegions.forEach((opt) => {
-        const padX = Math.max(16, cardBox.w * 0.025);
-        const padY = Math.max(10, opt.h * 0.4);
-        const expanded = {
-          x: opt.x - padX,
-          y: opt.y - padY,
-          w: opt.w + padX * 2,
-          h: opt.h + padY * 2,
-        };
-        const ov = overlapArea(strokeBox, expanded);
-        const inside = cx >= expanded.x && cx <= expanded.x + expanded.w && cy >= expanded.y && cy <= expanded.y + expanded.h;
-        if (ov <= 0 && !inside) return;
-        const exactOv = overlapArea(strokeBox, opt);
-        const optCx = opt.x + opt.w / 2;
-        const optCy = opt.y + opt.h / 2;
-        const distSq = (cx - optCx) * (cx - optCx) + (cy - optCy) * (cy - optCy);
-        const score = exactOv * 1000 + ov * 10 + (inside ? 500 : 0) - distSq * 0.01;
-        if (score > bestScore) {
-          bestScore = score;
-          matchedOpt = opt;
+        let matchedOpt = null;
+        let bestScore = -1;
+        optionRegions.forEach((opt) => {
+          const padX = Math.max(16, cardBox.w * 0.025);
+          const padY = Math.max(10, opt.h * 0.4);
+          const expanded = {
+            x: opt.x - padX,
+            y: opt.y - padY,
+            w: opt.w + padX * 2,
+            h: opt.h + padY * 2,
+          };
+          const ov = overlapArea(strokeBox, expanded);
+          if (!isPrimaryHitOnAnswerRegion(strokeBox, cx, cy, opt, expanded, ov)) return;
+          const inside = cx >= expanded.x && cx <= expanded.x + expanded.w && cy >= expanded.y && cy <= expanded.y + expanded.h;
+          const exactOv = overlapArea(strokeBox, opt);
+          const optCx = opt.x + opt.w / 2;
+          const optCy = opt.y + opt.h / 2;
+          const distSq = (cx - optCx) * (cx - optCx) + (cy - optCy) * (cy - optCy);
+          const score = exactOv * 1000 + ov * 10 + (inside ? 500 : 0) - distSq * 0.01;
+          if (score > bestScore) {
+            bestScore = score;
+            matchedOpt = opt;
+          }
+        });
+
+        if (matchedOpt) {
+          return { kind: 'option', option: matchedOpt, location: `on_option:${matchedOpt.key}`, zone: '' };
         }
-      });
-
-      if (matchedOpt) {
-        return { kind: 'option', option: matchedOpt, location: `on_option:${matchedOpt.key}`, zone: '' };
       }
 
       const stemExpanded = {
@@ -11666,7 +11877,12 @@
         w: cardBox.w + 20,
         h: cardBox.h + 16,
       };
-      if (overlapArea(strokeBox, stemExpanded) > 0 || overlapArea(strokeBox, cardExpanded) > 0) {
+      const stemOv = overlapArea(strokeBox, stemExpanded);
+      const cardOv = overlapArea(strokeBox, cardExpanded);
+      const strokeArea = Math.max(1, strokeBox.w * strokeBox.h);
+      const centerInCard = cx >= cardExpanded.x && cx <= cardExpanded.x + cardExpanded.w
+        && cy >= cardExpanded.y && cy <= cardExpanded.y + cardExpanded.h;
+      if (!sb.isDiagram && (centerInCard || Math.max(stemOv, cardOv) / strokeArea >= 0.35)) {
         return { kind: 'stem', option: null, location: 'on_stem', zone: describeStemZone(cx) };
       }
       if (cy > cardBox.y + cardBox.h + 4) {
@@ -11806,6 +12022,14 @@
     return out;
   }
 
+  function isParametricDiagramElement(el) {
+    if (!el) return false;
+    const id = typeof el.getId === 'function' ? el.getId() : '';
+    const entry = id ? state.snappedShapeMap?.get(id) : null;
+    const kind = entry?.shapeScreen?.kind || el?.__wbParametricMeta?.kind || '';
+    return kind === 'axes' || kind === 'hyperbola' || kind === 'parabola' || kind === 'cuboid' || kind === 'cylinder' || kind === 'cone' || kind === 'pyramid';
+  }
+
   function collectCanvasSpatialContext(
     newStrokeElements = null,
     spatiotemporal = null,
@@ -11830,7 +12054,13 @@
       if (isQuestionCardComponent(el)) return;
       const b = el.getBBox();
       if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return;
-      const box = { x: b.x, y: b.y, w: Math.max(0, b.w), h: Math.max(0, b.h) };
+      const box = {
+        x: b.x,
+        y: b.y,
+        w: Math.max(0, b.w),
+        h: Math.max(0, b.h),
+        isDiagram: isParametricDiagramElement(el),
+      };
       strokeBoxes.push(box);
       if (newSet && newSet.has(el)) {
         newStrokeBoxes.push(box);
@@ -11915,9 +12145,10 @@
     for (let i = elements.length - 1; i >= 0; i -= 1) {
       const el = elements[i];
       if (!el || el === cardEl || isQuestionCardComponent(el) || typeof el.getBBox !== 'function') continue;
+      if (isParametricDiagramElement(el)) return null;
       const b = el.getBBox();
       if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
-      latestBox = { x: b.x, y: b.y, w: Math.max(0, b.w), h: Math.max(0, b.h) };
+      latestBox = { x: b.x, y: b.y, w: Math.max(0, b.w), h: Math.max(0, b.h), isDiagram: false };
       break;
     }
     if (!latestBox) return null;
@@ -11968,20 +12199,26 @@
           }))
       : [];
 
-    const resolveZone = (b) => {
+    const resolveZone = (b, el) => {
       if (!cardBox || !b) return '画布手写区';
+      if (isParametricDiagramElement(el)) {
+        return (b.y + b.h / 2) > cardBox.y + cardBox.h + 4 ? '题卡下方手写区' : '画布作图区';
+      }
       const cx = b.x + b.w / 2;
       const cy = b.y + b.h / 2;
-      for (let i = 0; i < blankRegions.length; i += 1) {
-        const blk = blankRegions[i];
-        if (cx >= blk.x && cx <= blk.x + blk.w && cy >= blk.y && cy <= blk.y + blk.h) {
-          return blankRegions.length > 1 ? `题干第 ${blk.index} 空` : blk.label;
+      const maxAnswerH = 150;
+      if (b.h <= maxAnswerH) {
+        for (let i = 0; i < blankRegions.length; i += 1) {
+          const blk = blankRegions[i];
+          if (cx >= blk.x && cx <= blk.x + blk.w && cy >= blk.y && cy <= blk.y + blk.h) {
+            return blankRegions.length > 1 ? `题干第 ${blk.index} 空` : blk.label;
+          }
         }
-      }
-      for (let i = 0; i < optionRegions.length; i += 1) {
-        const opt = optionRegions[i];
-        if (cx >= opt.x && cx <= opt.x + opt.w && cy >= opt.y && cy <= opt.y + opt.h) {
-          return `选项 ${opt.key}`;
+        for (let i = 0; i < optionRegions.length; i += 1) {
+          const opt = optionRegions[i];
+          if (cx >= opt.x && cx <= opt.x + opt.w && cy >= opt.y && cy <= opt.y + opt.h) {
+            return `选项 ${opt.key}`;
+          }
         }
       }
       if (cx >= cardBox.x - 10 && cx <= cardBox.x + cardBox.w + 10 && cy >= cardBox.y - 8 && cy <= cardBox.y + cardBox.h + 8) {
@@ -12000,7 +12237,7 @@
       const b = el.getBBox();
       if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return;
       if (Math.max(b.w, b.h) < 4) return;
-      entries.push({ id: getStrokeDiffId(el), zone: resolveZone(b) });
+      entries.push({ id: getStrokeDiffId(el), zone: resolveZone(b, el) });
     });
     return entries;
   }
@@ -16795,6 +17032,7 @@
     let stylusBarrelPrevTool = null;
     let rightClickDownPt = null;
     els.canvasHost.addEventListener('pointerdown', (evt) => {
+      state.lastPointerDownType = evt.pointerType || '';
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
         setInputMode('pen');
@@ -16877,23 +17115,28 @@
         hideSnapPill();
       } else {
         rightClickDownPt = null;
-        if (evt.button === 0) {
+        const penBlocked = isPenInputBlocked(evt);
+        const pureMouseInteract = isMousePureInteractMode(evt);
+        if (evt.button === 0 && !penBlocked) {
           const hitNode = hitSharedNodeAtClient(evt.clientX, evt.clientY);
-          if (hitNode && evt.pointerType !== 'pen') {
+          if (hitNode && evt.pointerType === 'mouse') {
             state.selectedSharedNodeId = hitNode.id;
             showSharedNodeSplitPill(hitNode.id);
           } else if (state.selectedSharedNodeId) {
             state.selectedSharedNodeId = null;
             hideSharedNodeSplitPill();
           }
-          const paramHit = hitParametricHandleAtClient(evt.clientX, evt.clientY);
+          // 几何参数手柄（含圆最外侧半径点、圆心、坐标系原点/刻度/角点等）严格仅允许鼠标点击拖动
+          const paramHit = isParametricHandleMouseAllowed(evt)
+            ? hitParametricHandleAtClient(evt.clientX, evt.clientY)
+            : null;
           if (paramHit) {
             evt.stopPropagation();
             evt.preventDefault();
             beginParametricHandleDrag(evt, paramHit.entry, paramHit.handle);
             return;
           }
-          // 鼠标模式下坐标系整点落点、曲线特征点/交点落点、拖点连线与 Alt 挪点（笔写模式彻底屏蔽）
+          // 鼠标模式下坐标系整点落点、曲线特征点/交点落点、拖点连线与 Alt 挪点（手写笔彻底屏蔽）
           if (typeof isAxesMouseInteractionAllowed === 'function' && isAxesMouseInteractionAllowed(evt)) {
             const axScreenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
             const axHit = axScreenPt
@@ -16912,12 +17155,13 @@
             }
           }
         }
-        const movable = evt.button === 0 ? getActiveMovableShapeEntry() : null;
+        const movable = (!penBlocked && evt.button === 0) ? getActiveMovableShapeEntry() : null;
         if (movable) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
           if (screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
             evt.stopPropagation();
             evt.preventDefault();
+            state.activeParamShapeEntry = movable;
             beginShapeDrag(evt, movable, {
               mode: 'left',
               fromSnapPill: !state.armedShapeMoveEntry,
@@ -16926,7 +17170,7 @@
             return;
           }
         }
-        if (evt.button === 0 && state.activeImageOverlay?.armedMove && state.activeImageOverlay.element) {
+        if (!penBlocked && evt.button === 0 && state.activeImageOverlay?.armedMove && state.activeImageOverlay.element) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
           const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
           if (hitImg && hitImg === state.activeImageOverlay.element) {
@@ -16935,6 +17179,43 @@
             beginImageMoveDrag(evt, hitImg, { mode: 'left', fromPill: true, fromArmedMove: true });
             return;
           }
+        }
+        // 鼠标纯交互模式（笔书写、鼠交互）：鼠标左键单击任意图形直接选中唤出控制柄并支持拖移，点空白处仅取消选中绝不落墨
+        if (!penBlocked && pureMouseInteract && evt.button === 0) {
+          const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+          const hitShape = screenPt ? findSnappedShapeAtScreenPoint(screenPt) : null;
+          if (hitShape) {
+            evt.stopPropagation();
+            evt.preventDefault();
+            hideSnapPill();
+            hideCardFigBar();
+            clearCanvasImageOverlay();
+            state.activeParamShapeEntry = hitShape;
+            beginShapeDrag(evt, hitShape, { mode: 'left', fromSnapPill: false, fromArmedMove: false });
+            if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+            return;
+          }
+          const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
+          if (hitImg) {
+            evt.stopPropagation();
+            evt.preventDefault();
+            hideSnapPill();
+            hideCardFigBar();
+            selectCanvasImage(hitImg, { showPill: true, subtle: false, armedMove: true });
+            beginImageMoveDrag(evt, hitImg, { mode: 'left', fromPill: true, fromArmedMove: true });
+            return;
+          }
+          // 鼠标左键点在空白处：清空选中态并截停事件，不把鼠标当成画笔落墨
+          evt.stopPropagation();
+          evt.preventDefault();
+          hideSnapPill();
+          hideCardFigBar();
+          clearCanvasImageOverlay();
+          if (state.activeParamShapeEntry) {
+            state.activeParamShapeEntry = null;
+            if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+          }
+          return;
         }
         hideSnapPill();
         hideCardFigBar();
@@ -17066,13 +17347,24 @@
       if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
       if (evt.buttons === 0) {
         const isPenHover = evt.pointerType === 'pen' || state.inputMode === 'pen';
-        const paramHover = !isPenHover && Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
+        const paramHover = isParametricHandleMouseAllowed(evt) && Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
         els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
         const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         const movable = getActiveMovableShapeEntry();
         let moveHover = false;
         if (!isPenHover && movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
           moveHover = true;
+        }
+        // 鼠标模式下坐标系整点/特征点/落点/连线悬停提示（数位笔模式彻底屏蔽）
+        let nextAxesHover = null;
+        if (!paramHover && !moveHover && screenPt && typeof isAxesMouseInteractionAllowed === 'function' && isAxesMouseInteractionAllowed(evt)) {
+          nextAxesHover = hitTestAxesInteractive(screenPt, { allowGrid: true, allowFeature: true, allowSegment: true });
+        }
+        // 鼠标纯交互模式下悬停到任意规整图形（且未命中坐标系落点/整点）时显示可移动/选中光标
+        if (!isPenHover && !paramHover && !moveHover && !nextAxesHover && isMousePureInteractMode(evt) && screenPt) {
+          if (findSnappedShapeAtScreenPoint(screenPt)) {
+            moveHover = true;
+          }
         }
         if (state.activeTool !== 'select' && screenPt) {
           if (isPenHover) {
@@ -17097,11 +17389,6 @@
         }
         if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
           setShapeMoveHover(moveHover);
-        }
-        // 鼠标模式下坐标系整点/特征点/落点/连线悬停提示（数位笔模式彻底屏蔽）
-        let nextAxesHover = null;
-        if (!paramHover && !moveHover && screenPt && typeof isAxesMouseInteractionAllowed === 'function' && isAxesMouseInteractionAllowed(evt)) {
-          nextAxesHover = hitTestAxesInteractive(screenPt, { allowGrid: true, allowFeature: true, allowSegment: true });
         }
         const prevH = state.axesHover;
         const hoverChanged = Boolean(prevH) !== Boolean(nextAxesHover)
@@ -17399,6 +17686,31 @@
       applyPalmRejection(!state.palmReject);
       showToast(state.palmReject ? '防误触已开启：单指仅平移，笔/鼠标书写' : '已关闭防误触', 'info', 2000);
     });
+
+    if (els.mouseInteractBtn) {
+      els.mouseInteractBtn.addEventListener('click', () => {
+        applyMouseInteractOnly(!state.mouseInteractOnly, { persist: true });
+        showToast(
+          state.mouseInteractOnly
+            ? '已开启「鼠标仅交互」：手写笔专注书写，鼠标仅点击与拖动交互'
+            : '已关闭「鼠标仅交互」：鼠标与手写笔均可书写',
+          'info',
+          2400,
+        );
+      });
+    }
+
+    // 在舞台外缘也轻嗅探数位笔靠近，确保拿起笔的第一毫秒即切入纯粹画纸模式
+    document.addEventListener('pointermove', (evt) => {
+      if (evt.pointerType === 'pen') {
+        state.lastPenActivityAt = Date.now();
+        setInputMode('pen');
+      } else if (evt.pointerType === 'mouse' && state.inputMode === 'pen') {
+        if (Date.now() - (state.lastPenActivityAt || 0) >= 320) {
+          setInputMode('mouse');
+        }
+      }
+    }, { passive: true });
 
     els.saveBtn.addEventListener('click', () => {
       els.exportMenu.hidden = true;
@@ -17983,6 +18295,8 @@
     els.stylusSettingsBtn = $('wbStylusSettingsBtn');
     els.palmRejectBtn = $('wbPalmRejectBtn');
     els.palmRejectState = $('wbPalmRejectState');
+    els.mouseInteractBtn = $('wbMouseInteractBtn');
+    els.mouseInteractState = $('wbMouseInteractState');
     els.saveBadge = $('wbSaveBadge');
     els.saveBtn = $('wbSaveBtn');
     els.exportMenuBtn = $('wbExportMenuBtn');
@@ -18019,6 +18333,13 @@
     els.toast = $('wbToast');
 
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
+    const savedMouseInteract = readPref(STORAGE_KEYS.mouseInteractOnly, '');
+    applyMouseInteractOnly(savedMouseInteract === '1', { persist: false });
+    if (els.mouseInteractState && savedMouseInteract === '') {
+      els.mouseInteractState.textContent = '自动';
+    }
+    if (els.canvasStage) els.canvasStage.dataset.inputMode = state.inputMode;
+    if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = state.inputMode;
     state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
     state.gridSnap = readPref(STORAGE_KEYS.gridSnap, '0') === '1';
     const savedCardFigW = Number(readPref(STORAGE_KEYS.cardFigureWidth, String(CARD_FIGURE_WIDTH_DEFAULT)));

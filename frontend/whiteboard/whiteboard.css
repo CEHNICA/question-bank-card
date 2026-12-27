@@ -288,6 +288,11 @@ body {
 .wb-canvas-stage[data-tool="pan"].is-ink-drawing .imageEditorRenderArea {
   cursor: grabbing;
 }
+/* 鼠标仅交互模式（检测到数位笔或手动开启）：鼠标在画笔工具下保持标准鼠标箭头，不再伪装成笔 */
+.wb-canvas-stage[data-input-mode="mouse"][data-mouse-interact-only="1"][data-tool^="pen-"] .imageEditorRenderArea,
+.wb-canvas-stage[data-input-mode="mouse"][data-mouse-interact-only="1"][data-tool^="pen-"][data-nib] .imageEditorRenderArea {
+  cursor: default;
+}
 .wb-canvas-stage.is-param-handle-hover,
 .wb-canvas-stage.is-param-handle-hover .imageEditorRenderArea {
   cursor: pointer !important;
@@ -3777,14 +3782,17 @@ body {
 .wb-tutor-dialog button:disabled { opacity:.5; cursor:default; }
 
 /* =========================== 交互式坐标系与公式画图浮窗 =========================== */
-.wb-canvas-stage.is-axes-interactive-hover {
-  cursor: pointer;
+.wb-canvas-stage.is-axes-interactive-hover,
+.wb-canvas-stage.is-axes-interactive-hover .imageEditorRenderArea {
+  cursor: pointer !important;
 }
-.wb-canvas-stage.is-axes-connect-drag {
-  cursor: crosshair;
+.wb-canvas-stage.is-axes-connect-drag,
+.wb-canvas-stage.is-axes-connect-drag .imageEditorRenderArea {
+  cursor: crosshair !important;
 }
-.wb-canvas-stage.is-axes-snip-mode {
-  cursor: crosshair;
+.wb-canvas-stage.is-axes-snip-mode,
+.wb-canvas-stage.is-axes-snip-mode .imageEditorRenderArea {
+  cursor: crosshair !important;
 }
 .wb-snap-pill-btn.is-danger-soft {
   color: #b42318;
