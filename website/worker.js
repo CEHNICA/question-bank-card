@@ -18,6 +18,8 @@ const R2_RELEASES_PREFIX = "releases/";
 const EDGE_CACHE_TTL_SECONDS = 120;
 const R2_FRESH_MS = 300 * 1000;
 const BINARY_CACHE_TTL_SECONDS = 86400;
+const METADATA_PUBLIC_CACHE_CONTROL = "public, max-age=60, must-revalidate";
+const BINARY_PUBLIC_CACHE_CONTROL = "public, max-age=300";
 const RELEASE_NOTES_LIMIT = 4000;
 const KEEP_R2_RELEASES = 3;
 // 首页由 worker 亲自吐出，好把真实最新版注入静态兜底位置。
@@ -580,6 +582,12 @@ async function handleDownload(request, env, ctx, target) {
   const isHead = request.method === "HEAD";
   const rangeHeader = request.headers.get("Range");
   const r2Key = r2AssetKey(release.version, entry.asset.name);
+  // 未带版本号的 /download/* 外部 URL 控制较短公共缓存，避免刚发新版本时边缘 CDN 继续返回旧版校验码或旧包；
+  // 内部 caches.default 以带版本号 r2Key 为键，仍保留 24 小时热缓存。
+  const publicCacheControl =
+    target === "checksums" || target === "install_script"
+      ? METADATA_PUBLIC_CACHE_CONTROL
+      : BINARY_PUBLIC_CACHE_CONTROL;
 
   // 1) R2 边缘直吐（无回源延迟、全速带宽 + 原生 Range 断点续传/多线程分片）
   if (env?.RELEASES) {
@@ -588,7 +596,7 @@ async function handleDownload(request, env, ctx, target) {
         "Content-Type": entry.contentType,
         "Accept-Ranges": "bytes",
         "Content-Disposition": `${entry.disposition}; filename="${entry.asset.name}"`,
-        "Cache-Control": `public, max-age=${BINARY_CACHE_TTL_SECONDS}`,
+        "Cache-Control": publicCacheControl,
         "X-TiYouJu-Cache": "r2-hit",
       });
       if (PAN123_EXPLICIT_TARGETS.has(target)) {
@@ -611,6 +619,7 @@ async function handleDownload(request, env, ctx, target) {
           const hit = await edgeCache.match(edgeCacheReq).catch(() => null);
           if (hit) {
             const hitHeaders = new Headers(hit.headers);
+            hitHeaders.set("Cache-Control", publicCacheControl);
             hitHeaders.set("X-TiYouJu-Cache", "edge-hit");
             return new Response(hit.body, { status: 200, headers: hitHeaders });
           }
@@ -621,7 +630,9 @@ async function handleDownload(request, env, ctx, target) {
           headers.set("Content-Length", String(r2Obj.size));
           const resp = new Response(r2Obj.body, { status: 200, headers });
           if (edgeCache && edgeCacheReq && ctx?.waitUntil) {
-            ctx.waitUntil(edgeCache.put(edgeCacheReq, resp.clone()).catch(() => {}));
+            const cacheHeaders = new Headers(headers);
+            cacheHeaders.set("Cache-Control", `public, max-age=${BINARY_CACHE_TTL_SECONDS}`);
+            ctx.waitUntil(edgeCache.put(edgeCacheReq, new Response(resp.clone().body, { status: 200, headers: cacheHeaders })).catch(() => {}));
           }
           return resp;
         }
@@ -716,7 +727,7 @@ async function handleDownload(request, env, ctx, target) {
   }
   headers.set("Content-Type", entry.contentType);
   headers.set("Content-Disposition", `${entry.disposition}; filename="${entry.asset.name}"`);
-  headers.set("Cache-Control", `public, max-age=${BINARY_CACHE_TTL_SECONDS}`);
+  headers.set("Cache-Control", publicCacheControl);
   headers.set("X-TiYouJu-Cache", "origin-fill");
 
   if (isHead || !upstream.body) {
