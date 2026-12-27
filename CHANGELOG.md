@@ -3,6 +3,23 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.10.7
+
+- **白板套索整体移动与参数同步修复（PR #198）**：
+  - 实例级关闭选区自动缩放（`zoomToSelection`）与自动滚动（`autoscroller` / 选区框 `scrollTo`），隐藏并停用选区自带变换手柄（保留 `#wbLassoBar` 扩展操作），宽松 lasso `resolveInternal`，彻底解决圈选后选区自动移位/缩放与一圈就散；
+  - `selectTool` 统一收口与 `CommandDone` 触发 `syncAllSnappedEntryGeometry`（含 `remapShapeGeometryToBBox`），套索整体移动后参数图形元数据与外观同步；新增 `test_whiteboard_lasso.js` 回归测试。
+- **原生几何画板约束层第一期（PR #199，方案 A）**：
+  - 新增零依赖纯函数几何内核 `whiteboard-geo-engine.js`（拓扑排序 `evaluateGeoGraph`、环检测与退化帧回退、交点/切点固定排序保分支稳定、多步纯状态机 `advanceGeoTool`、白名单序列化）与交互控制器 `whiteboard-geo-ui.js`；
+  - 13 个几何工具（移动母点、自由点、线段、直线、垂线、平行线、中点、中垂线、角平分线、圆上点、切线、外接圆、圆规作圆），派生几何随母点实时联动；组件使用原生 `jd.Stroke` 与 `jd.TextComponent`（内联斜体字母标签），SVG/PNG 导出原生包含字母；
+  - 元数据存于 `data-wb-geo` / `data-wb-geo-label`，`scene_json.geo` 白名单持久化并在 `hydrateEditorFromSceneJson` 回填 `svgAttrs`，SVG-only 加载通过路径 bbox 分组匹配与 `<text>` 标签匹配兜底恢复；
+  - 拖动预览不污染墨迹，松手以单次替换命令入历史栈实现一次 `Ctrl+Z` 撤回整次联动；几何模式与手写/套索/右键平移/窄屏布局兼容；新增内核单测与集成测试。
+- **豆包多题与拍照录题默认自动清洗线稿配图（PR #200）**：
+  - `doubao-multiquestion.md` 新增第 5 步自动清洗主流程，`SKILL.md`、`figure-restoration.md`、`intake-review.md`、`question-workflow.md`、`paper-export.md`、`fast-intake.md` 与 MCP `CORE_INSTRUCTIONS` / `AGENTS` 说明同步去掉开头前置询问，改为默认自动清稿、自检与 `figure_compare.py` 对照交付，两次不合格或遮挡存疑保留原图并提醒；
+  - 清稿提示词补充去除半透明高亮底色/泛光与圆标遮挡不猜写规则；文字公式不做整页 AI 清稿，原卷原图只读保留，旧题库批量换图仍需 `figures-apply` 预览确认；跨文档与 MCP 口径一致性单测同步更新。
+- **圆锥曲线 KaTeX 方程标签避障拖拽、持久标注导出与参数化持久化（PR #201，原 `871fc95`）**：
+  - 方程标签升级为 KaTeX 字形光栅缓存渲染（内联 `getEmbeddedKatexCss()` 字体，分母用十进制 `formatDenomLatex` 避免嵌套分数歧义），支持屏幕/PNG 精确字形与自动避障、拖拽；SVG 导出与回放输出矢量 `<text>` + 胶囊底框；
+  - 方程标签、刻度、`x/y/O`、点标签统一走 `drawPersistentAnnotationsToContext` 持久标注层并接入导出与回放，瞬时交互层不进导出；`data-wb-shape` 参数元数据与字符串 `snappedShapeMap` 键修复持久化恢复和旧 id 残留；新增 `test_whiteboard_equation_labels.js`。
+
 ## 3.10.6
 
 - **全面修复 Eagle 题库工作台配图调宽、环绕排布与编辑台回流缺陷（PR #196）**：
