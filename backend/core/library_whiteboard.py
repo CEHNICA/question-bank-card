@@ -2621,3 +2621,92 @@ def archive_migrate_legacy_view(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
     except companion_client.SidecarUnavailableError as exc:
         return _archive_sidecar_failure(exc)
+
+
+_FORMULA_OCR_PROMPT = (
+    "请仅识别图片中的手写或印刷数学公式/方程，并只输出单行标准数学表达式或 LaTeX"
+    "（例如 y = x^2 - 2x、y = \\sin(x)、y = \\frac{1}{x}、x^2 + y^2 = 9）。"
+    "要求：不要输出任何解释、步骤、单位、序号、Markdown 代码块或 $ 定界符；"
+    "若图中没有可识别的数学公式，请只输出空字符串。"
+)
+
+
+def _clean_recognized_formula(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"^```(?:latex|tex|math|text)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"```\s*$", "", text, flags=re.IGNORECASE).strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) > 1:
+        math_line = next((line for line in lines if re.search(r"[=xy^\\]|sin|cos|tan|sqrt|frac", line, re.I)), "")
+        text = math_line or lines[0]
+    text = re.sub(r"^\$\$|\$\$$", "", text).strip()
+    text = re.sub(r"^\$|\$$", "", text).strip()
+    return text
+
+
+def recognize_formula_from_image(image_data_url: str) -> dict[str, Any]:
+    """调用题有据已配置的读题视觉模型识别白板手写/框选公式（无需外部 Codex 桥接）。"""
+    from . import imaging, readers
+
+    raw = str(image_data_url or "").strip()
+    match = _DATA_URL_PNG_RE.match(raw)
+    if not match:
+        raise WhiteboardError("请上传有效的 PNG/JPEG/WebP 公式图片", 400)
+    try:
+        img_bytes = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise WhiteboardError("公式图片 Base64 编码无效", 400) from exc
+    if not img_bytes or len(img_bytes) > MAX_UPLOAD_BYTES:
+        raise WhiteboardError("公式图片为空或超过 4 MiB 上限", 413)
+
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as opened:
+            opened.load()
+            if opened.width * opened.height > MAX_PREVIEW_PIXELS:
+                raise WhiteboardError("公式图片分辨率过大，请缩小选区后重试", 413)
+            normalized = ImageOps.exif_transpose(opened)
+            if normalized.mode in ("RGBA", "LA", "PA"):
+                canvas = Image.new("RGB", normalized.size, (255, 255, 255))
+                canvas.paste(normalized, mask=normalized.getchannel("A"))
+                normalized = canvas
+            elif normalized.mode != "RGB":
+                normalized = normalized.convert("RGB")
+            clean_data_url = imaging.jpeg_data_url(normalized, long_side=1400)
+    except WhiteboardError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise WhiteboardError("无法解码公式图片，请重新手写或框选", 400) from exc
+
+    engine = readers.primary_engine()
+    if engine is None or readers.assistant_mode():
+        raise WhiteboardError(
+            "本机尚未配置可用的看图识字 API：请在「偏好设置 → API 配置」填写读题视觉模型密钥，或直接在下方键盘输入公式。",
+            409,
+        )
+    try:
+        with readers.without_speculative_duplicates():
+            raw_reply = readers.chat(engine, _FORMULA_OCR_PROMPT, [clean_data_url], max_tokens=200)
+    except readers.ReaderQuotaExhausted as exc:
+        raise WhiteboardError(str(exc) or "看图识字服务额度已用尽，可直接在下方键盘输入公式", 429) from exc
+    except readers.ReaderError as exc:
+        raise WhiteboardError(str(exc) or "公式识别服务暂时不可用，可直接在下方键盘输入公式", 502) from exc
+
+    formula = _clean_recognized_formula(raw_reply)
+    return {"ok": True, "formula": formula}
+
+
+@csrf_exempt
+def recognize_formula_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+        image_data_url = str(payload.get("image_data_url") or "")
+        return JsonResponse(recognize_formula_from_image(image_data_url))
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)

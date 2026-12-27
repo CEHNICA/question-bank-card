@@ -47,13 +47,13 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=9">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
-  <link rel="stylesheet" href="/whiteboard.css?v=13">
+  <link rel="stylesheet" href="/whiteboard.css?v=14">
   <script defer src="/static/plugins.js?v=3"></script>
-  <script defer src="/whiteboard-ink-engine.js?v=4"></script>
+  <script defer src="/whiteboard-ink-engine.js?v=5"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
   <script defer src="/whiteboard-archive.js?v=3"></script>
   <script defer src="/whiteboard-replay.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=19"></script>
+  <script defer src="/whiteboard.js?v=20"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -100,6 +100,8 @@
               <span id="wbSnapPillLabel" class="wb-snap-pill-label">直线</span>
               <span class="wb-snap-pill-sep" aria-hidden="true"></span>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="move" data-tip="按住图形拖动调整位置（也可直接右键拖住图形移动）">拖动位置</button>
+              <button type="button" class="wb-snap-pill-btn is-pine" data-snap-action="shape-params" data-tip="调节圆锥曲线参数、开口方向与查看坐标系方程" hidden>调参数 / 方程</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="axes-props" data-tip="调整坐标系画幅尺寸、单位长度、每格步长与象限" hidden>尺寸与刻度</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="dashed">虚线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>改成向量</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="alt" hidden>这是圆弧？</button>
@@ -219,6 +221,22 @@
                   <div id="wbMathPointList" class="wb-math-point-list"></div>
                 </div>
               </div>
+            </section>
+
+            <!-- 圆锥曲线参数与方程 / 坐标系尺寸与刻度 轻浮卡（非模态、可拖拽、与画布手柄实时联动） -->
+            <section id="wbShapeParamCard" class="wb-param-card" role="region" aria-label="图形参数与方程" hidden>
+              <header class="wb-param-header">
+                <div class="wb-param-title-group">
+                  <span id="wbParamCardTitle" class="wb-param-title">图形参数</span>
+                  <span id="wbParamCardBadge" class="wb-param-badge">自由比例</span>
+                </div>
+                <button id="wbParamCardCloseBtn" type="button" class="wb-math-close" aria-label="关闭参数浮卡">×</button>
+              </header>
+              <div id="wbParamEqBox" class="wb-param-eq-box" hidden>
+                <div id="wbParamEqLatex" class="wb-param-eq-latex"></div>
+                <div id="wbParamEqSummary" class="wb-param-eq-summary"></div>
+              </div>
+              <div id="wbParamControls" class="wb-param-controls"></div>
             </section>
 
             <!-- 垂直双箭头轻提示：温和询问是否生成可移动直角坐标系 -->

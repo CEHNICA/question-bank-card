@@ -1005,3 +1005,48 @@ class WhiteboardTests(TestCase):
         r_fb_del = self.client.delete("/api/whiteboards/companion/handwriting/feedback", **self.hdr)
         self.assertEqual(r_fb_del.status_code, 200)
         self.assertEqual(r_fb_del.json()["lexicon"]["feedback_summary"]["total_misreads"], 0)
+
+    def test_recognize_formula_uses_builtin_vision_engine_and_validates_input(self):
+        # 1. 非法图片格式应返回 400
+        r_bad = self.client.post(
+            "/api/whiteboards/recognize-formula",
+            data=json.dumps({"image_data_url": "not-an-image"}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertFalse(r_bad.json()["ok"])
+
+        sample_img = _sample_png_data_url(120, 60)
+
+        # 2. 未配置视觉模型时返回 409 并引导去 API 配置
+        with (
+            patch("core.readers.primary_engine", return_value=None),
+            patch("core.readers.assistant_mode", return_value=False),
+        ):
+            r_unconf = self.client.post(
+                "/api/whiteboards/recognize-formula",
+                data=json.dumps({"image_data_url": sample_img}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_unconf.status_code, 409)
+            self.assertIn("API 配置", r_unconf.json()["error"])
+
+        # 3. 已配置内置读题视觉模型时，清洗代码块与 $ 符号并返回标准公式
+        fake_engine = object()
+        with (
+            patch("core.readers.primary_engine", return_value=fake_engine),
+            patch("core.readers.assistant_mode", return_value=False),
+            patch("core.readers.chat", return_value="```latex\n$y = x^2 - 2x$\n```") as m_chat,
+        ):
+            r_ok = self.client.post(
+                "/api/whiteboards/recognize-formula",
+                data=json.dumps({"image_data_url": sample_img}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertTrue(r_ok.json()["ok"])
+            self.assertEqual(r_ok.json()["formula"], "y = x^2 - 2x")
+            self.assertEqual(m_chat.call_count, 1)

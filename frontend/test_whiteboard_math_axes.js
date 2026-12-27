@@ -536,6 +536,162 @@ test('端到端集成：鼠标整点落点、拖点连线/Shift延展、挪点�
     assert.ok(wbHtmlSource.includes(token), `index.html 应包含 ${token}`);
   }
   assert.ok(wbCssSource.includes('.wb-math-panel') && wbCssSource.includes('.wb-snip-banner'));
-  assert.ok(wbJsSource.includes("action: 'recognize_formula'") && wbJsSource.includes('127.0.0.1:18768/lesson'));
+  assert.ok(wbJsSource.includes('/api/whiteboards/recognize-formula'), '应通过主程序内置识图接口识别公式');
+  assert.equal(wbJsSource.includes('127.0.0.1:18768'), false, '白板前端不应再依赖本地 Codex 桥接端口 18768');
+  assert.equal(wbJsSource.includes('CODEX_BRIDGE_URL'), false, '白板前端不应再包含 CODEX_BRIDGE_URL');
   assert.ok(urlsPySource.includes('whiteboard-math-engine.js'));
+  assert.ok(urlsPySource.includes('api/whiteboards/recognize-formula'));
+});
+
+test('坐标系尺寸与刻度优化：紧凑默认刻度、每格步长 1/2/5、左上角句柄伸缩、第一象限与属性更新', () => {
+  // 1. 新建坐标系默认单位长度更舒展紧凑（18~32px），同画幅铺开更多刻度
+  const axes = inkEngine.buildDirectShape('axes', { x: 100, y: 100 }, { x: 460, y: 400 });
+  assert.ok(axes.unitPx >= 18 && axes.unitPx <= 32, `默认 unitPx(${axes.unitPx}) 应在 18..32 范围内`);
+  assert.equal(axes.stepValue, 1);
+
+  // 2. 左上角 boundsTL 句柄支持扩张画幅，按住 Shift 四向对称扩张
+  const handles = inkEngine.getParametricHandles(axes);
+  assert.ok(handles.some((h) => h.id === 'boundsTL'), '坐标系应提供左上角 boundsTL 边界手柄');
+  const expanded = inkEngine.applyParametricHandleDrag(axes, 'boundsTL', { x: 40, y: 40 }, { shiftKey: true });
+  assert.ok(expanded.shape.minX < axes.minX && expanded.shape.maxX > axes.maxX, '按住 Shift 拖 boundsTL 应左右对称扩张');
+  assert.ok(expanded.shape.minY < axes.minY && expanded.shape.maxY > axes.maxY, '按住 Shift 拖 boundsTL 应上下对称扩张');
+
+  // 3. stepValue = 2 / 5 影响坐标换算与无损序列化
+  const step2Axes = inkEngine.updateAxesProperties(axes, { stepValue: 2, unitPx: 28 });
+  assert.equal(step2Axes.stepValue, 2);
+  assert.equal(step2Axes.unitPx, 28);
+  assert.equal(inkEngine.getAxesYUnitValue(step2Axes), 2);
+  assert.equal(inkEngine.getAxesXUnitValue(step2Axes), 2);
+  const cPt = inkEngine.axesMathToCanvas(step2Axes, 4, 2);
+  assert.ok(Math.abs((cPt.x - step2Axes.origin.x) - 56) < 1e-6, '1格=2 时 x=4 应偏移 2 格 = 56px');
+  assert.ok(Math.abs((step2Axes.origin.y - cPt.y) - 28) < 1e-6, '1格=2 时 y=2 应偏移 1 格 = 28px');
+  const backPt = inkEngine.axesCanvasToMath(step2Axes, cPt.x, cPt.y);
+  assert.ok(Math.abs(backPt.gx - 4) < 1e-6 && Math.abs(backPt.gy - 2) < 1e-6);
+
+  // 4. 画幅缩放与第一象限模式
+  const larger = inkEngine.updateAxesProperties(step2Axes, { sizeFactor: 1.25 });
+  assert.ok((larger.maxX - larger.minX) > (step2Axes.maxX - step2Axes.minX) * 1.2);
+  const q1 = inkEngine.updateAxesProperties(larger, { quadrantMode: 'first' });
+  assert.ok((q1.origin.x - q1.minX) < (q1.maxX - q1.origin.x) * 0.25, '第一象限模式原点应靠左下角');
+  assert.ok((q1.maxY - q1.origin.y) < (q1.origin.y - q1.minY) * 0.25);
+
+  const roundTrip = inkEngine.deserializeParametricShape(inkEngine.serializeParametricShape(step2Axes));
+  assert.equal(roundTrip.stepValue, 2, 'stepValue 应随 SVG 元数据无损往返');
+});
+
+test('圆锥曲线参数微浮卡：安全表达式解析、四大圆锥曲线方程识别与双向反驱、取整、持久化及 UI 契约', () => {
+  // 1. 安全数学表达式解析（零 eval，支持根式、分式与负数/零开关）
+  assert.equal(inkEngine.parsePositiveParamExpr('2.5'), 2.5);
+  assert.ok(Math.abs(inkEngine.parsePositiveParamExpr('3/2') - 1.5) < 1e-9);
+  assert.ok(Math.abs(inkEngine.parsePositiveParamExpr('√3') - Math.sqrt(3)) < 1e-9);
+  assert.ok(Math.abs(inkEngine.parsePositiveParamExpr('sqrt(3)') - Math.sqrt(3)) < 1e-9);
+  assert.ok(Math.abs(inkEngine.parsePositiveParamExpr('2√2') - 2 * Math.SQRT2) < 1e-9);
+  assert.ok(Number.isNaN(inkEngine.parsePositiveParamExpr('-2')), '默认拒绝负数');
+  assert.ok(Number.isNaN(inkEngine.parsePositiveParamExpr('0')), '默认拒绝零');
+  assert.equal(inkEngine.parsePositiveParamExpr('-1.5', { allowZero: true, allowNegative: true }), -1.5);
+  assert.equal(inkEngine.parsePositiveParamExpr('0', { allowZero: true, allowNegative: true }), 0);
+  assert.ok(Number.isNaN(inkEngine.parsePositiveParamExpr('alert(1)')), '非法表达式应返回 NaN');
+
+  const axes = inkEngine.recomputeAnchors({
+    kind: 'axes',
+    label: '直角坐标系',
+    minX: 100,
+    maxX: 500,
+    minY: 100,
+    maxY: 420,
+    origin: { x: 300, y: 260 },
+    unitPx: 30,
+    stepValue: 1,
+    scaleMode: 'numeric',
+    showSubGrid: true,
+    showNumbers: true,
+    points: [],
+    segments: [],
+    graphs: [],
+  });
+
+  // 2. 双曲线居中原点 -> 自动识别方程 -> 输入 a=2, b=√3 反驱几何并切换焦点到 y 轴
+  const hyp = inkEngine.recomputeAnchors({
+    kind: 'hyperbola',
+    label: '双曲线',
+    cx: 300,
+    cy: 260,
+    a: 39,
+    b: 27,
+    rotation: 0,
+    tMax: 1.25,
+    showAsymptotes: true,
+    showFoci: false,
+    showEquation: false,
+  });
+  const hostHyp = inkEngine.findHostAxesForShape(hyp, [axes]);
+  assert.ok(hostHyp && hostHyp.isOriginAligned, '中心在原点处的双曲线应被识别为已对齐原点');
+  const hypInfo = inkEngine.extractConicEquationInfo(hyp, hostHyp.axes);
+  assert.equal(hypInfo.kind, 'hyperbola');
+  assert.equal(hypInfo.linkedToAxes, true);
+  assert.ok(hypInfo.latex.includes('\\frac{x^2}{'), '水平双曲线应输出 x^2/a^2 - y^2/b^2 = 1');
+
+  const hypUpdated = inkEngine.applyConicParameters(hyp, {
+    a: '2',
+    b: '√3',
+    orientation: 'y',
+    showEquation: true,
+  }, axes);
+  assert.ok(Math.abs(hypUpdated.a - 60) < 1e-6, 'a=2 乘 unitPx=30 应得 60px');
+  assert.ok(Math.abs(hypUpdated.b - 30 * Math.sqrt(3)) < 1e-5, 'b=√3 应精确映射到 30√3 px');
+  assert.ok(Math.abs(hypUpdated.rotation - Math.PI / 2) < 1e-6, '切到 y 轴应设置 rotation = π/2');
+  assert.equal(hypUpdated.showEquation, true);
+  const hypInfoY = inkEngine.extractConicEquationInfo(hypUpdated, axes);
+  assert.ok(hypInfoY.latex.startsWith('\\frac{y^2}{4} - \\frac{x^2}{3} = 1'), `y轴双曲线方程应为 y²/4 - x²/3 = 1，实得: ${hypInfoY.latex}`);
+
+  // 3. 抛物线、圆、椭圆方程识别、参数取整与中心平移
+  const para = inkEngine.recomputeAnchors({
+    kind: 'parabola',
+    label: '抛物线',
+    vertex: { x: 300, y: 260 },
+    axisAngle: -Math.PI / 2,
+    a: 1 / (2 * 2 * 30),
+    uMax: 90,
+    showFocusDirectrix: false,
+    showEquation: true,
+  });
+  const paraInfo = inkEngine.extractConicEquationInfo(para, axes);
+  assert.equal(paraInfo.latex, 'x^2 = 4y', `向上抛物线 p=2 方程应为 x^2 = 4y，实得: ${paraInfo.latex}`);
+  const paraRight = inkEngine.applyConicParameters(para, { direction: 'right', p: 1.5, h: 1, k: -1 }, axes);
+  const paraRightInfo = inkEngine.extractConicEquationInfo(paraRight, axes);
+  assert.equal(paraRightInfo.latex, '(y + 1)^2 = 3(x - 1)');
+
+  const circ = inkEngine.recomputeAnchors({ kind: 'circle', label: '圆', cx: 302, cy: 259, r: 58, rx: 58, ry: 58 });
+  const circClean = inkEngine.snapConicParametersToClean(circ, axes);
+  const circInfo = inkEngine.extractConicEquationInfo(circClean, axes);
+  assert.equal(circInfo.latex, 'x^2 + y^2 = 4', `圆一键取整应归正到原点且 r=2，实得: ${circInfo.latex}`);
+
+  const ell = inkEngine.recomputeAnchors({ kind: 'ellipse', label: '椭圆', cx: 300, cy: 260, rx: 90, ry: 60 });
+  const ellInfo = inkEngine.extractConicEquationInfo(ell, axes);
+  assert.equal(ellInfo.latex, '\\frac{x^2}{9} + \\frac{y^2}{4} = 1');
+
+  // 4. showEquation 随 SVG 元数据无损持久化
+  const hypRt = inkEngine.deserializeParametricShape(inkEngine.serializeParametricShape(hypUpdated));
+  assert.equal(hypRt.showEquation, true, 'showEquation 应无损序列化与反序列化');
+
+  // 5. 参数微浮卡 HTML / CSS / JS 契约校验
+  for (const token of [
+    'data-snap-action="shape-params"',
+    'data-snap-action="axes-props"',
+    'id="wbShapeParamCard"',
+    'id="wbParamCardTitle"',
+    'id="wbParamEqLatex"',
+    'id="wbParamControls"',
+  ]) {
+    assert.ok(wbHtmlSource.includes(token), `index.html 应包含 ${token}`);
+  }
+  assert.ok(wbCssSource.includes('.wb-param-card') && wbCssSource.includes('.wb-param-range'));
+  for (const fnToken of [
+    'function openShapeParamCard(',
+    'function syncShapeParamCardUI(',
+    'function commitShapeParamUpdate(',
+    'function bindShapeParamCardEvents(',
+  ]) {
+    assert.ok(wbJsSource.includes(fnToken), `whiteboard.js 应包含 ${fnToken}`);
+  }
 });
