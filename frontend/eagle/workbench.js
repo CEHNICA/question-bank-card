@@ -1349,13 +1349,15 @@
     let libraryFoldersRevision = 0;
     let _suppressFoldersSync = false;
     let _foldersSyncTimer = null;
-    // 本机「还没传到后台」的文件夹改动：防抖等待中，或 POST 还在路上。
-    // 这段时间里后台的文件夹状态一定比本机旧，绝不能拿它覆盖本机（新建的文件夹会凭空消失）。
+    // 本机「还没传到后台」的文件夹改动：防抖等待中、POST 在路上、排队续传或上次失败未落盘。
+    // 这段时间里后台的文件夹状态一定比本机旧，绝不能拿它覆盖本机（新建或放题会凭空消失）。
     let _foldersSyncInFlight = false;
+    let _foldersSyncQueued = false;
+    let _foldersSyncDirty = false;
     let _foldersLocalEditSeq = 0;
 
     function foldersHaveUnsyncedLocalEdits() {
-      return _foldersSyncTimer !== null || _foldersSyncInFlight;
+      return _foldersSyncTimer !== null || _foldersSyncInFlight || _foldersSyncQueued || _foldersSyncDirty;
     }
 
     function applyServerFoldersState(data) {
@@ -1411,6 +1413,11 @@
     function scheduleFoldersSync() {
       if (_suppressFoldersSync || typeof fetch !== 'function') return;
       _foldersLocalEditSeq += 1;
+      _foldersSyncDirty = true;
+      if (_foldersSyncInFlight) {
+        _foldersSyncQueued = true;
+        return;
+      }
       clearTimeout(_foldersSyncTimer);
       _foldersSyncTimer = setTimeout(() => {
         _foldersSyncTimer = null;
@@ -1418,10 +1425,21 @@
       }, 180);
     }
 
-    async function syncFoldersToServer() {
+    async function syncFoldersToServer(retryDepth = 0) {
       if (_suppressFoldersSync || typeof fetch !== 'function') return;
+      if (_foldersSyncInFlight && retryDepth === 0) {
+        _foldersSyncQueued = true;
+        return;
+      }
+      const seqAtSend = _foldersLocalEditSeq;
       _foldersSyncInFlight = true;
+      let shouldFollowUp = false;
       try {
+        const localUserFolders = typeof readUserFolders === 'function' ? readUserFolders() : [];
+        const localDocOverrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
+        const localDocPlacements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+        const localCustomTreeDocs = typeof readCustomTreeDocs === 'function' ? readCustomTreeDocs() : [];
+        const localSmartFolders = typeof readCustomSmartFolders === 'function' ? readCustomSmartFolders() : [];
         const res = await fetch(`${API_BASE}/api/library/folders`, {
           method: 'POST',
           headers: {
@@ -1432,11 +1450,11 @@
           body: JSON.stringify({
             action: 'sync',
             revision: libraryFoldersRevision,
-            user_folders: typeof readUserFolders === 'function' ? readUserFolders() : [],
-            doc_overrides: typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {},
-            doc_placements: typeof readDocPlacements === 'function' ? readDocPlacements() : {},
-            custom_tree_docs: typeof readCustomTreeDocs === 'function' ? readCustomTreeDocs() : [],
-            smart_folders: typeof readCustomSmartFolders === 'function' ? readCustomSmartFolders() : [],
+            user_folders: localUserFolders,
+            doc_overrides: localDocOverrides,
+            doc_placements: localDocPlacements,
+            custom_tree_docs: localCustomTreeDocs,
+            smart_folders: localSmartFolders,
             sort_modes: readFolderSortModes(),
             paper_sort_mode: currentPaperSort
           })
@@ -1445,17 +1463,90 @@
         const data = await res.json().catch(() => null);
         if (!data) return;
         if (data.stale) {
+          const nextRev = Number(data.revision) || libraryFoldersRevision;
+          // 服务端 revision 领先（例如外部 CLI/MCP 或其它窗口刚改过）：
+          // 优先合并本机刚做的文件夹/放题改动并以新 revision 重试一次，避免用户刚放入的题目静默回滚。
+          if (retryDepth < 1 && _foldersSyncDirty) {
+            const mergedFolders = Array.isArray(data.user_folders)
+              ? data.user_folders.map(f => ({ ...f, questionIds: Array.isArray(f.questionIds) ? f.questionIds.slice() : [] }))
+              : [];
+            const byId = new Map(mergedFolders.map(f => [String(f.id), f]));
+            localUserFolders.forEach(lf => {
+              const id = String(lf.id || '');
+              if (!id) return;
+              const existing = byId.get(id);
+              if (!existing) {
+                const copy = { ...lf, questionIds: Array.isArray(lf.questionIds) ? lf.questionIds.slice() : [] };
+                mergedFolders.push(copy);
+                byId.set(id, copy);
+              } else {
+                const qSet = new Set((existing.questionIds || []).map(String));
+                (lf.questionIds || []).forEach(qid => qSet.add(String(qid)));
+                existing.questionIds = Array.from(qSet);
+                if (lf.name) existing.name = lf.name;
+              }
+            });
+            const mergedOverrides = (data.doc_overrides && typeof data.doc_overrides === 'object')
+              ? JSON.parse(JSON.stringify(data.doc_overrides))
+              : {};
+            Object.keys(localDocOverrides || {}).forEach(docId => {
+              const le = localDocOverrides[docId];
+              if (!le || typeof le !== 'object') return;
+              const se = mergedOverrides[docId] || { added: [], removed: [] };
+              const addedSet = new Set([...(se.added || []).map(String), ...(le.added || []).map(String)]);
+              const removedSet = new Set((se.removed || []).map(String));
+              (le.added || []).forEach(qid => removedSet.delete(String(qid)));
+              (le.removed || []).forEach(qid => {
+                if (!addedSet.has(String(qid))) removedSet.add(String(qid));
+              });
+              const nextEntry = { added: Array.from(addedSet), removed: Array.from(removedSet) };
+              const nextSections = Object.assign({}, se.sections || {}, le.sections || {});
+              if (Object.keys(nextSections).length) nextEntry.sections = nextSections;
+              mergedOverrides[docId] = nextEntry;
+            });
+            _suppressFoldersSync = true;
+            try {
+              localStorage.setItem(USER_FOLDERS_STORAGE_KEY, JSON.stringify(mergedFolders));
+              localStorage.setItem(EAGLE_DOC_FOLDER_OVERRIDES_KEY, JSON.stringify(mergedOverrides));
+              if (typeof readUserFolders === 'function') readUserFolders._cache = null;
+              if (typeof readDocFolderOverrides === 'function') readDocFolderOverrides._cache = null;
+              libraryFoldersRevision = nextRev;
+            } catch (_) {
+            } finally {
+              _suppressFoldersSync = false;
+            }
+            _foldersSyncInFlight = false;
+            await syncFoldersToServer(retryDepth + 1);
+            return;
+          }
           applyServerFoldersState(data);
+          _foldersSyncDirty = false;
           renderFolderTree();
           sortAndRenderPapers(currentPaperSort);
           renderRightInspector();
           applyFilters();
+          if (typeof showToast === 'function') {
+            showToast('检测到文件夹在别处有更新，已同步最新目录；如刚修改未生效请重试一次', 'warning');
+          }
         } else if (typeof data.revision === 'number') {
           libraryFoldersRevision = data.revision;
+          if (_foldersLocalEditSeq === seqAtSend) {
+            _foldersSyncDirty = false;
+          } else {
+            shouldFollowUp = true;
+          }
         }
       } catch (e) {
       } finally {
         _foldersSyncInFlight = false;
+        if (_foldersSyncQueued || shouldFollowUp) {
+          _foldersSyncQueued = false;
+          clearTimeout(_foldersSyncTimer);
+          _foldersSyncTimer = setTimeout(() => {
+            _foldersSyncTimer = null;
+            void syncFoldersToServer();
+          }, 120);
+        }
       }
     }
 
@@ -3865,12 +3956,22 @@
         if (!pid) return false;
         const p = papersData.find(x => String(x.id) === pid);
         const want = (p && Number(p.published)) || 0;
-        if (want <= 0) return false;
         let have = 0;
+        const loadedIds = new Set();
         for (let i = 0; i < questionsData.length; i++) {
+          loadedIds.add(String(questionsData[i].id));
           if (String(questionsData[i].documentId) === pid) have += 1;
         }
-        return have < want;
+        if (want > 0 && have < want) return true;
+        // 跨卷放入该试卷/教材的题目（doc_overrides.added）若尚未载入前端，也需要按需补拉
+        if (typeof readDocFolderOverridesCached === 'function' || typeof readDocFolderOverrides === 'function') {
+          const overrides = typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides();
+          const ov = overrides && overrides[pid];
+          if (ov && Array.isArray(ov.added) && ov.added.some(qid => qid && !loadedIds.has(String(qid)))) {
+            return true;
+          }
+        }
+        return false;
       }
       const libraryIncomplete = Boolean(
         libraryBackgroundPending ||
@@ -5305,8 +5406,8 @@
       if (canMoveUnified || canMoveCustom) {
         menuHtml += treeMenuItem('move', '移动到...', 'openFolderPickerForMultiMove();');
       }
-      if (ufIds.length >= 2 && ufIds.length === ids.length) {
-        menuHtml += treeMenuItem('merge', '合并文件夹', 'mergeSelectedUserFolders(getSelectedFolderNodeIds()); hideEagleContextMenu();');
+      if (canMoveUnified && (ufIds.length + docIds.length) >= 2) {
+        menuHtml += treeMenuItem('merge', '合并文件夹', 'mergeSelectedFolderNodes(getSelectedFolderNodeIds()); hideEagleContextMenu();');
       }
       menuHtml += '</div>';
       menuHtml += treeMenuDivider();
@@ -5341,6 +5442,7 @@
         const moreItems = [
           treeMenuItem('plus', '新建子夹', `createUserFolder('${safeParentKey}')`),
           treeMenuItem('move', '移动到...', `openFolderPickerForMove('doc', '${safeParentKey}')`),
+          treeMenuItem('merge', '合并到...', `openFolderPickerForMerge('${safeParentKey}')`),
           treeMenuItem('convert', targetPaper.materialType === 'book' ? '转为试卷' : '转为教材', `togglePaperMaterialType('${safePaperId}'); hideEagleContextMenu();`)
         ];
         if (targetPaper.materialType === 'book') {
@@ -6539,6 +6641,7 @@
         const safeUfId = escapeInlineJsArg(node.folderId);
         const moreItems = [
           treeMenuItem('move', '移动到...', "openFolderPickerForMove('user', '" + safeUfId + "')"),
+          treeMenuItem('merge', '合并到...', "openFolderPickerForMerge('userfolder:" + safeUfId + "')"),
           treeMenuItem('cloud', '上传社区', "publishUserFolderToCommunity('" + safeUfId + "'); hideEagleContextMenu();")
         ];
         if (ufDirectCount > 0) {
