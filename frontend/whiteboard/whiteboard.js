@@ -791,7 +791,7 @@
   function isParametricHandleMouseAllowed(evt) {
     if (!evt || evt.pointerType !== 'mouse') return false;
     if (state.inputMode === 'pen') return false;
-    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text', 'geo'].includes(state.activeTool)) return false;
     return true;
   }
 
@@ -1555,6 +1555,92 @@
     tool.modeValue.set(state.selectConfig.mode);
   }
 
+  // 套索选区局部改造：不改动 vendor 的 js-draw bundle，只在题有据的 SelectionTool 实例上做行为修正。
+  function patchLassoSelectionBuilder(tool) {
+    const builder = tool?.selectionBuilder;
+    if (!builder || builder.__wbLassoLoose || !Array.isArray(builder.boundaryPoints)) return;
+    if (tool.modeValue && typeof tool.modeValue.get === 'function' && tool.modeValue.get() !== 'lasso') return;
+    builder.__wbLassoLoose = true;
+    builder.resolveInternal = function resolveLassoInternal(image) {
+      if (typeof this.previewPath !== 'function' || typeof image?.getComponentsIntersecting !== 'function') return [];
+      const path = this.previewPath();
+      const candidates = image.getComponentsIntersecting(path.bbox) || [];
+      return candidates.filter((component) => {
+        if (!component || typeof component.getExactBBox !== 'function') return false;
+        const bbox = component.getExactBBox();
+        if (bbox && path.closedContainsRect(bbox)) return true;
+        // 圈到包围盒中心或任一关键点即算选中：不再因套索线擦过笔画边缘而漏掉一半图形
+        if (bbox?.center && path.closedContainsPoint(bbox.center)) return true;
+        if (typeof component.keyPoints === 'function') {
+          for (const pt of component.keyPoints() || []) {
+            if (pt && path.closedContainsPoint(pt)) return true;
+          }
+        }
+        return false;
+      });
+    };
+  }
+
+  function patchActiveLassoSelectionBox() {
+    const tool = state.tools && state.tools.select;
+    const box = tool?.selectionBox;
+    if (!box || box.__wbLassoPatched) return;
+    box.__wbLassoPatched = true;
+    // 松手时选区中心出屏不再自动 scrollTo 平移视口
+    box.scrollTo = () => false;
+    // 隐藏并停用 js-draw 默认的缩放手柄/旋转手柄/右上角菜单命中（30x30 命中框覆盖选区内部会导致想移动却拉成变形）；
+    // 统一使用选区空白/图形区域整体拖动，缩放等操作走套索魔法条 #wbLassoBar。
+    box.innerContainer?.classList?.add('-hide-handles');
+    for (const widget of box.childwidgets || []) {
+      if (!widget) continue;
+      if (typeof widget.containsPoint === 'function') widget.containsPoint = () => false;
+      if (widget.element) widget.element.style.display = 'none';
+    }
+  }
+
+  function configureLassoSelectionBehavior() {
+    const tool = state.tools && state.tools.select;
+    if (!tool) return;
+    // 圈中后不自动 zoomToSelection（js-draw 默认会把选区平移/缩小到屏幕中心 4/5 区域，造成圈完物体集体换位）
+    tool.zoomToSelection = () => {};
+    if (tool.autoscroller && !tool.autoscroller.__wbLassoNoPan) {
+      try { tool.autoscroller.stop?.(); } catch (_) { /* ignore */ }
+      const noop = () => {};
+      tool.autoscroller.start = noop;
+      tool.autoscroller.stop = noop;
+      tool.autoscroller.onPointerMove = noop;
+      tool.autoscroller.__wbLassoNoPan = true;
+    }
+    if (tool.__wbLassoConfigured) {
+      patchActiveLassoSelectionBox();
+      return;
+    }
+    tool.__wbLassoConfigured = true;
+    const origOnPointerDown = tool.onPointerDown;
+    if (typeof origOnPointerDown === 'function') {
+      tool.onPointerDown = function (...args) {
+        const result = origOnPointerDown.apply(this, args);
+        patchLassoSelectionBuilder(this);
+        return result;
+      };
+    }
+    const origSetSelection = tool.setSelection;
+    if (typeof origSetSelection === 'function') {
+      tool.setSelection = function (...args) {
+        const result = origSetSelection.apply(this, args);
+        patchActiveLassoSelectionBox();
+        return result;
+      };
+    }
+    const EditorEventType = window.jsdraw?.EditorEventType;
+    if (EditorEventType?.SelectionUpdated && state.editor?.notifier?.on) {
+      state.editor.notifier.on(EditorEventType.SelectionUpdated, () => {
+        patchActiveLassoSelectionBox();
+      });
+    }
+    patchActiveLassoSelectionBox();
+  }
+
   function applyTextConfig() {
     const tool = state.tools.text;
     if (!tool || !window.jsdraw) return;
@@ -1869,13 +1955,28 @@
     if (toolKey !== 'select') {
       hideLassoMagicBar();
     } else {
-      setTimeout(() => syncLassoMagicBar(), 20);
+      if (typeof hideSnapPill === 'function') hideSnapPill();
+      configureLassoSelectionBehavior();
+      setTimeout(() => {
+        patchActiveLassoSelectionBox();
+        syncLassoMagicBar();
+      }, 20);
     }
     if (typeof cancelShapeDrag === 'function') cancelShapeDrag();
     if (typeof clearArmedShapeMove === 'function') clearArmedShapeMove();
     if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
     if (typeof cancelPhotoManipulations === 'function') cancelPhotoManipulations();
     if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+
+    if (toolKey === 'geo') {
+      for (const penTool of (state.tools.pens || [])) penTool?.setEnabled?.(false);
+      state.tools.eraser?.setEnabled?.(false);
+      state.tools.select?.setEnabled?.(false);
+      state.tools.text?.setEnabled?.(false);
+      hideSnapPill();
+      if (typeof closeAidsMenu === 'function') closeAidsMenu();
+    }
+    if (state.geoController) state.geoController.onToolChanged(toolKey);
 
     if (togglePopover && wasActive) {
       if (state.openPopoverTool === toolKey) closeToolPopover();
@@ -2915,6 +3016,44 @@
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
+  function remapShapeGeometryToBBox(shape, prevBBox, curBBox) {
+    if (!shape || !prevBBox || !curBBox || prevBBox.w <= 0 || prevBBox.h <= 0) return;
+    const sx = curBBox.w / prevBBox.w;
+    const sy = curBBox.h / prevBBox.h;
+    const mapX = (x) => curBBox.x + (Number(x) - prevBBox.x) * sx;
+    const mapY = (y) => curBBox.y + (Number(y) - prevBBox.y) * sy;
+    const mapPt = (p) => (p ? { ...p, x: mapX(p.x), y: mapY(p.y) } : p);
+    if (shape.start) shape.start = mapPt(shape.start);
+    if (shape.end) shape.end = mapPt(shape.end);
+    if (typeof shape.cx === 'number') shape.cx = mapX(shape.cx);
+    if (typeof shape.cy === 'number') shape.cy = mapY(shape.cy);
+    if (typeof shape.x === 'number') shape.x = mapX(shape.x);
+    if (typeof shape.y === 'number') shape.y = mapY(shape.y);
+    if (shape.center) shape.center = mapPt(shape.center);
+    if (shape.apex) shape.apex = mapPt(shape.apex);
+    if (shape.vertex) shape.vertex = mapPt(shape.vertex);
+    if (shape.lastCircle) shape.lastCircle = { ...shape.lastCircle, cx: mapX(shape.lastCircle.cx), cy: mapY(shape.lastCircle.cy) };
+    if (shape.rightAngleMark?.vertex) shape.rightAngleMark = { ...shape.rightAngleMark, vertex: mapPt(shape.rightAngleMark.vertex) };
+    if (Array.isArray(shape.base)) shape.base = shape.base.map(mapPt);
+    if (Array.isArray(shape.vertices)) shape.vertices = shape.vertices.map(mapPt);
+    if (Array.isArray(shape.segments)) shape.segments = shape.segments.map((seg) => (Array.isArray(seg) ? seg.map(mapPt) : { ...seg }));
+    if (Array.isArray(shape.anchors)) shape.anchors = shape.anchors.map(mapPt);
+    if (Array.isArray(shape.alternatives)) shape.alternatives.forEach((alt) => remapShapeGeometryToBBox(alt, prevBBox, curBBox));
+    if (shape.origin) shape.origin = mapPt(shape.origin);
+    if (typeof shape.minX === 'number') shape.minX = mapX(shape.minX);
+    if (typeof shape.maxX === 'number') shape.maxX = mapX(shape.maxX);
+    if (typeof shape.minY === 'number') shape.minY = mapY(shape.minY);
+    if (typeof shape.maxY === 'number') shape.maxY = mapY(shape.maxY);
+    if (typeof shape.r === 'number') shape.r = (Math.abs(shape.r) * (Math.abs(sx) + Math.abs(sy))) / 2;
+    if (typeof shape.rx === 'number') shape.rx = Math.abs(shape.rx) * Math.abs(sx);
+    if (typeof shape.ry === 'number') shape.ry = Math.abs(shape.ry) * Math.abs(sy);
+    if (typeof shape.w === 'number') shape.w *= sx;
+    if (typeof shape.h === 'number') shape.h *= sy;
+    if (typeof shape.depthX === 'number') shape.depthX *= sx;
+    if (typeof shape.depthY === 'number') shape.depthY *= sy;
+    if (typeof shape.height === 'number') shape.height *= sy;
+  }
+
   function syncSnappedEntryGeometry(entry) {
     if (!entry?.element || !entry.shapeScreen) return;
     const curBBox = snapshotElementBBox(entry.element);
@@ -2924,21 +3063,50 @@
       const dy = curBBox.y - entry.lastBBox.y;
       const dw = Math.abs(curBBox.w - entry.lastBBox.w);
       const dh = Math.abs(curBBox.h - entry.lastBBox.h);
-      if ((Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) && dw < 2 && dh < 2) {
-        translateShapeGeometry(entry.shapeScreen, dx, dy);
+      const moved = Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5;
+      const scaled = dw > 0.5 || dh > 0.5;
+      if (moved || scaled) {
+        const elId = entry.element.getId?.();
+        if (scaled && entry.lastBBox.w > 0 && entry.lastBBox.h > 0) {
+          remapShapeGeometryToBBox(entry.shapeScreen, entry.lastBBox, curBBox);
+          if (elId && state.shapeAnchorMap.has(elId)) {
+            const prev = entry.lastBBox;
+            const sx = curBBox.w / prev.w;
+            const sy = curBBox.h / prev.h;
+            state.shapeAnchorMap.set(
+              elId,
+              state.shapeAnchorMap.get(elId).map((a) => ({
+                ...a,
+                x: curBBox.x + (a.x - prev.x) * sx,
+                y: curBBox.y + (a.y - prev.y) * sy,
+              })),
+            );
+          }
+        } else {
+          translateShapeGeometry(entry.shapeScreen, dx, dy);
+          if (elId && state.shapeAnchorMap.has(elId)) {
+            state.shapeAnchorMap.set(
+              elId,
+              state.shapeAnchorMap.get(elId).map((a) => ({ ...a, x: a.x + dx, y: a.y + dy })),
+            );
+          }
+        }
         if (typeof attachParametricMetadata === 'function') {
           attachParametricMetadata(entry.element, entry.shapeScreen);
-        }
-        const elId = entry.element.getId?.();
-        if (elId && state.shapeAnchorMap.has(elId)) {
-          state.shapeAnchorMap.set(
-            elId,
-            state.shapeAnchorMap.get(elId).map((a) => ({ ...a, x: a.x + dx, y: a.y + dy })),
-          );
         }
       }
     }
     entry.lastBBox = curBBox;
+  }
+
+  function syncAllSnappedEntryGeometry() {
+    if (!state.editor?.image || !state.snappedShapeMap?.size) return;
+    if (typeof state.editor.image.getAllElements !== 'function') return;
+    const liveSet = new Set(state.editor.image.getAllElements());
+    for (const entry of state.snappedShapeMap.values()) {
+      if (!entry?.element || !liveSet.has(entry.element)) continue;
+      syncSnappedEntryGeometry(entry);
+    }
   }
 
   function pointToCanvasSegmentDist(px, py, ax, ay, bx, by) {
@@ -4980,7 +5148,7 @@
       return false;
     }
     if (state.axesSnip?.armed || state.axesSnip?.dragging) return false;
-    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text', 'geo'].includes(state.activeTool)) return false;
     if (String(state.activeTool || '').startsWith('pen-')) {
       const idx = Number(state.activeTool.slice(4));
       const cfg = state.penConfigs[idx];
@@ -9891,6 +10059,7 @@
     }
     applyEraserConfig();
     applySelectConfig();
+    configureLassoSelectionBehavior();
     applyTextConfig();
 
     editor.notifier.on(EditorEventType.ViewportChanged, () => {
@@ -9918,6 +10087,7 @@
       syncUndoRedoButtons();
       if (typeof syncQuestionCardReference === 'function') syncQuestionCardReference();
       if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+      syncAllSnappedEntryGeometry();
       if (state.suppressCommandEvents) return;
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
@@ -9968,6 +10138,20 @@
     });
 
     state.editor = editor;
+    if (!state.geoController && window.WhiteboardGeoUI?.createGeoController) {
+      state.geoController = window.WhiteboardGeoUI.createGeoController({
+        getState: () => state,
+        getEditor: () => state.editor,
+        getCanvasHost: () => els.canvasHost,
+        showToast,
+        hideSnapPill,
+        hideLassoMagicBar,
+        closeToolPopover,
+        selectTool,
+      });
+      window.__wbGeo = state.geoController;
+    }
+    if (state.geoController) state.geoController.syncFromCanvas();
     selectTool(state.activeTool || 'pen-0');
     applyPalmRejection(state.palmReject);
     attachCoalescedPenPipeline(editor);
@@ -13202,6 +13386,7 @@
           : null,
         elements: serialized,
         parametric,
+        geo: state.geoController ? state.geoController.serializeNodesForSave() : [],
       };
     } catch (_) {
       return null;
@@ -13244,6 +13429,20 @@
         }
         const comp = jd.AbstractComponent.deserialize(raw);
         if (!comp) return false;
+        // js-draw 原生 deserialize 不还原 loadSaveData（安全 TODO），这里只回填可信数组形式的 svgAttrs 白名单字段，
+        // 以保留参数化图形 data-wb-shape 与几何画板 data-wb-geo / data-wb-geo-label 约束元数据
+        const rawSvgAttrs = raw.loadSaveData && Array.isArray(raw.loadSaveData.svgAttrs) ? raw.loadSaveData.svgAttrs : null;
+        if (rawSvgAttrs && typeof comp.getLoadSaveData === 'function') {
+          const store = comp.getLoadSaveData();
+          store.svgAttrs = [];
+          for (const pair of rawSvgAttrs) {
+            if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+              if (pair[0] === 'data-wb-shape' || pair[0] === 'data-wb-geo' || pair[0] === 'data-wb-geo-label') {
+                store.svgAttrs.push([pair[0], pair[1]]);
+              }
+            }
+          }
+        }
         components.push(comp);
         // Reuse the persisted scene on entry. Do not serialize every old stroke
         // again on the first frame of a large board.
@@ -16304,6 +16503,7 @@
         await loadBoardSvg(editor, boardData.svg);
         // #87 P0: 从保存的 SVG data-wb-shape 属性无损恢复参数化几何与圆内接多边形元数据
         restoreParametricShapesFromSvg(boardData.svg, editor);
+        if (state.geoController?.restoreFromSvg) state.geoController.restoreFromSvg(boardData.svg);
         // loadFrom 默认会把导出矩形居中缩放，恢复 1:1 顶部对齐视野并在当前可用舞台内自适应居中，避免被右侧伴学栏遮挡
         reframeBoardForStage({ mode: 'initial' });
         requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
@@ -16315,6 +16515,7 @@
     } finally {
       state.suppressCommandEvents = false;
     }
+    if (state.geoController) state.geoController.syncFromCanvas();
 
     wbPerf.setStrokeCount(Number(boardData.stroke_count || 0));
     wbPerf.mark('wb:strokes:hydrated');
@@ -17510,6 +17711,7 @@
     let stylusBarrelPrevTool = null;
     let rightClickDownPt = null;
     els.canvasHost.addEventListener('pointerdown', (evt) => {
+      if (state.activeTool === 'geo') return;
       state.lastPointerDownType = evt.pointerType || '';
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
@@ -17643,7 +17845,7 @@
             }
           }
         }
-        const movable = (!penBlocked && evt.button === 0) ? getActiveMovableShapeEntry() : null;
+        const movable = (!penBlocked && evt.button === 0 && state.activeTool !== 'select') ? getActiveMovableShapeEntry() : null;
         if (movable) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
           if (screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
@@ -17658,7 +17860,7 @@
             return;
           }
         }
-        if (!penBlocked && evt.button === 0 && state.activeImageOverlay?.armedMove && state.activeImageOverlay.element) {
+        if (!penBlocked && state.activeTool !== 'select' && evt.button === 0 && state.activeImageOverlay?.armedMove && state.activeImageOverlay.element) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
           const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
           if (hitImg && hitImg === state.activeImageOverlay.element) {
@@ -17747,6 +17949,10 @@
       const downPt = rightClickDownPt;
       rightClickDownPt = null;
       evt.preventDefault();
+      if (state.activeTool === 'geo') {
+        hideSnapPill();
+        return;
+      }
       if (Date.now() < (state.suppressContextMenuUntil || 0)) {
         evt.stopPropagation();
         return;
@@ -18081,6 +18287,7 @@
         selectTool(restore);
       }
       if (state.activeTool === 'select') {
+        patchActiveLassoSelectionBox();
         const down = state.selectClickDown;
         state.selectClickDown = null;
         if (

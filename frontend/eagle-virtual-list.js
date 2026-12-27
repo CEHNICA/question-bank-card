@@ -70,21 +70,35 @@
     };
   }
 
+  /**
+   * 轻量同步 FNV-1a 32 位哈希：防止仅凭字符串长度与前 48 字符做缓存键时，
+   * 出现同位数配图宽度变更（如 72mm -> 53mm -> 15mm -> 89mm）或中段样式修改撞键回滚旧 DOM。
+   */
+  function fastTextHash(text) {
+    const str = String(text || "");
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(36);
+  }
+
   function questionStemCacheKey(q, viewMode) {
     if (!q || !q.id) return "";
     const ver = q.version || 1;
     const body = viewMode === "compact" ? String(q.rawStem || "") : String(q.content || "");
-    return `stem:${viewMode}:${q.id}:v${ver}:l${body.length}:${body.slice(0, 48)}`;
+    return `stem:${viewMode}:${q.id}:v${ver}:l${body.length}:h${fastTextHash(body)}`;
   }
 
   function questionAnalysisCacheKey(q) {
     if (!q || !q.id) return "";
     const sol = q.savedSolution;
     const solSig = sol
-      ? `s:${sol.id || ""}:${(sol.answer || "").length}:${(sol.analysis || "").length}`
+      ? `s:${sol.id || ""}:${(sol.answer || "").length}:${(sol.analysis || "").length}:${fastTextHash(sol.answer)}:${fastTextHash(sol.analysis)}`
       : q.aiAnswer
-        ? `ai:${(q.aiAnswer.answer || "").length}:${(q.aiAnswer.analysis || "").length}`
-        : `orig:${(q.rawAnswer || "").length}:${(q.rawAnalysis || "").length}`;
+        ? `ai:${(q.aiAnswer.answer || "").length}:${(q.aiAnswer.analysis || "").length}:${fastTextHash(q.aiAnswer.answer)}:${fastTextHash(q.aiAnswer.analysis)}`
+        : `orig:${(q.rawAnswer || "").length}:${(q.rawAnalysis || "").length}:${fastTextHash(q.rawAnswer)}:${fastTextHash(q.rawAnalysis)}`;
     return `ana:${q.id}:${solSig}`;
   }
 

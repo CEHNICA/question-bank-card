@@ -205,3 +205,43 @@ class SkillConsistencyTests(TestCase):
     def test_skill_md_keeps_comfortable_headroom_under_size_limit(self) -> None:
         skill_md = (ROOT / "skills" / "tiyouju" / "SKILL.md").read_bytes()
         self.assertLess(len(skill_md), 6500, f"SKILL.md 应保持充足余量，当前 {len(skill_md)} 字节")
+
+    def test_auto_figure_cleanup_policy_consistent_across_skills_and_mcp(self) -> None:
+        from tiyouju.mcp import registry as mcp_registry
+
+        multiquestion_md = (ROOT / "skills" / "tiyouju" / "references" / "doubao-multiquestion.md").read_text(
+            encoding="utf-8"
+        )
+        figure_md = (ROOT / "skills" / "tiyouju" / "references" / "figure-restoration.md").read_text(encoding="utf-8")
+
+        self.assertIn("自动清洗线稿配图并挂入题卡", multiquestion_md)
+        self.assertIn("无需用户提醒", multiquestion_md)
+        self.assertIn("半透明高亮框底色与边缘泛光", figure_md)
+        self.assertIn("默认自动清稿", mcp_registry.CORE_INSTRUCTIONS)
+        self.assertIn("默认自动清稿", mcp_registry.MCP_INSTRUCTIONS)
+
+        stale_passive_phrases = (
+            "录卷默认保留原图",
+            "默认只清图、不动题库",
+            "在开头问一次是否清洗线稿配图",
+            "在录题开头询问一次清稿",
+            "在录题开头问一次是否清稿",
+            "在录题开头问一次",
+            "于录题开头问一次",
+        )
+        checked_docs = (
+            ROOT / "skills" / "tiyouju" / "SKILL.md",
+            ROOT / "skills" / "tiyouju" / "references" / "doubao-multiquestion.md",
+            ROOT / "skills" / "tiyouju" / "references" / "figure-restoration.md",
+            ROOT / "skills" / "tiyouju" / "references" / "intake-review.md",
+            ROOT / "skills" / "tiyouju" / "references" / "question-workflow.md",
+            ROOT / "skills" / "tiyouju" / "references" / "paper-export.md",
+            ROOT / "skills" / "tiyouju" / "references" / "fast-intake.md",
+        )
+        for path in checked_docs:
+            text = path.read_text(encoding="utf-8")
+            for phrase in stale_passive_phrases:
+                self.assertNotIn(phrase, text, f"{path.relative_to(ROOT)} 仍残留被动询问清稿表述：{phrase}")
+        for phrase in stale_passive_phrases:
+            self.assertNotIn(phrase, mcp_registry.CORE_INSTRUCTIONS)
+            self.assertNotIn(phrase, mcp_registry.MCP_INSTRUCTIONS)

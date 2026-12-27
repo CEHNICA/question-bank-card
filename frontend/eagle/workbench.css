@@ -878,6 +878,11 @@
     .font-serif { font-family: "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", "宋体", serif; }
     .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: min(72%, 100%); text-align: right; }
     .eagle-q-figure-anchor.is-left { float: left; clear: left; margin: 4px 16px 10px 0; text-align: left; }
+    /* 预览拉宽超过环绕上限（~103mm）时同步解除 72% 浮框截断并与 .eagle-q-figure-block 对齐一致，松手提交零跳变 */
+    .eagle-q-figure-anchor.is-preview-wide,
+    .eagle-q-figure-anchor.is-left.is-preview-wide { float: none; clear: both; margin: 10px auto; max-width: 100%; text-align: right; }
+    html[data-q-figure-align="left"] .eagle-q-figure-anchor.is-preview-wide { text-align: left; }
+    html[data-q-figure-align="center"] .eagle-q-figure-anchor.is-preview-wide { text-align: center; }
     .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
     /* 调整按钮锚定在图片本体上（不是整行全宽容器）：贴图片右下角，鼠标移到图片上才出现 */
     .eagle-q-fig-media { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
@@ -886,6 +891,7 @@
       position: absolute; right: 6px; bottom: 6px; z-index: 4;
       padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.14);
       background: rgba(255, 255, 255, 0.92); color: #0f172a; font-size: 10.5px; font-weight: 600; line-height: 1.5;
+      white-space: nowrap;
       box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12); cursor: pointer; opacity: 0; pointer-events: none;
       transition: opacity 0.14s ease, border-color 0.14s ease;
     }
@@ -893,8 +899,9 @@
     .eagle-fig-resize-chip:focus-visible { opacity: 1; pointer-events: auto; }
     .eagle-fig-resize-chip:hover { border-color: #059669; color: #047857; background: #ecfdf5; }
     @media print { .eagle-fig-resize-chip { display: none !important; } }
-    /* 多张题面图横排成网格，别竖着摞成一列 */
+    /* 多张题面图横排成网格，别竖着摞成一列；有自定义宽度时按实际尺寸弹性并排，避免 50/50 挤压宽图 */
     .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
+    .eagle-q-figure-grid:has(.eagle-q-figure:not([data-width-mm=""])) { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 10px; }
     .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
     .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
     /* 原卷同行多图：共享比例横排、图底对齐 */
@@ -905,15 +912,19 @@
     .eagle-q-figure-stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; margin: 12px 0; }
     .eagle-q-figure-stack .eagle-q-figure { margin: 0; }
     /* ---- 单图环绕方式（像 Word 的环绕方式）---- */
-    /* 嵌入型：图跟在文字流里，同行 */
+    /* 嵌入型：图跟在文字流里，同行；显式设宽时放宽至容器 100% 不强截 46% */
     .eagle-q-figure-inline { display: inline-block; vertical-align: middle; margin: 0 0 4px 8px; max-width: 46%; }
+    .eagle-q-figure-inline:not([data-width-mm=""]) { max-width: 100%; }
     .eagle-q-figure-inline img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
-    /* 上下型：图独占一行，文字在上下 */
+    /* 上下型：图独占一行，文字在上下；显式指定宽度时放宽到 100%，与大 100% / 超宽环绕预览一致 */
     .eagle-q-figure-block { display: block; margin: 10px auto; max-width: 92%; }
+    .eagle-q-figure-block:not([data-width-mm=""]) { max-width: 100%; }
     .eagle-q-figure-block img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
-    /* 衬于文字下方：图铺在文字当背景 */
-    .eagle-q-figure-behind { position: absolute; right: 10px; top: 10px; z-index: 0; opacity: .26; pointer-events: none; max-width: 44%; }
-    .eagle-q-figure-behind img { max-width: 100%; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 衬于文字下方：仅图片本体半透明且穿透事件（不挡正文选字），调节胶囊常驻最上层可随时切回，绝不死胡同 */
+    .eagle-q-figure-behind { position: absolute; right: 10px; top: 10px; z-index: 3; pointer-events: none; max-width: 44%; }
+    .eagle-q-figure-behind img { max-width: 100%; max-height: 180px; width: auto; height: auto; object-fit: contain; opacity: .26; pointer-events: none; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    .eagle-q-figure-behind .eagle-fig-resize-chip { opacity: 0.94; pointer-events: auto; top: 6px; bottom: auto; right: 6px; z-index: 8; background: rgba(255, 255, 255, 0.96); }
+    .eagle-q-stem:has(.eagle-q-figure-behind) { min-height: 220px; }
     /* 图能衬底，题干容器得先定位 */
     .eagle-q-stem, .eagle-analysis-body { position: relative; }
     /* 图上可右键改排布 */
@@ -3988,6 +3999,12 @@
       box-shadow: var(--studio-shadow-pop);
       padding: 5px;
       transition: none;
+    }
+    /* 配图调整菜单无二级飞出子菜单，在较矮视口下允许内部滚动避免底部选项被裁切 */
+    #eagleContextMenu.eagle-fig-layout-menu {
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
     #eagleContextMenu .eagle-ctx-item {
       display: flex;

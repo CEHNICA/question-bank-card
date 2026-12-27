@@ -63,4 +63,20 @@ assert.doesNotMatch(html, /oncontextmenu="openFigureLayoutMenu\(event,/);
 assert.doesNotMatch(html, /ondblclick="openFigureLayoutMenu\(event,/);
 assert.doesNotMatch(html, /onclick="openFigureLayoutMenu\(event,/);
 
+// 7. 回归门禁：衬底解死锁 + 搜索同步 + 嵌入/选项图可调 + 多图选中态 + 矮视口可滚 + 编辑台同步
+assert.match(html, /\.eagle-q-figure-behind \.eagle-fig-resize-chip \{[^}]*pointer-events:\s*auto/);
+assert.match(html, /\.eagle-fig-resize-chip \{[^}]*white-space:\s*nowrap/);
+assert.match(html, /#eagleContextMenu\.eagle-fig-layout-menu \{[^}]*overflow-y:\s*auto/);
+assert.match(html, /function findEagleQuestionsByPubOrId\(/);
+assert.match(html, /function clearLocalFigureLayoutOverridesForQuestion\(/);
+assert.match(html, /eagleVirtualList\.invalidateQuestion\(q\.id\)/);
+assert.match(html, /kind:\s*'local-layout'/);
+assert.match(html, /const currentMulti = figureMultiOf\(/);
+assert.match(html, /data-fig-slot="/);
+assert.match(html, /\.eagle-q-figure-anchor\.is-preview-wide/);
+assert.match(html, /const resolvedUnanchoredLayout = \(f\) => computeWrap\(f, false\);/);
+assert.match(html, /\.eagle-q-figure-block:not\(\[data-width-mm=""\]\) \{ max-width: 100%; \}/);
+assert.match(html, /\.eagle-q-stem:has\(\.eagle-q-figure-behind\) \{ min-height: 220px; \}/);
+assert.match(html, /options\.layout === 'behind'\s*\?\s*` style="max-width:min\(100%, \$\{customW\}mm\);width:auto;max-height:180px;height:auto;"`/);
+
 console.log("配图排布面板：OK");

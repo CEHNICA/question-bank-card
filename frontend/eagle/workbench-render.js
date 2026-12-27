@@ -48,8 +48,17 @@
           if (res.wrapMode === 'right') return 'float';
           return 'block';
         }
+        if (lay === 'float' || lay === 'float-left') {
+          const wMm = f && f.width_mm != null && Number.isFinite(Number(f.width_mm)) ? Number(f.width_mm) : null;
+          const wrapMax = typeof EAGLE_FIGURE_WRAP_MAX_MM === 'number' ? EAGLE_FIGURE_WRAP_MAX_MM : 103.24;
+          if (wMm !== null && wMm > wrapMax + 0.15) return 'block';
+        }
         return lay;
       };
+      // NOTE: 必须把 computeWrap 解析后的实际姿态传给 eagleFigureGridHtml，否则超宽（>103mm）环绕图
+      // 虽已退回末尾，仍会被原始 layoutOf 重新包进 .eagle-q-figure-anchor 而被 72% 截断。
+      const resolvedUnanchoredLayout = (f) => computeWrap(f, false);
+      const resolvedAnchoredLayout = (f) => computeWrap(f, true);
       const kept = eagleFigureAnchors(src, figs);
       if (!kept.length) {
         // 与编辑预览对齐：未锚定但处于右上/左上环绕（含长题干 auto 浮图）的图挂在题干首部，让正文自然环绕。
@@ -66,15 +75,15 @@
         if (topFloats.length) {
           const leadHtml = topFloats.map(({ f, layout }) =>
             eagleFigureHtml(f, qNum, {
-              layout, anchored: true, figKey: keyOf(f), docId, number, pubId, figIndex: figIndexOf(f),
+              layout, anchored: true, topFloat: true, intentLayout: layoutOf(f), figKey: keyOf(f), docId, number, pubId, figIndex: figIndexOf(f),
             })
           ).join('');
           const tailHtml = tailFigs.length
-            ? eagleFigureGridHtml(tailFigs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf })
+            ? eagleFigureGridHtml(tailFigs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: resolvedUnanchoredLayout, rawLayoutFor: layoutOf })
             : '';
           return leadHtml + formatEagleStemBlocksHtml(src) + tailHtml;
         }
-        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf });
+        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: resolvedUnanchoredLayout, rawLayoutFor: layoutOf });
       }
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
@@ -87,12 +96,12 @@
         parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
         const batch = kept.slice(idx, endIdx).map(item => item.f);
         if (batch.length >= 2) {
-          parts.push(eagleFigureGridHtml(batch, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf }));
+          parts.push(eagleFigureGridHtml(batch, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: resolvedAnchoredLayout, rawLayoutFor: layoutOf }));
         } else {
           const layout = computeWrap(hit.f, true);
           const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
           parts.push(eagleFigureHtml(hit.f, qNum, {
-            layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number, pubId, figIndex: figIndexOf(hit.f),
+            layout: layout === 'auto' ? 'anchor' : layout, anchored, intentLayout: layoutOf(hit.f), figKey: keyOf(hit.f), docId, number, pubId, figIndex: figIndexOf(hit.f),
           }));
         }
         cursor = hit.end;
@@ -101,7 +110,7 @@
       parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
       const unanchoredRest = figs.filter(f => !used.has(f));
       if (unanchoredRest.length) {
-        parts.push(eagleFigureGridHtml(unanchoredRest, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf }));
+        parts.push(eagleFigureGridHtml(unanchoredRest, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: resolvedUnanchoredLayout, rawLayoutFor: layoutOf }));
       }
       return parts.join('');
     }

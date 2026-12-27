@@ -839,12 +839,22 @@
           return `<div class="my-2 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
         }).join('');
       } else if (stemFigures.length > 0) {
+        const pubId = String(q?.publicationId || q?.id || '');
         formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
-          docId: q.documentId || '', number: q.number == null ? qNum : q.number,
+          docId: q.documentId || '',
+          number: q.number == null ? qNum : q.number,
           multi: figureMultiOf(q.documentId || '', q.number == null ? qNum : q.number),
+          pubId,
+          rawFigures: Array.isArray(rawFigures) ? rawFigures : [],
         });
       }
-      const optHtml = renderAdaptiveOptionsHtml(rawOptions || {}, optionFiguresMap, qNum);
+      const optHtml = renderAdaptiveOptionsHtml(
+        rawOptions || {},
+        optionFiguresMap,
+        qNum,
+        String(q?.publicationId || q?.id || ''),
+        Array.isArray(rawFigures) ? rawFigures : []
+      );
       return `<div data-eagle-saved-field="stem">${formattedStem}</div>${optHtml}`;
     }
 
@@ -943,6 +953,9 @@
         q.rawOptions = nextOpts;
         q.rawFigures = nextFigs;
         q.figures = nextFigs;
+        if (typeof clearLocalFigureLayoutOverridesForQuestion === 'function') {
+          clearLocalFigureLayoutOverridesForQuestion(q);
+        }
         q.questionTypeCode = nextType;
         q.questionType = LIBRARY_TYPE_NAMES[nextType] || '题型未定';
         if (newPub?.score != null || item?.score != null) {
@@ -962,6 +975,10 @@
         q.solutionNeedsReview = false;
       }
 
+      if (typeof eagleVirtualList.invalidateQuestion === 'function') {
+        if (oldId && oldId !== targetQid) eagleVirtualList.invalidateQuestion(oldId);
+        eagleVirtualList.invalidateQuestion(targetQid);
+      }
       if (!eagleVirtualList.refreshSingleQuestion(targetQid)) {
         const cardEl = document.getElementById(`qcard_${targetQid}`);
         if (cardEl) {
