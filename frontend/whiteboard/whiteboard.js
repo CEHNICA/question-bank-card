@@ -531,10 +531,12 @@
     '.qb-table-wrap{display:block;max-width:100%;margin:.45em 0 .55em;}',
     '.qb-table{border-collapse:collapse;margin:0 auto;white-space:normal;line-height:1.55;font-size:0.88em;}',
     '.qb-table td,.qb-table th{min-width:2.2em;height:1.9em;padding:.2em .6em;border:1px solid #161b22;text-align:center;vertical-align:middle;font-weight:400;}',
-    // 白板画布无框题卡：去除外框、绿竖条、顶栏底色与图框/虚线占位框，让题目直接自然落在白板纸面上
+    // 白板画布无框题卡：彻底去除外框、绿色竖条、绿色徽章底色、顶栏灰底与图框/虚线占位框，让题目直接自然印在白板左上方
     '.qb-card.is-wb-frameless{background:transparent!important;border:none!important;border-left:none!important;border-radius:0!important;box-shadow:none!important;overflow:visible!important;}',
-    '.qb-card.is-wb-frameless .qb-card-head{background:transparent!important;border-bottom:none!important;padding:0 0 0.35em 0!important;}',
-    '.qb-card.is-wb-frameless .qb-card-body{padding:0.2em 0 0.45em 0!important;}',
+    '.qb-card.is-wb-frameless .qb-card-head{background:transparent!important;border-bottom:none!important;padding:0 0 0.3em 0!important;}',
+    '.qb-card.is-wb-frameless .qb-card-badge{background:rgba(31,41,51,0.07)!important;color:#1f2933!important;}',
+    '.qb-card.is-wb-frameless .qb-card-type-badge{background:rgba(31,41,51,0.045)!important;color:#52606d!important;}',
+    '.qb-card.is-wb-frameless .qb-card-body{padding:0.2em 0 0.35em 0!important;}',
     '.qb-card.is-wb-frameless .qb-figure{border:none!important;border-radius:0!important;background:transparent!important;padding:0!important;}',
     '.qb-card.is-wb-frameless .qb-fig-anchor{border:none!important;border-radius:0!important;background:transparent!important;}',
   ].join('');
@@ -9849,22 +9851,22 @@
     return { x, y, w, h, cropped: true };
   }
 
-  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row', independent = false, frameless = false } = {}) {
+  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row', independent = false, frameless = false, framelessVersion = 2 } = {}) {
     const fw = Math.max(0, Math.round(Number(figureWidth) || 0));
     const cw = Math.max(0, Math.round(Number(cardWidth) || 0));
     const ly = layoutMode === 'column' ? 'column' : 'row';
     let label = `${CARD_LABEL_PREFIX}|fw=${fw}|cw=${cw}|ly=${ly}`;
     if (independent) label += '|ind=1';
-    if (frameless) label += '|fl=1';
+    if (frameless) label += `|fl=${Math.max(1, Math.round(Number(framelessVersion) || 2))}`;
     return label;
   }
 
   function parseQuestionCardLabel(rawLabel) {
     const text = String(rawLabel || '').trim();
     if (!text.startsWith(CARD_LABEL_PREFIX)) {
-      return { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false };
+      return { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false, framelessVersion: 0 };
     }
-    const meta = { isCard: true, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false };
+    const meta = { isCard: true, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false, framelessVersion: 0 };
     text.split('|').slice(1).forEach((part) => {
       const idx = part.indexOf('=');
       if (idx <= 0) return;
@@ -9881,7 +9883,14 @@
       } else if (k === 'ind') {
         meta.independent = v === '1' || v === 'true';
       } else if (k === 'fl') {
-        meta.frameless = v === '1' || v === 'true';
+        const num = Number(v);
+        if (Number.isFinite(num) && num >= 1) {
+          meta.frameless = true;
+          meta.framelessVersion = Math.trunc(num);
+        } else if (v === 'true') {
+          meta.frameless = true;
+          meta.framelessVersion = 1;
+        }
       }
     });
     return meta;
@@ -12810,6 +12819,65 @@
     };
   }
 
+  /**
+   * 依据题干篇幅、选项数量与舞台宽度，自动规划题目区与配图区的协调比例，
+   * 让配图首帧即以克制、清晰的教材比例贴合在题干旁，无需用户进画板后手动挪动或缩小。
+   */
+  function planWhiteboardQuestionProportion(question, stageW, { hasDiagrams = false, isImageOnly = false, figureCount = 0 } = {}) {
+    const sw = Math.max(360, Number(stageW) || 1000);
+    if (!hasDiagrams) {
+      const cardWidth = Math.round(Math.max(Math.min(460, sw - 48), Math.min(720, sw - 72)));
+      return { cardWidth, figureWidth: 0, maxFigureHeightPx: 0, layoutMode: 'row', isImageOnly: false };
+    }
+    if (isImageOnly) {
+      const cardWidth = Math.round(Math.max(320, Math.min(600, sw - 64)));
+      return {
+        cardWidth,
+        figureWidth: Math.max(240, cardWidth - 24),
+        maxFigureHeightPx: 0,
+        layoutMode: 'column',
+        isImageOnly: true,
+      };
+    }
+
+    const content = (question && question.content) || {};
+    const stem = String(content.stem || '').trim();
+    const opts = content.options && typeof content.options === 'object' ? content.options : {};
+    const optCount = Object.keys(opts).filter((k) => String(opts[k] || '').trim()).length;
+    // 估算题干阅读行数（去掉 LaTeX 命令干扰，按每行约 26 字估算，换行符独立计行）
+    const plainLen = stem.replace(/\\[a-zA-Z]+/g, 'xx').replace(/[{}$\\]/g, '').length;
+    const explicitLines = stem ? stem.split(/\r?\n/).length : 1;
+    const estLines = Math.max(explicitLines, Math.ceil(plainLen / 26)) + (optCount > 0 ? Math.ceil(optCount / 2) + 1 : 0);
+
+    // 紧贴题干的黄金图幅：短题（1-4行）配图约 195×160 以内，中题约 215×185，长题约 235×215；多图自动折行紧凑并排
+    let figMaxW = estLines <= 4 ? 196 : (estLines <= 7 ? 216 : 236);
+    let figMaxH = estLines <= 4 ? 160 : (estLines <= 7 ? 188 : 215);
+    if (figureCount >= 2) {
+      figMaxW = 200;
+      figMaxH = 155;
+    }
+    // 左上角整体题面占画布舒适宽度（约 660~740px），留出右侧与下方大片纯净演算区
+    const maxBlockW = Math.max(320, Math.min(740, sw - 64));
+    const canSideBySide = figureCount <= 1 && maxBlockW >= 540 && (maxBlockW - figMaxW - 24) >= 310;
+    if (canSideBySide) {
+      const textColW = Math.min(500, Math.max(340, maxBlockW - figMaxW - 24));
+      return {
+        cardWidth: Math.round(Math.min(maxBlockW, textColW + figMaxW + 24)),
+        figureWidth: figMaxW,
+        maxFigureHeightPx: figMaxH,
+        layoutMode: 'row',
+        isImageOnly: false,
+      };
+    }
+    return {
+      cardWidth: Math.round(maxBlockW),
+      figureWidth: Math.min(figMaxW, Math.max(160, maxBlockW - 24)),
+      maxFigureHeightPx: figMaxH,
+      layoutMode: 'column',
+      isImageOnly: false,
+    };
+  }
+
   function computeQuestionCardLayout(
     stageW,
     { hasDiagrams = false, isImageOnly = false, figureWidthPref = 0, forceLayoutMode = null } = {},
@@ -12817,7 +12885,7 @@
     const sw = Math.max(360, Number(stageW) || 1000);
     const minCardW = Math.min(460, Math.max(280, sw - 48));
     if (!hasDiagrams) {
-      const cardWidth = Math.round(Math.max(minCardW, Math.min(1080, sw - 96)));
+      const cardWidth = Math.round(Math.max(minCardW, Math.min(720, sw - 72)));
       return { cardWidth, figureWidth: 0, layoutMode: 'row', isImageOnly: false };
     }
     if (isImageOnly) {
@@ -12836,13 +12904,13 @@
         isImageOnly: true,
       };
     }
-    const maxStageCardW = Math.max(minCardW, Math.min(1160, sw - 88));
+    const maxStageCardW = Math.max(minCardW, Math.min(820, sw - 64));
     const maxFigW = Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(CARD_FIGURE_WIDTH_MAX, maxStageCardW - 44));
     const rawPref = Number(figureWidthPref);
     const figureWidth = Math.round(
       Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(maxFigW, rawPref > 0 ? rawPref : CARD_FIGURE_WIDTH_DEFAULT)),
     );
-    const desiredRowCardW = Math.max(minCardW, Math.min(Math.max(760, figureWidth + 452, sw - 120), maxStageCardW));
+    const desiredRowCardW = Math.max(minCardW, Math.min(Math.max(760, figureWidth + 452), maxStageCardW));
     const remainingTextW = desiredRowCardW - 32 - 16 - (figureWidth + 12);
     const canUseRow = figureWidth <= CARD_FIGURE_ROW_MAX && remainingTextW >= 290;
     const useRow = forceLayoutMode === 'row' ? remainingTextW >= 220 : (forceLayoutMode === 'column' ? false : canUseRow);
@@ -12854,7 +12922,7 @@
         isImageOnly: false,
       };
     }
-    const colCardW = Math.round(Math.max(minCardW, Math.min(Math.max(760, figureWidth + 52, sw - 120), maxStageCardW)));
+    const colCardW = Math.round(Math.max(minCardW, Math.min(Math.max(760, figureWidth + 52), maxStageCardW)));
     const clampedFigW = Math.round(Math.min(figureWidth, Math.max(CARD_FIGURE_WIDTH_MIN, colCardW - 44)));
     return {
       cardWidth: colCardW,
@@ -12889,6 +12957,8 @@
         media: validMedia,
         layoutMode: options.layoutMode,
         figureWidth: options.figureWidth,
+        maxFigureHeightPx: options.maxFigureHeightPx || 0,
+        clampExplicitToBox: Boolean(options.clampExplicitToBox),
         independentFigures: Boolean(options.independentFigures),
         optionLayout: options.optionLayout || 'auto',
         xhtml: true,
@@ -13202,7 +13272,9 @@
 
     if (mode === 'initial') {
       const targetScale = fitScale;
-      const desiredLeft = Math.round((stageW - focusBox.w * targetScale) / 2);
+      // 题目锚定在画板左上方（留出右侧与下方大片纯净演算区）；仅当超宽时平滑微缩适配
+      const isTopLeftAnchored = focusBox.x <= 96;
+      const desiredLeft = isTopLeftAnchored ? padX : Math.round((stageW - focusBox.w * targetScale) / 2);
       const tx = Math.round(desiredLeft - focusBox.x * targetScale);
       const normalTopBand = Math.abs(targetScale - 1) < 0.01 && focusBox.y >= 56 && focusBox.y <= Math.max(120, stageH * 0.22);
       const ty = normalTopBand ? 0 : Math.round(topClearance - focusBox.y * targetScale);
@@ -13221,8 +13293,11 @@
 
     const isDefaultOrAutoZoom = wasAutoScaled || Math.abs(curScale - 1) <= 0.08;
     const targetScale = isDefaultOrAutoZoom ? fitScale : Math.min(curScale, fitScale);
+    const keepTopLeft = focusBox.x <= 96 && curLeft >= -16 && curLeft <= 96;
     let tx;
-    if (isDefaultOrAutoZoom || curScale > fitScale) {
+    if (keepTopLeft) {
+      tx = Math.round(padX - focusBox.x * targetScale);
+    } else if (isDefaultOrAutoZoom || curScale > fitScale) {
       const desiredLeft = Math.round((stageW - focusBox.w * targetScale) / 2);
       tx = Math.round(desiredLeft - focusBox.x * targetScale);
     } else {
@@ -13320,19 +13395,25 @@
     const mediaList = extractVisibleQuestionMedia(q);
     const hasDiagrams = mediaList.length > 0;
     const isImageOnly = isImageOnlyQuestion(q, mediaList);
-    const prefFigW = Number(figureWidthOverride) > 0
-      ? Number(figureWidthOverride)
-      : (isImageOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : state.cardFigureWidth);
-    const layout = computeQuestionCardLayout(stageW, {
-      hasDiagrams,
-      isImageOnly,
-      figureWidthPref: prefFigW,
-    });
+    const stemFigCount = mediaList.filter((m) => !m.slot || m.slot === 'stem').length;
+    const layout = Number(figureWidthOverride) > 0
+      ? computeQuestionCardLayout(stageW, {
+          hasDiagrams,
+          isImageOnly,
+          figureWidthPref: Number(figureWidthOverride),
+        })
+      : planWhiteboardQuestionProportion(q, stageW, {
+          hasDiagrams,
+          isImageOnly,
+          figureCount: stemFigCount,
+        });
 
     try {
       const isSourceImage = String(q.content?.body_mode || '').toLowerCase() === 'source_image' || isImageOnly;
       const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
         figureWidth: layout.figureWidth,
+        maxFigureHeightPx: layout.maxFigureHeightPx || 0,
+        clampExplicitToBox: !(Number(figureWidthOverride) > 0) && !isSourceImage,
         layoutMode: layout.layoutMode,
         independentFigures: !isSourceImage && mediaList.length > 0,
         frameless: true,
@@ -13356,15 +13437,16 @@
         ...layout,
         independent: Boolean(rendered.independentFigures),
         frameless: true,
+        framelessVersion: 2,
       });
       img.setAttribute('aria-label', cardLabel);
       img.setAttribute('alt', cardLabel);
 
       const jd = window.jsdraw;
       const vp = state.editor.viewport;
-      // #70 Part 3: 异步渲染题卡期间右侧伴学侧栏可能刚展开，重新读取实时舞台宽度以确保严格居中
       const liveStageW = els.canvasStage ? (els.canvasStage.clientWidth || stageW) : stageW;
-      const leftScreen = Math.max(24, Math.round((liveStageW - rendered.logicalWidth) / 2));
+      // 题目固定锚定在画板左上方，右侧与下方留作完整演算与作图空间
+      const leftScreen = liveStageW < 760 ? 18 : 32;
       const topScreen = 64;
       const worldTopLeft = vp.screenToCanvas(jd.Vec2.of(leftScreen, topScreen));
       const vpScale = typeof vp.getScaleFactor === 'function' ? (vp.getScaleFactor() || 1) : 1;
@@ -13454,7 +13536,7 @@
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
         if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
         if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
-        showToast('已将题目居中贴入画板，悬停配图拖四角可自由缩小/放大，右键可拖动位置', 'success');
+        showToast('已将题目贴入画板左上方，配图已按比例排好（如需微调，悬停四角可缩放）', 'success');
       }
       return true;
     } catch (err) {
@@ -13643,7 +13725,7 @@
     });
 
     const hasBakedDup = !isSourceImage && mediaList.length > 0 && !oldMeta.independent && (liveIndepFigs.length > 0 || detachedCopies.length > 0);
-    const needsFramelessUpgrade = !hasStrokes && (!oldMeta.frameless || (!isSourceImage && mediaList.length > 0 && !oldMeta.independent));
+    const needsFramelessUpgrade = !hasStrokes && ((oldMeta.framelessVersion || 0) < 2 || (!isSourceImage && mediaList.length > 0 && !oldMeta.independent));
     if (!hasBakedDup && !needsFramelessUpgrade) return false;
 
     const oldBox = safeElementBBox(oldCard);
@@ -13656,20 +13738,24 @@
     state.cardResizing = true;
     try {
       const wantIndependent = !isSourceImage && mediaList.length > 0;
+      const stemFigCount = mediaList.filter((m) => !m.slot || m.slot === 'stem').length;
       const layout = hasStrokes && preserveStrokes && oldMeta.cardWidth
         ? {
             cardWidth: oldMeta.cardWidth,
             figureWidth: Number(oldMeta.figureWidth) || CARD_FIGURE_WIDTH_DEFAULT,
+            maxFigureHeightPx: 0,
             layoutMode: oldMeta.layoutMode || 'row',
             isImageOnly,
           }
-        : computeQuestionCardLayout(stageW, {
+        : planWhiteboardQuestionProportion(q, stageW, {
             hasDiagrams: mediaList.length > 0,
             isImageOnly,
-            figureWidthPref: isImageOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : state.cardFigureWidth,
+            figureCount: stemFigCount,
           });
       const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
         figureWidth: layout.figureWidth,
+        maxFigureHeightPx: layout.maxFigureHeightPx || 0,
+        clampExplicitToBox: !(hasStrokes && preserveStrokes) && !isSourceImage,
         layoutMode: layout.layoutMode,
         independentFigures: wantIndependent,
         frameless: true,
@@ -13688,6 +13774,7 @@
         ...layout,
         independent: Boolean(rendered.independentFigures),
         frameless: true,
+        framelessVersion: 2,
       });
       img.setAttribute('aria-label', nextLabel);
       img.setAttribute('alt', nextLabel);
@@ -13701,10 +13788,9 @@
         const canvasPerCss = Math.max(0.25, Math.min(4, oldBox.w / Math.max(1, oldLogicalW)));
         newCanvasW = rendered.logicalWidth * canvasPerCss;
       } else {
-        const leftScreen = Math.max(24, Math.round((stageW - rendered.logicalWidth) / 2));
-        const topLeftWorld = vp.screenToCanvas(jd.Vec2.of(leftScreen, 64));
-        targetX = topLeftWorld.x;
-        targetY = topLeftWorld.y;
+        targetX = stageW < 760 ? 18 : 32;
+        targetY = 64;
+        newCanvasW = rendered.logicalWidth;
       }
       const imgScale = newCanvasW / Math.max(1, img.naturalWidth || img.width);
       const transform = jd.Mat33.translation(jd.Vec2.of(targetX, targetY)).rightMul(jd.Mat33.scaling2D(imgScale));
@@ -13776,6 +13862,9 @@
         state.suppressStrokeTelemetry = false;
       }
       if (!hasStrokes) {
+        if (editor.viewport && jd.Mat33?.identity && typeof editor.viewport.resetTransform === 'function') {
+          editor.viewport.resetTransform(jd.Mat33.identity);
+        }
         reframeBoardForStage({ mode: 'initial' });
         requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
       }

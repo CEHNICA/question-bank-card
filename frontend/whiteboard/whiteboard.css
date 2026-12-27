@@ -4520,10 +4520,18 @@ body {
 .qb-card.is-wb-frameless .qb-card-head {
   background: transparent;
   border-bottom: none;
-  padding: 0 0 0.35em 0;
+  padding: 0 0 0.3em 0;
+}
+.qb-card.is-wb-frameless .qb-card-badge {
+  background: rgba(31, 41, 51, 0.07);
+  color: #1f2933;
+}
+.qb-card.is-wb-frameless .qb-card-type-badge {
+  background: rgba(31, 41, 51, 0.045);
+  color: #52606d;
 }
 .qb-card.is-wb-frameless .qb-card-body {
-  padding: 0.2em 0 0.45em 0;
+  padding: 0.2em 0 0.35em 0;
 }
 .qb-card.is-wb-frameless .qb-figure {
   border: none;

@@ -178,6 +178,7 @@
     defaultWidthPx = 0,
     maxWidthPx = 672,
     maxHeightPx = 0,
+    clampExplicitToBox = false,
     figureWidthsMm = null,
     isOption = false,
     isImageOnly = false,
@@ -204,15 +205,19 @@
     const mh = maxHeightPx > 0 ? maxHeightPx : (isOption ? Math.round(targetW * 1.1) : Math.round(targetW * 1.25));
     let w = targetW;
     let h = nw > 0 && nh > 0 ? (w * nh) / nw : Math.round(targetW * 0.68);
-    if (h > mh && mh > 0 && explicitMm === null) {
+    if (h > mh && mh > 0 && (explicitMm === null || clampExplicitToBox)) {
       h = mh;
       if (nw > 0 && nh > 0) w = (h * nw) / nh;
+    }
+    if (w > maxWidthPx && maxWidthPx > 0) {
+      w = maxWidthPx;
+      if (nw > 0 && nh > 0) h = (w * nh) / nw;
     }
     return {
       widthPx: Math.max(24, Math.round(w)),
       heightPx: Math.max(24, Math.round(h)),
-      widthMm: explicitMm !== null ? explicitMm : pxToMm(w),
-      hasExplicitMm: explicitMm !== null,
+      widthMm: (explicitMm !== null && !clampExplicitToBox) ? explicitMm : pxToMm(w),
+      hasExplicitMm: explicitMm !== null && !clampExplicitToBox,
     };
   }
 
@@ -315,10 +320,12 @@
     const mainCol = make("div", "qb-card-main");
     let computedCols = 0;
 
-    const buildFigureNode = (mediaItem, globalIdx, { isOption = false, maxW = widthPx - 44, defaultW = 0 } = {}) => {
+    const buildFigureNode = (mediaItem, globalIdx, { isOption = false, maxW = widthPx - 44, maxH = 0, defaultW = 0 } = {}) => {
       const dims = resolveFigureCssSize(mediaItem, {
         defaultWidthPx: defaultW,
         maxWidthPx: maxW,
+        maxHeightPx: maxH,
+        clampExplicitToBox: Boolean(opts.clampExplicitToBox),
         figureWidthsMm,
         isOption,
         isImageOnly,
@@ -430,14 +437,18 @@
       if (layoutMode === "row" && explicitDefaultW > 0) {
         figCol.style.width = `${Math.round(explicitDefaultW + 12)}px`;
       }
-      const itemMaxW = useTwoCol
-        ? Math.max(120, Math.floor((widthPx - 44 - 16) / 2))
-        : Math.max(120, widthPx - 44);
+      const itemMaxW = layoutMode === "row" && explicitDefaultW > 0
+        ? explicitDefaultW
+        : (useTwoCol
+          ? Math.max(120, Math.floor((widthPx - 44 - 16) / 2))
+          : Math.max(120, widthPx - 44));
+      const itemMaxH = !isImageOnly && Number(opts.maxFigureHeightPx) > 0 ? Number(opts.maxFigureHeightPx) : 0;
       stemMedia.forEach((m) => {
         const gIdx = indexByMedia.get(m) ?? 0;
         figCol.appendChild(buildFigureNode(m, gIdx, {
           isOption: false,
           maxW: itemMaxW,
+          maxH: itemMaxH,
           defaultW: explicitDefaultW,
         }));
       });
