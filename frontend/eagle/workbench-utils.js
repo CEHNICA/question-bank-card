@@ -38,7 +38,7 @@
       try {
         const scroller = document.getElementById('questionListContainer');
         const top = scroller ? scroller.scrollTop : 0;
-        // 重建每道题缓存的 q.content，避免改完配图排布/尺寸/选项列数后卡片仍显示旧 HTML。
+        // 重建每道题缓存的 q.content（内部会同步失效虚拟列表公式缓存），避免改完配图排布/尺寸/选项列数后回滚旧 DOM。
         if (typeof rebuildAllQuestionContents === 'function') rebuildAllQuestionContents();
         if (typeof renderQuestions === 'function') renderQuestions();
         if (scroller) scroller.scrollTop = top;
@@ -395,6 +395,7 @@
       const figIndexOf = (f) => (rawFiguresAll ? rawFiguresAll.indexOf(f) : -1);
       const make = (f) => eagleFigureHtml(f, qNum, {
         layout: options.layoutFor ? options.layoutFor(f) : 'auto',
+        intentLayout: options.rawLayoutFor ? options.rawLayoutFor(f) : undefined,
         anchored: false,
         figKey: options.figKeyOf ? options.figKeyOf(f) : '',
         docId: options.docId,
@@ -411,6 +412,7 @@
       const rest = list.filter(f => floated.indexOf(f) < 0);
       const floatedHtml = floated.map(f => eagleFigureHtml(f, qNum, {
         layout: (options.layoutFor ? options.layoutFor(f) : 'float') === 'float-left' ? 'float-left' : 'float',
+        intentLayout: options.rawLayoutFor ? options.rawLayoutFor(f) : undefined,
         anchored: true, figKey: options.figKeyOf ? options.figKeyOf(f) : '',
         docId: options.docId, number: options.number, pubId, figIndex: figIndexOf(f),
       })).join('');

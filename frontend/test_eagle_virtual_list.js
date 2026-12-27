@@ -198,6 +198,47 @@ test("Eagle 万题连续虚拟滚动与公式缓存引擎", async (t) => {
     assert.equal(katexCalls, callsBeforeReturn + 1, "单题刷新仅重排被修改的那一道题");
   });
 
+  await t.test("1b. 同版本同字符长度改动（如配图宽度 72mm -> 53mm -> 15mm）绝不撞旧公式缓存回滚 DOM", () => {
+    const { container } = createFakeDom(720, () => 188);
+    const prefix = "<p>如图，四棱锥底面为平行四边形，证明垂直关系并求二面角正弦值。</p>";
+    const items = [
+      {
+        id: "pub-fig",
+        version: 1,
+        questionNumber: 1,
+        rawStem: "四棱锥",
+        content: `${prefix}<div data-width-mm="72"><img style="width:72mm;" /></div>`,
+        rawAnswer: "",
+        rawAnalysis: ""
+      }
+    ];
+    let katexCalls = 0;
+    const ctrl = VirtualList.createVirtualListController({
+      getContainer: () => container,
+      isAnalysisExpanded: () => false,
+      renderItemHtml: (q) =>
+        `<div id="qcard_${q.id}"><div class="eagle-q-stem">${q.content}</div><div id="analysis_box_${q.id}"></div></div>`,
+      triggerKaTeX: (cardEl) => {
+        katexCalls += 1;
+        const stem = cardEl.querySelector(".eagle-q-stem");
+        if (stem) stem.innerHTML = `${stem.innerHTML}<!--katex-->`;
+      }
+    });
+
+    ctrl.setItems(items, "card", { resetScroll: true, forceRemount: true });
+    const host = container.querySelector("#virtualCardsHost");
+    assert.match(host.querySelector("#qcard_pub-fig").querySelector(".eagle-q-stem").innerHTML, /width:72mm/);
+
+    // 字符总长度与前 48 字符均与 72mm 完全一致：改 53mm、15mm、89mm 必须实时更新 DOM，绝不回滚旧宽度
+    for (const nextMm of ["53", "15", "89"]) {
+      items[0].content = `${prefix}<div data-width-mm="${nextMm}"><img style="width:${nextMm}mm;" /></div>`;
+      ctrl.setItems(items, "card", { resetScroll: false, forceRemount: true });
+      const htmlNow = host.querySelector("#qcard_pub-fig").querySelector(".eagle-q-stem").innerHTML;
+      assert.match(htmlNow, new RegExp(`width:${nextMm}mm`), `改为 ${nextMm}mm 后 DOM 不得回滚为旧缓存宽度`);
+    }
+    assert.equal(katexCalls, 4, "每次不同宽度的同长内容都应生成独立缓存键并重新渲染");
+  });
+
   await t.test("2. 向上滚入未实测高卡片时自动锚定补偿 scrollTop，防视口跳动", () => {
     let dynamicTall = false;
     const { container } = createFakeDom(600, (el) => {
