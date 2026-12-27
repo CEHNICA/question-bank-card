@@ -128,11 +128,20 @@ export function getPan123Config(env) {
 }
 
 /**
+ * 判断 123 云盘直链文件名是否带固定版本号（如 TiYouJu-Setup-3.10.2.exe）。
+ * 带版本号的安装包内容不可变，适合长 TTL 边缘缓存与 R2 跨节点共享探活标记。
+ */
+export function isVersionedPan123Asset(fileName) {
+  const clean = String(fileName || "").trim();
+  return /^(?:TiYouJu-Setup-\d+(?:\.\d+)*\.exe|QuestionBankCard-\d+(?:\.\d+)*-portable\.zip)$/i.test(clean);
+}
+
+/**
  * 判断本次下载请求是否应当优先走 123 云盘直链。
  * - ?source=r2：强制走 Cloudflare R2
- * - ?source=cn：显式请求国内高速直链（即使用户挂着海外代理也可手动触发直连分流）
- * - 客户端应用内自动更新（User-Agent: tiyouju-update）：客户端严格校验最终响应域名必须留在
- *   tiyouju.com（且通过同源 R2 进行 6 路并发 Range 下载），自动模式下固定直吐 R2，避免 302 跳转导致更新失败。
+ * - ?source=cn：显式请求国内高速直链（供手动切换，以及支持白名单校验的新版应用内更新使用）
+ * - 老版本应用内自动更新（User-Agent: tiyouju-update 且未传 ?source=cn）：老客户端严格校验最终
+ *   落地域名必须留在 tiyouju.com，必须保持直吐 R2 避免 302 导致旧客户端更新失败。
  * - 默认（auto）：中国大陆 IP（cf.country === "CN"）或 PAN123_DEFAULT_ALL=1 时优先走 123
  */
 export function shouldPreferPan123(config, { source = "", country = "", userAgent = "" } = {}) {

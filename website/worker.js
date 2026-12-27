@@ -1,6 +1,11 @@
 import { injectVersion } from "./lib/version.mjs";
 import { inlineHomepageAssets } from "./lib/inline.mjs";
-import { buildPan123DirectUrl, getPan123Config, shouldPreferPan123 } from "./lib/pan123.mjs";
+import {
+  buildPan123DirectUrl,
+  getPan123Config,
+  isVersionedPan123Asset,
+  shouldPreferPan123,
+} from "./lib/pan123.mjs";
 import { serveModelCatalog } from "./lib/model-catalog.mjs";
 
 const GITHUB_REPO = "CEHNICA/question-bank-card";
@@ -160,6 +165,11 @@ function r2AssetKey(version, assetName) {
   return `${R2_RELEASES_PREFIX}v${clean}/${assetName}`;
 }
 
+function pan123ProbeR2Key(version, assetName) {
+  const clean = String(version || "").replace(/^v/, "").trim();
+  return `${R2_RELEASES_PREFIX}v${clean}/.pan123-ok-${assetName}`;
+}
+
 async function putStreamToR2(bucket, key, stream, knownLength, contentType) {
   if (!bucket || !stream) return false;
   if (Number.isFinite(knownLength) && knownLength > 0 && typeof FixedLengthStream === "function") {
@@ -230,6 +240,7 @@ async function mirrorReleaseToR2(env, release) {
   await Promise.allSettled(
     jobs.filter(([asset]) => asset?.name && asset?.url).map(([asset, ct]) => mirrorAssetToR2(env, release.version, asset, ct)),
   );
+  await warmPan123ProbeToR2(env, release);
   await pruneOldR2Releases(env, release.tag);
 }
 
@@ -351,13 +362,76 @@ function parseByteRange(rangeHeader, totalSize) {
   return { offset: start, length: end - start + 1, start, end };
 }
 
-const PAN123_TARGETS = new Set(["installer", "portable", "skill_pack"]);
+// 便携版未同步到 123 云盘，默认自动分流只覆盖实际同步的安装包与技能包，避免每次下载便携版浪费跨洋 404 探活；
+// 显式传 ?source=cn 时仍允许尝试便携版（兼容手工补传）。
+const PAN123_AUTO_TARGETS = new Set(["installer", "skill_pack"]);
+const PAN123_EXPLICIT_TARGETS = new Set(["installer", "portable", "skill_pack"]);
 const PAN123_PROBE_HIT_TTL_SECONDS = 1800;
+const PAN123_PROBE_VERSIONED_HIT_TTL_SECONDS = 21600;
 const PAN123_PROBE_MISS_TTL_SECONDS = 60;
 const PAN123_PROBE_TIMEOUT_TTL_SECONDS = 15;
+const PAN123_R2_PROBE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+async function probePan123Head(signedUrl) {
+  try {
+    const res = await fetch(signedUrl, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: { "User-Agent": "tiyouju-site" },
+      signal: AbortSignal.timeout(4500),
+    });
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    const len = Number(res.headers.get("Content-Length") || 0);
+    if ((res.status === 200 || res.status === 206) && !ct.includes("text/html") && (len === 0 || len >= 1024)) {
+      return "ok";
+    }
+    if (res.status === 403 || res.status === 404 || res.status === 410) {
+      return "missing";
+    }
+    return "timeout";
+  } catch {
+    return "timeout";
+  }
+}
+
+// 后台同步/定时任务顺手做一次 0 流量 HEAD 探活，并把就绪状态写入 R2 供全球所有边缘节点共享。
+async function warmPan123ProbeToR2(env, release) {
+  if (!env?.RELEASES || !release?.version || !release?.installer?.name) return;
+  const config = getPan123Config(env);
+  if (!config || config.skipProbe) return;
+  const assetName = release.installer.name;
+  if (!isVersionedPan123Asset(assetName)) return;
+  const r2MarkerKey = pan123ProbeR2Key(release.version, assetName);
+  try {
+    const existing = await env.RELEASES.head(r2MarkerKey);
+    const uploadedMs = existing?.uploaded ? existing.uploaded.getTime() : 0;
+    if (existing && uploadedMs && Date.now() - uploadedMs < PAN123_R2_PROBE_MAX_AGE_MS) {
+      return;
+    }
+    const signed = buildPan123DirectUrl({
+      origin: config.origin,
+      uid: config.uid,
+      dir: config.dir,
+      fileName: assetName,
+      version: release.version,
+      layout: config.layout,
+      authKey: config.authKey,
+      ttlSeconds: config.ttlSeconds,
+    });
+    const status = await probePan123Head(signed.url);
+    if (status === "ok") {
+      await env.RELEASES.put(r2MarkerKey, "ok", {
+        httpMetadata: { contentType: "text/plain; charset=utf-8" },
+      });
+    }
+  } catch {
+    // 探活预热失败不影响正常镜像同步
+  }
+}
 
 // 返回 "ok" | "missing" | "timeout"
-async function checkPan123Available(ctx, signedUrl, rawPath) {
+async function checkPan123Available(ctx, env, signedUrl, rawPath, { version = "", assetName = "" } = {}) {
+  const versioned = isVersionedPan123Asset(assetName);
   const edgeCache = typeof caches !== "undefined" ? caches.default : null;
   const cacheReq = edgeCache
     ? new Request(`https://tiyouju.com/__pan123_probe_v2/${encodeURIComponent(rawPath)}`)
@@ -370,55 +444,73 @@ async function checkPan123Available(ctx, signedUrl, rawPath) {
     }
   }
 
-  let status = "timeout";
-  try {
-    const res = await fetch(signedUrl, {
-      method: "HEAD",
-      redirect: "follow",
-      headers: { "User-Agent": "tiyouju-site" },
-      signal: AbortSignal.timeout(4500),
-    });
-    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
-    const len = Number(res.headers.get("Content-Length") || 0);
-    if ((res.status === 200 || res.status === 206) && !ct.includes("text/html") && (len === 0 || len >= 1024)) {
-      status = "ok";
-    } else if (res.status === 403 || res.status === 404 || res.status === 410) {
-      status = "missing";
-    } else {
-      status = "timeout";
+  // 带版本号的安装包优先查 R2 全球共享标记（~15ms），避免海外边缘节点反复跨洋 HEAD 123 云盘。
+  const r2MarkerKey = versioned && env?.RELEASES && version ? pan123ProbeR2Key(version, assetName) : "";
+  if (r2MarkerKey) {
+    try {
+      const markerObj = await env.RELEASES.head(r2MarkerKey);
+      const uploadedMs = markerObj?.uploaded ? markerObj.uploaded.getTime() : 0;
+      if (markerObj && uploadedMs && Date.now() - uploadedMs < PAN123_R2_PROBE_MAX_AGE_MS) {
+        if (edgeCache && cacheReq) {
+          const edgeMarker = new Response("ok", {
+            headers: { "Cache-Control": `public, max-age=${PAN123_PROBE_VERSIONED_HIT_TTL_SECONDS}` },
+          });
+          const putTask = edgeCache.put(cacheReq, edgeMarker).catch(() => {});
+          if (ctx?.waitUntil) ctx.waitUntil(putTask);
+          else await putTask;
+        }
+        return "ok";
+      }
+    } catch {
+      // R2 读异常时回退到实时 HEAD 探活
     }
-  } catch {
-    status = "timeout";
   }
 
+  const status = await probePan123Head(signedUrl);
+
+  const writes = [];
   if (edgeCache && cacheReq) {
+    const hitTtl = versioned ? PAN123_PROBE_VERSIONED_HIT_TTL_SECONDS : PAN123_PROBE_HIT_TTL_SECONDS;
     const ttl =
       status === "ok"
-        ? PAN123_PROBE_HIT_TTL_SECONDS
+        ? hitTtl
         : status === "missing"
           ? PAN123_PROBE_MISS_TTL_SECONDS
           : PAN123_PROBE_TIMEOUT_TTL_SECONDS;
     const marker = new Response(status, {
       headers: { "Cache-Control": `public, max-age=${ttl}` },
     });
-    const putTask = edgeCache.put(cacheReq, marker).catch(() => {});
-    if (ctx?.waitUntil) ctx.waitUntil(putTask);
-    else await putTask;
+    writes.push(edgeCache.put(cacheReq, marker).catch(() => {}));
+  }
+  if (r2MarkerKey && status === "ok") {
+    writes.push(
+      env.RELEASES.put(r2MarkerKey, "ok", {
+        httpMetadata: { contentType: "text/plain; charset=utf-8" },
+      }).catch(() => {}),
+    );
+  }
+  if (writes.length) {
+    const batch = Promise.allSettled(writes);
+    if (ctx?.waitUntil) ctx.waitUntil(batch);
+    else await batch;
   }
   return status;
 }
 
 async function tryPan123Redirect(request, env, ctx, target, release, asset) {
-  if (!PAN123_TARGETS.has(target) || !asset?.name) return null;
+  if (!asset?.name) return null;
   const config = getPan123Config(env);
   if (!config) return null;
 
   const url = new URL(request.url);
   const source = (url.searchParams.get("source") || "").trim().toLowerCase();
+  const explicitCn = source === "cn" || source === "123" || source === "123pan";
+  const allowedTargets = explicitCn ? PAN123_EXPLICIT_TARGETS : PAN123_AUTO_TARGETS;
+  if (!allowedTargets.has(target)) return null;
+
   const country = request.cf?.country || "";
   const userAgent = request.headers.get("User-Agent") || "";
   if (!shouldPreferPan123(config, { source, country, userAgent })) return null;
-  const explicitCn = source === "cn" || source === "123" || source === "123pan";
 
   const signed = buildPan123DirectUrl({
     origin: config.origin,
@@ -432,7 +524,10 @@ async function tryPan123Redirect(request, env, ctx, target, release, asset) {
   });
 
   if (!config.skipProbe) {
-    const probe = await checkPan123Available(ctx, signed.url, signed.path);
+    const probe = await checkPan123Available(ctx, env, signed.url, signed.path, {
+      version: release.version,
+      assetName: asset.name,
+    });
     // 明确 403/404 时始终回落 R2；仅在海外 Worker 跨洋探测超时且用户显式点「国内高速」时仍放行 302
     if (probe === "missing" || (probe === "timeout" && !explicitCn)) return null;
   }
@@ -496,7 +591,7 @@ async function handleDownload(request, env, ctx, target) {
         "Cache-Control": `public, max-age=${BINARY_CACHE_TTL_SECONDS}`,
         "X-TiYouJu-Cache": "r2-hit",
       });
-      if (PAN123_TARGETS.has(target)) {
+      if (PAN123_EXPLICIT_TARGETS.has(target)) {
         headers.set("Vary", "CF-IPCountry, User-Agent");
       }
 

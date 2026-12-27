@@ -9,7 +9,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { injectVersion, extractVersion } from "./lib/version.mjs";
 import { inlineHomepageAssets } from "./lib/inline.mjs";
-import { md5Hex, buildPan123DirectUrl, getPan123Config, shouldPreferPan123 } from "./lib/pan123.mjs";
+import {
+  md5Hex,
+  buildPan123DirectUrl,
+  getPan123Config,
+  isVersionedPan123Asset,
+  shouldPreferPan123,
+} from "./lib/pan123.mjs";
 
 const BADGE = '<span class="version-badge" id="versionBadge">v2.3.12</span>';
 const META = [
@@ -168,4 +174,19 @@ test("123 云盘配置开关与分流策略：CN 自动优先，?source=cn/r2 �
   assert.equal(shouldPreferPan123(cfg, { country: "US" }), false);
   assert.equal(shouldPreferPan123(cfg, { country: "US", source: "cn" }), true);
   assert.equal(shouldPreferPan123(cfg, { country: "CN", source: "r2" }), false);
+
+  const defaultAllCfg = getPan123Config({
+    PAN123_ENABLED: "1",
+    PAN123_UID: "18000001",
+    PAN123_DEFAULT_ALL: "1",
+  });
+  assert.equal(shouldPreferPan123(defaultAllCfg, { country: "US", userAgent: "Mozilla/5.0" }), true);
+  assert.equal(shouldPreferPan123(defaultAllCfg, { country: "US", source: "r2", userAgent: "Mozilla/5.0" }), false);
+  assert.equal(shouldPreferPan123(defaultAllCfg, { country: "CN", userAgent: "tiyouju-update" }), false);
+  assert.equal(shouldPreferPan123(defaultAllCfg, { country: "US", source: "cn", userAgent: "tiyouju-update" }), true);
+
+  assert.equal(isVersionedPan123Asset("TiYouJu-Setup-3.10.2.exe"), true);
+  assert.equal(isVersionedPan123Asset("QuestionBankCard-3.10.2-portable.zip"), true);
+  assert.equal(isVersionedPan123Asset("tiyouju-skill.zip"), false);
+  assert.equal(isVersionedPan123Asset("SHA256SUMS.txt"), false);
 });

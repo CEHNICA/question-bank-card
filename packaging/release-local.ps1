@@ -97,20 +97,9 @@ Say "SHA-256 核对通过：$actual"
 
 # ---------------------------------------------------------------- 发 Release
 
-Say '上传并校验 Release 草稿附件'
-Publish-GitHubRelease -Repository $Repository -Version $Version -Commit $commit `
-    -Title "题有据 $Version（未签名版）" -NotesFile $NotesFile -AssetDirectory $Assets -Draft:$Draft
-
-$url = "https://github.com/$Repository/releases/tag/v$Version"
-if ($Draft) {
-    Say "草稿已更新：$url"
-    return
-}
-Say "发布完成：$url"
-Say "共 $($files.Count) 个附件，合计 $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MB"
-
-# 自动同步大包到 123 云盘直链空间（优先环境变量，缺失时回退 rclone [123pan] 配置；仍未配置则自动跳过；失败不阻断已完成的发布）。
-if (-not $SkipPan123) {
+# 正式发布前先同步大包到 123 云盘直链空间，避免公开 Release 后短时间内回落慢速 R2
+# （优先环境变量，缺失时回退 rclone [123pan] 配置；仍未配置则自动跳过；失败不阻断正式发布）。
+if (-not $Draft -and -not $SkipPan123) {
     $uploadScript = Join-Path $Repo 'packaging\upload-123pan.py'
     if (Test-Path $uploadScript) {
         try {
@@ -134,10 +123,29 @@ if (-not $SkipPan123) {
     }
 }
 
+Say '上传并校验 Release 草稿附件'
+Publish-GitHubRelease -Repository $Repository -Version $Version -Commit $commit `
+    -Title "题有据 $Version（未签名版）" -NotesFile $NotesFile -AssetDirectory $Assets -Draft:$Draft
+
+$url = "https://github.com/$Repository/releases/tag/v$Version"
+if ($Draft) {
+    Say "草稿已更新：$url"
+    return
+}
+Say "发布完成：$url"
+Say "共 $($files.Count) 个附件，合计 $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MB"
+
 # 官网镜像的缓存自己刷一下（CI 里那一步在签名分支后面，本机路径不会经过它）。
 try {
     $meta = Invoke-RestMethod -Uri 'https://tiyouju.com/api/latest-release?refresh=1' -TimeoutSec 20
     Say "官网已同步：$($meta.tag)"
+    foreach ($cnPath in @('/download/installer?source=cn', '/download/skill?source=cn')) {
+        try {
+            & curl.exe -sS -I -m 15 "https://tiyouju.com$cnPath" | Out-Null
+        } catch {
+            # 预热失败不影响发布
+        }
+    }
 } catch {
     Say "官网同步没成功（不影响发布）：$($_.Exception.Message)"
 }

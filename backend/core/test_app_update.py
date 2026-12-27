@@ -112,7 +112,8 @@ class OfficialUpdateTests(SimpleTestCase):
         self.assertIn("悬浮更新弹窗", info["notes"])
         self.assertEqual(info["release_url"], "https://github.com/CEHNICA/question-bank-card/releases/tag/v9.9.9")
         self.assertEqual(app_update._safe_release_url("https://evil.example/payload"), "https://tiyouju.com/")
-        self.assertEqual(urlparse(app_update.INSTALLER_URL).query, "source=r2")
+        self.assertEqual(urlparse(app_update.INSTALLER_URL).query, "source=cn")
+        self.assertEqual(urlparse(app_update.INSTALLER_FALLBACK_URL).query, "source=r2")
 
     def test_auto_check_can_be_turned_off_and_skips_the_network(self):
         app_update.set_auto_check(False)
@@ -172,6 +173,110 @@ class OfficialUpdateTests(SimpleTestCase):
             with self.assertRaises(app_update.UpdateError) as caught:
                 app_update.describe_latest()
         self.assertIn("tiyouju.com", str(caught.exception))
+
+        # 版本清单与校验码绝不允许跳转到加速 CDN，只认 tiyouju.com。
+        def cdn_meta(request, timeout):
+            return _response_for(
+                request.full_url,
+                "9.9.9",
+                b"x",
+                "ab" * 32,
+                final_url="https://1831911687.cdn.123clouddisk.cn/1831911687/tiyouju-releases/latest.json",
+            )
+
+        with patch.object(app_update.urllib.request, "urlopen", side_effect=cdn_meta):
+            with self.assertRaises(app_update.UpdateError) as caught_cdn:
+                app_update.describe_latest()
+        self.assertIn("tiyouju.com", str(caught_cdn.exception))
+
+    def test_installer_accepts_trusted_cdn_redirect_and_reuses_resolved_url_for_ranges(self):
+        installer = bytes((i % 251) for i in range(150_000))
+        digest = hashlib.sha256(installer).hexdigest()
+        cdn_url = "https://1831911687.cdn.123clouddisk.cn/1831911687/tiyouju-releases/TiYouJu-Setup-9.9.9.exe"
+        seen_urls: list[str] = []
+
+        def cdn_open(request, timeout):
+            seen_urls.append(request.full_url)
+            parsed = urlparse(request.full_url)
+            if parsed.path in {"/api/latest-release", "/download/SHA256SUMS.txt"}:
+                return _response_for(request.full_url, "9.9.9", installer, digest)
+            range_hdr = request.headers.get("Range") or ""
+            match = re.match(r"^bytes=(\d+)-(\d+)$", range_hdr)
+            self.assertIsNotNone(match)
+            start = int(match.group(1))
+            end = min(len(installer) - 1, int(match.group(2)))
+            slice_bytes = installer[start : end + 1]
+            return _Body(
+                slice_bytes,
+                cdn_url,
+                status=206,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{len(installer)}",
+                    "Content-Length": str(len(slice_bytes)),
+                },
+            )
+
+        with (
+            patch.dict(app_update.os.environ, {"TEMP": str(self.root), "TMP": str(self.root)}),
+            patch.object(app_update, "_DOWNLOAD_CHUNK_BYTES", 32_768),
+            patch.object(app_update, "_READ_BLOCK_BYTES", 8_192),
+            patch.object(app_update.urllib.request, "urlopen", side_effect=cdn_open),
+        ):
+            result = app_update.install_latest()
+
+        self.assertEqual(result["version"], "9.9.9")
+        self.assertTrue(result["can_install"])
+        self.assertEqual((self.root / "TiYouJu-Setup-9.9.9.exe").read_bytes(), installer)
+        # 仅首片经官网 302，后续所有分片直连解析后的高速 CDN 地址，避免重复跨洋跳转。
+        self.assertEqual(seen_urls.count(app_update.INSTALLER_URL), 1)
+        self.assertGreater(seen_urls.count(cdn_url), 1)
+
+    def test_installer_refuses_untrusted_redirect_without_fallback(self):
+        installer = b"official-installer"
+        digest = hashlib.sha256(installer).hexdigest()
+        seen_urls: list[str] = []
+
+        def evil_redirect(request, timeout):
+            seen_urls.append(request.full_url)
+            if urlparse(request.full_url).path == "/download/installer":
+                return _Body(installer, "https://evil.example/TiYouJu-Setup-9.9.9.exe")
+            return _response_for(request.full_url, "9.9.9", installer, digest)
+
+        with (
+            patch.dict(app_update.os.environ, {"TEMP": str(self.root), "TMP": str(self.root)}),
+            patch.object(app_update.urllib.request, "urlopen", side_effect=evil_redirect),
+        ):
+            with self.assertRaises(app_update.UpdateError) as caught:
+                app_update.install_latest()
+        self.assertIn("受信任的官方下载源", str(caught.exception))
+        self.assertNotIn(app_update.INSTALLER_FALLBACK_URL, seen_urls)
+
+    def test_installer_falls_back_to_r2_when_fast_cdn_fails_or_corrupts(self):
+        installer = b"verified-r2-installer-bytes"
+        digest = hashlib.sha256(installer).hexdigest()
+        cdn_url = "https://1831911687.cdn.123clouddisk.cn/1831911687/tiyouju-releases/TiYouJu-Setup-9.9.9.exe"
+        seen_urls: list[str] = []
+
+        def flaky_cdn_then_r2(request, timeout):
+            seen_urls.append(request.full_url)
+            parsed = urlparse(request.full_url)
+            if parsed.path != "/download/installer":
+                return _response_for(request.full_url, "9.9.9", installer, digest)
+            if parsed.query == "source=cn":
+                return _Body(b"corrupted-cdn-payload", cdn_url)
+            return _Body(installer, request.full_url)
+
+        with (
+            patch.dict(app_update.os.environ, {"TEMP": str(self.root), "TMP": str(self.root)}),
+            patch.object(app_update.urllib.request, "urlopen", side_effect=flaky_cdn_then_r2),
+        ):
+            result = app_update.install_latest()
+
+        self.assertEqual(result["version"], "9.9.9")
+        self.assertTrue(result["can_install"])
+        self.assertIn(app_update.INSTALLER_URL, seen_urls)
+        self.assertIn(app_update.INSTALLER_FALLBACK_URL, seen_urls)
+        self.assertEqual((self.root / "TiYouJu-Setup-9.9.9.exe").read_bytes(), installer)
 
     def test_parallel_range_download_and_async_progress_endpoints(self):
         installer = bytes((i % 251) for i in range(150_000))

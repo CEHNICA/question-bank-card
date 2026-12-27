@@ -265,6 +265,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
             workflow.index("./packaging/verify_release_signatures.ps1"),
             workflow.index("name: Assemble the public assets"),
         )
+        # 先把安装包同步到 123 云盘直链再公开 GitHub Release，避免发版空窗期回落慢速 R2。
+        self.assertLess(
+            workflow.index("name: Assemble the public assets"),
+            workflow.index("name: Sync release binaries to 123pan direct-link space"),
+        )
+        self.assertLess(
+            workflow.index("name: Sync release binaries to 123pan direct-link space"),
+            workflow.index("name: Upload and verify the release before publishing"),
+        )
         # 八个签名相关步骤都按 enabled 门控：没有凭证时跳过，不留下失败的运行记录。
         self.assertEqual(workflow.count("if: steps.signpath.outputs.enabled == 'true'"), 8)
         # 未签名包必须在标题上写明，不许冒充已签名发行版。
