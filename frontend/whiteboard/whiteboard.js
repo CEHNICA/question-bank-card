@@ -791,7 +791,7 @@
   function isParametricHandleMouseAllowed(evt) {
     if (!evt || evt.pointerType !== 'mouse') return false;
     if (state.inputMode === 'pen') return false;
-    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text', 'geo'].includes(state.activeTool)) return false;
     return true;
   }
 
@@ -1967,6 +1967,16 @@
     if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
     if (typeof cancelPhotoManipulations === 'function') cancelPhotoManipulations();
     if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+
+    if (toolKey === 'geo') {
+      for (const penTool of (state.tools.pens || [])) penTool?.setEnabled?.(false);
+      state.tools.eraser?.setEnabled?.(false);
+      state.tools.select?.setEnabled?.(false);
+      state.tools.text?.setEnabled?.(false);
+      hideSnapPill();
+      if (typeof closeAidsMenu === 'function') closeAidsMenu();
+    }
+    if (state.geoController) state.geoController.onToolChanged(toolKey);
 
     if (togglePopover && wasActive) {
       if (state.openPopoverTool === toolKey) closeToolPopover();
@@ -5085,7 +5095,7 @@
       return false;
     }
     if (state.axesSnip?.armed || state.axesSnip?.dragging) return false;
-    if (['eraser', 'select', 'pan', 'laser', 'space', 'text'].includes(state.activeTool)) return false;
+    if (['eraser', 'select', 'pan', 'laser', 'space', 'text', 'geo'].includes(state.activeTool)) return false;
     if (String(state.activeTool || '').startsWith('pen-')) {
       const idx = Number(state.activeTool.slice(4));
       const cfg = state.penConfigs[idx];
@@ -10184,6 +10194,20 @@
     });
 
     state.editor = editor;
+    if (!state.geoController && window.WhiteboardGeoUI?.createGeoController) {
+      state.geoController = window.WhiteboardGeoUI.createGeoController({
+        getState: () => state,
+        getEditor: () => state.editor,
+        getCanvasHost: () => els.canvasHost,
+        showToast,
+        hideSnapPill,
+        hideLassoMagicBar,
+        closeToolPopover,
+        selectTool,
+      });
+      window.__wbGeo = state.geoController;
+    }
+    if (state.geoController) state.geoController.syncFromCanvas();
     selectTool(state.activeTool || 'pen-0');
     applyPalmRejection(state.palmReject);
     attachCoalescedPenPipeline(editor);
@@ -12875,6 +12899,7 @@
           : null,
         elements: serialized,
         parametric,
+        geo: state.geoController ? state.geoController.serializeNodesForSave() : [],
       };
     } catch (_) {
       return null;
@@ -12917,6 +12942,20 @@
         }
         const comp = jd.AbstractComponent.deserialize(raw);
         if (!comp) return false;
+        // js-draw 原生 deserialize 不还原 loadSaveData（安全 TODO），这里只回填可信数组形式的 svgAttrs 白名单字段，
+        // 以保留参数化图形 data-wb-shape 与几何画板 data-wb-geo / data-wb-geo-label 约束元数据
+        const rawSvgAttrs = raw.loadSaveData && Array.isArray(raw.loadSaveData.svgAttrs) ? raw.loadSaveData.svgAttrs : null;
+        if (rawSvgAttrs && typeof comp.getLoadSaveData === 'function') {
+          const store = comp.getLoadSaveData();
+          store.svgAttrs = [];
+          for (const pair of rawSvgAttrs) {
+            if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+              if (pair[0] === 'data-wb-shape' || pair[0] === 'data-wb-geo' || pair[0] === 'data-wb-geo-label') {
+                store.svgAttrs.push([pair[0], pair[1]]);
+              }
+            }
+          }
+        }
         components.push(comp);
         // Reuse the persisted scene on entry. Do not serialize every old stroke
         // again on the first frame of a large board.
@@ -15986,6 +16025,7 @@
         await loadBoardSvg(editor, boardData.svg);
         // #87 P0: 从保存的 SVG data-wb-shape 属性无损恢复参数化几何与圆内接多边形元数据
         restoreParametricShapesFromSvg(boardData.svg, editor);
+        if (state.geoController?.restoreFromSvg) state.geoController.restoreFromSvg(boardData.svg);
         // loadFrom 默认会把导出矩形居中缩放，恢复 1:1 顶部对齐视野并在当前可用舞台内自适应居中，避免被右侧伴学栏遮挡
         reframeBoardForStage({ mode: 'initial' });
         requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
@@ -15997,6 +16037,7 @@
     } finally {
       state.suppressCommandEvents = false;
     }
+    if (state.geoController) state.geoController.syncFromCanvas();
 
     wbPerf.setStrokeCount(Number(boardData.stroke_count || 0));
     wbPerf.mark('wb:strokes:hydrated');
@@ -17192,6 +17233,7 @@
     let stylusBarrelPrevTool = null;
     let rightClickDownPt = null;
     els.canvasHost.addEventListener('pointerdown', (evt) => {
+      if (state.activeTool === 'geo') return;
       state.lastPointerDownType = evt.pointerType || '';
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
@@ -17419,6 +17461,10 @@
       const downPt = rightClickDownPt;
       rightClickDownPt = null;
       evt.preventDefault();
+      if (state.activeTool === 'geo') {
+        hideSnapPill();
+        return;
+      }
       if (Date.now() < (state.suppressContextMenuUntil || 0)) {
         evt.stopPropagation();
         return;

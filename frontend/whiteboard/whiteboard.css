@@ -4555,3 +4555,131 @@ body {
 
 
 
+
+/* =========================== 原生几何画板工具条与叠加层 =========================== */
+.wb-geo-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.wb-canvas-host.wb-geo-mode-active .imageEditorRenderArea,
+.wb-canvas-host.wb-geo-mode-active .imageEditorRenderArea canvas,
+.imageEditorRenderArea.wb-geo-mode-active,
+.imageEditorRenderArea.wb-geo-mode-active canvas {
+  cursor: crosshair !important;
+}
+
+.wb-geo-bar {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(22, 27, 34, 0.11);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  z-index: 26;
+  user-select: none;
+  animation: wbPopIn 0.14s var(--wb-ease);
+}
+
+.wb-geo-brand {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f766e;
+}
+
+.wb-geo-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+
+.wb-geo-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wb-geo-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 5px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.wb-geo-btn:hover {
+  background: rgba(15, 118, 110, 0.09);
+  color: #0f766e;
+}
+
+.wb-geo-btn.is-active {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25);
+}
+
+.wb-geo-btn-minor {
+  color: #64748b;
+  font-weight: 500;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.wb-geo-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 0 3px;
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.35;
+}
+
+.wb-geo-status {
+  color: #0f766e;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 960px) {
+  .wb-geo-bar {
+    top: auto;
+    bottom: 64px;
+    padding: 5px 7px;
+    border-radius: 14px;
+  }
+  .wb-geo-btn {
+    font-size: 11px;
+    padding: 4px 7px;
+  }
+  .wb-geo-hint-row {
+    display: none;
+  }
+}
