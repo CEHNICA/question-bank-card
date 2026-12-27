@@ -278,6 +278,41 @@ class OfficialUpdateTests(SimpleTestCase):
         self.assertIn(app_update.INSTALLER_FALLBACK_URL, seen_urls)
         self.assertEqual((self.root / "TiYouJu-Setup-9.9.9.exe").read_bytes(), installer)
 
+    def test_proxy_ssl_eof_automatically_falls_back_to_direct_connection(self):
+        """系统代理握手触发 SSL EOF 断链时，版本检查、校验码与安装包应自动切换无代理直连并记住直连偏好。"""
+        import ssl
+        import urllib.error
+
+        installer = b"direct-bypassed-installer-bytes"
+        digest = hashlib.sha256(installer).hexdigest()
+        proxy_calls: list[str] = []
+        direct_calls: list[str] = []
+
+        def flaky_proxy(request, timeout):
+            proxy_calls.append(request.full_url)
+            raise urllib.error.URLError(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+
+        def good_direct(request, timeout):
+            direct_calls.append(request.full_url)
+            return _response_for(request.full_url, "9.9.9", installer, digest)
+
+        with (
+            patch.dict(app_update.os.environ, {"TEMP": str(self.root), "TMP": str(self.root)}),
+            patch.object(app_update, "_can_fallback_direct", return_value=True),
+            patch.object(app_update.urllib.request, "urlopen", side_effect=flaky_proxy),
+            patch.object(app_update, "_open_direct", side_effect=good_direct),
+        ):
+            result = app_update.install_latest()
+
+        self.assertEqual(result["version"], "9.9.9")
+        self.assertTrue(result["can_install"])
+        # 仅首次访问经代理失败后立刻切直连，后续校验码与安装包直接走直连，避免重复撞代理 EOF。
+        self.assertEqual(proxy_calls, [app_update.LATEST_URL])
+        self.assertIn(app_update.LATEST_URL, direct_calls)
+        self.assertIn(app_update.CHECKSUM_URL, direct_calls)
+        self.assertIn(app_update.INSTALLER_URL, direct_calls)
+        self.assertEqual((self.root / "TiYouJu-Setup-9.9.9.exe").read_bytes(), installer)
+
     def test_parallel_range_download_and_async_progress_endpoints(self):
         installer = bytes((i % 251) for i in range(150_000))
         digest = hashlib.sha256(installer).hexdigest()

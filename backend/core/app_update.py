@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -29,6 +31,11 @@ from django.http import HttpRequest, HttpResponseNotAllowed, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from .version import APP_VERSION
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 OFFICIAL_HOSTS = frozenset({"tiyouju.com", "www.tiyouju.com"})
 # 仅允许安装包二进制流经官网 302 跳转到受信任的官方加速直链域名；
@@ -140,19 +147,24 @@ def version_key(text: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-def _official_response(
-    url: str, timeout: float, headers: dict[str, str] | None = None, *, allowed_hosts: frozenset[str] = OFFICIAL_HOSTS
-):
-    initial = urllib.parse.urlparse(url)
-    if initial.scheme != "https" or (initial.hostname or "").lower() not in allowed_hosts:
-        if allowed_hosts == OFFICIAL_HOSTS:
-            raise _UntrustedRedirectError("更新地址不是 tiyouju.com。")
-        raise _UntrustedRedirectError("更新地址不是受信任的官方下载源。")
-    req_headers = {"User-Agent": "tiyouju-update", "Accept": "*/*"}
-    if headers:
-        req_headers.update(headers)
-    request = urllib.request.Request(url, headers=req_headers)
-    response = urllib.request.urlopen(request, timeout=timeout)
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """判断是否为可重试的瞬时网络/代理握手异常（含 Clash/Mihomo 常见 SSL EOF 断链）。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in {408, 429} or exc.code >= 500
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException))
+
+
+def _can_fallback_direct() -> bool:
+    """仅在真实运行时（未被单测替换 urlopen）且存在系统代理时启用无代理直连兜底。"""
+    return urllib.request.urlopen is _DEFAULT_URLOPEN and bool(urllib.request.getproxies())
+
+
+def _open_direct(request: urllib.request.Request, timeout: float):
+    """绕过系统代理直连官网或官方国内高速 CDN。"""
+    return _DIRECT_OPENER.open(request, timeout=timeout)
+
+
+def _validate_response_host(response, allowed_hosts: frozenset[str]):
     final = urllib.parse.urlparse(response.geturl())
     if final.scheme != "https" or (final.hostname or "").lower() not in allowed_hosts:
         response.close()
@@ -162,12 +174,107 @@ def _official_response(
     return response
 
 
-def _read_official(url: str, timeout: float, limit: int) -> bytes:
-    with _official_response(url, timeout) as response:
-        body = response.read(limit + 1)
-    if len(body) > limit:
-        raise UpdateError("官网返回的内容太长。")
-    return body
+def _official_response(
+    url: str,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+    *,
+    allowed_hosts: frozenset[str] = OFFICIAL_HOSTS,
+    retries: int = 1,
+    check_cancel: bool = False,
+    prefer_direct_ref: list[bool] | None = None,
+):
+    initial = urllib.parse.urlparse(url)
+    if initial.scheme != "https" or (initial.hostname or "").lower() not in allowed_hosts:
+        if allowed_hosts == OFFICIAL_HOSTS:
+            raise _UntrustedRedirectError("更新地址不是 tiyouju.com。")
+        raise _UntrustedRedirectError("更新地址不是受信任的官方下载源。")
+    req_headers = {"User-Agent": "tiyouju-update", "Accept": "*/*"}
+    if headers:
+        req_headers.update(headers)
+    attempts = max(1, int(retries))
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        if check_cancel:
+            _check_download_cancelled()
+        request = urllib.request.Request(url, headers=req_headers)
+        allow_direct = _can_fallback_direct()
+        try_direct_first = bool(allow_direct and prefer_direct_ref and prefer_direct_ref[0])
+        try:
+            if try_direct_first:
+                response = _open_direct(request, timeout)
+            else:
+                response = urllib.request.urlopen(request, timeout=timeout)
+            return _validate_response_host(response, allowed_hosts)
+        except UpdateError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if _is_transient_network_error(exc) and allow_direct:
+                # 系统代理在 TLS 握手或传输中偶发 SSL EOF / 断链时，立即切无代理直连兜底；
+                # 若本次已优先直连失败，则再反向试一次默认通道。
+                try:
+                    if check_cancel:
+                        _check_download_cancelled()
+                    alt_req = urllib.request.Request(url, headers=req_headers)
+                    alt_resp = (
+                        urllib.request.urlopen(alt_req, timeout=timeout)
+                        if try_direct_first
+                        else _open_direct(alt_req, timeout)
+                    )
+                    validated = _validate_response_host(alt_resp, allowed_hosts)
+                    if not try_direct_first:
+                        if prefer_direct_ref is not None:
+                            prefer_direct_ref[0] = True
+                        logger.info(
+                            "Update request to %s hit transient proxy error (%s); succeeded via direct connection",
+                            url,
+                            exc,
+                        )
+                    return validated
+                except UpdateError:
+                    raise
+                except Exception as alt_exc:
+                    last_exc = alt_exc
+            if not _is_transient_network_error(exc) or attempt + 1 >= attempts:
+                raise
+            delay = min(1.5, 0.35 * (attempt + 1))
+            if check_cancel:
+                _CANCEL_DOWNLOAD.wait(delay)
+            else:
+                time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _read_official(
+    url: str, timeout: float, limit: int, *, check_cancel: bool = False, prefer_direct_ref: list[bool] | None = None
+) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        if check_cancel:
+            _check_download_cancelled()
+        try:
+            with _official_response(
+                url, timeout, retries=1, check_cancel=check_cancel, prefer_direct_ref=prefer_direct_ref
+            ) as response:
+                body = response.read(limit + 1)
+            if len(body) > limit:
+                raise UpdateError("官网返回的内容太长。")
+            return body
+        except UpdateError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if not _is_transient_network_error(exc) or attempt >= 2:
+                raise
+            delay = min(1.5, 0.35 * (attempt + 1))
+            if check_cancel:
+                _CANCEL_DOWNLOAD.wait(delay)
+            else:
+                time.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
 
 
 def _safe_release_url(raw: object) -> str:
@@ -183,10 +290,19 @@ def _safe_release_url(raw: object) -> str:
     return text
 
 
-def describe_latest() -> dict:
+def describe_latest(*, prefer_direct_ref: list[bool] | None = None) -> dict:
     try:
-        payload = json.loads(_read_official(LATEST_URL, 20, 100_000).decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
+        payload = json.loads(
+            _read_official(LATEST_URL, 20, 100_000, prefer_direct_ref=prefer_direct_ref).decode("utf-8")
+        )
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        http.client.HTTPException,
+        json.JSONDecodeError,
+        UnicodeError,
+    ) as exc:
         raise UpdateError("连不上 tiyouju.com，稍后再试。") from exc
     if not isinstance(payload, dict):
         raise UpdateError("官网没有给出版本信息。")
@@ -373,11 +489,23 @@ def _header_value(headers, name: str) -> str:
 
 
 def _download_installer_once(
-    source_url: str, part_path: Path, expected_checksum: str, *, has_fallback: bool, state: dict[str, str]
+    source_url: str,
+    part_path: Path,
+    expected_checksum: str,
+    *,
+    has_fallback: bool,
+    state: dict[str, str],
+    prefer_direct_ref: list[bool] | None = None,
 ) -> None:
     _check_download_cancelled()
     with _official_response(
-        source_url, 30, headers={"Range": f"bytes=0-{_DOWNLOAD_CHUNK_BYTES - 1}"}, allowed_hosts=INSTALLER_ALLOWED_HOSTS
+        source_url,
+        30,
+        headers={"Range": f"bytes=0-{_DOWNLOAD_CHUNK_BYTES - 1}"},
+        allowed_hosts=INSTALLER_ALLOWED_HOSTS,
+        retries=3,
+        check_cancel=True,
+        prefer_direct_ref=prefer_direct_ref,
     ) as first_resp:
         resolved_url = str(first_resp.geturl() or source_url)
         resolved_host = (urllib.parse.urlparse(resolved_url).hostname or "").lower()
@@ -443,6 +571,9 @@ def _download_installer_once(
                             30,
                             headers={"Range": f"bytes={start}-{end}"},
                             allowed_hosts=INSTALLER_ALLOWED_HOSTS,
+                            retries=1,
+                            check_cancel=True,
+                            prefer_direct_ref=prefer_direct_ref,
                         ) as chunk_resp:
                             if getattr(chunk_resp, "status", 200) != 206:
                                 raise OSError("服务器未按分段返回数据")
@@ -526,14 +657,22 @@ def _download_installer_once(
         raise UpdateError("安装包校验没通过，没有安装。")
 
 
-def _download_installer(part_path: Path, expected_checksum: str) -> None:
+def _download_installer(
+    part_path: Path, expected_checksum: str, *, prefer_direct_ref: list[bool] | None = None
+) -> None:
     _check_download_cancelled()
     part_path.parent.mkdir(parents=True, exist_ok=True)
     has_fallback = bool(INSTALLER_FALLBACK_URL and INSTALLER_FALLBACK_URL != INSTALLER_URL)
+    direct_ref = prefer_direct_ref if prefer_direct_ref is not None else [False]
     first_state = {"resolved_host": ""}
     try:
         _download_installer_once(
-            INSTALLER_URL, part_path, expected_checksum, has_fallback=has_fallback, state=first_state
+            INSTALLER_URL,
+            part_path,
+            expected_checksum,
+            has_fallback=has_fallback,
+            state=first_state,
+            prefer_direct_ref=direct_ref,
         )
         return
     except (DownloadCancelled, _UntrustedRedirectError):
@@ -557,7 +696,12 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
     fallback_state = {"resolved_host": ""}
     try:
         _download_installer_once(
-            INSTALLER_FALLBACK_URL, part_path, expected_checksum, has_fallback=False, state=fallback_state
+            INSTALLER_FALLBACK_URL,
+            part_path,
+            expected_checksum,
+            has_fallback=False,
+            state=fallback_state,
+            prefer_direct_ref=direct_ref,
         )
     except (DownloadCancelled, UpdateError):
         raise
@@ -635,12 +779,21 @@ def install_latest(*, lock_owned: bool = False) -> dict:
         _READY_INSTALLER = None
         if not lock_owned:
             _reset_progress(stage_label="正在向官网确认版本与校验信息…")
-        info = describe_latest()
+        prefer_direct_ref = [False]
+        info = describe_latest(prefer_direct_ref=prefer_direct_ref)
         _check_download_cancelled()
         if not info["update_available"]:
             raise UpdateError(f"已经是官网最新版本 {info['current']}。")
         _set_progress(version=info["latest"], stage_label="正在获取官网安装包校验码…")
-        checksums = _checksum_for_installer(_read_official(CHECKSUM_URL, 20, 100_000).decode("utf-8", "replace"))
+        try:
+            checksum_raw = _read_official(
+                CHECKSUM_URL, 20, 100_000, check_cancel=True, prefer_direct_ref=prefer_direct_ref
+            ).decode("utf-8", "replace")
+        except UpdateError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise UpdateError("获取官网校验码超时或连接中断，请检查网络后重试。") from exc
+        checksums = _checksum_for_installer(checksum_raw)
         _check_download_cancelled()
         temp_dir = Path(os.environ.get("TEMP") or os.environ.get("TMP") or ".")
         destination = temp_dir / f"TiYouJu-Setup-{info['latest']}.exe"
@@ -660,7 +813,7 @@ def install_latest(*, lock_owned: bool = False) -> dict:
             else:
                 destination.unlink(missing_ok=True)
         if not reused_cached:
-            _download_installer(part_path, checksums)
+            _download_installer(part_path, checksums, prefer_direct_ref=prefer_direct_ref)
             _check_download_cancelled()
             os.replace(part_path, destination)
             part_path = None
@@ -682,6 +835,7 @@ def install_latest(*, lock_owned: bool = False) -> dict:
         if _CANCEL_DOWNLOAD.is_set() and not _INSTALLING:
             _set_progress(status="cancelled", stage_label="下载已取消，未启动安装。", error="")
             return {"ok": True, "cancelled": True}
+        logger.warning("In-app update failed unexpectedly: %s", exc, exc_info=True)
         _set_progress(status="failed", stage_label="更新未完成", error="下载安装过程中出现错误，请重试。")
         raise UpdateError("下载安装过程中出现错误，请重试。") from exc
     finally:
