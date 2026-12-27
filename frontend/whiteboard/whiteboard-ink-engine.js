@@ -6208,6 +6208,12 @@
       }
     }
     if (shape.open) out.open = true;
+    if (Number.isFinite(Number(shape.equationLabelDx)) && Number(shape.equationLabelDx) !== 0) {
+      out.eqLabelDx = Math.round(Number(shape.equationLabelDx) * 10) / 10;
+    }
+    if (Number.isFinite(Number(shape.equationLabelDy)) && Number(shape.equationLabelDy) !== 0) {
+      out.eqLabelDy = Math.round(Number(shape.equationLabelDy) * 10) / 10;
+    }
     if (shape.origin) {
       out.origin = [r2(shape.origin.x), r2(shape.origin.y)];
       out.minX = r2(shape.minX);
@@ -6332,6 +6338,10 @@
           .map((seg) => seg.map((p) => ({ x: Number(p[0]), y: Number(p[1]) })));
       }
       if (data.open) shape.open = true;
+      if (Number.isFinite(Number(data.eqLabelDx))) shape.equationLabelDx = Number(data.eqLabelDx);
+      else if (Number.isFinite(Number(data.equationLabelDx))) shape.equationLabelDx = Number(data.equationLabelDx);
+      if (Number.isFinite(Number(data.eqLabelDy))) shape.equationLabelDy = Number(data.eqLabelDy);
+      else if (Number.isFinite(Number(data.equationLabelDy))) shape.equationLabelDy = Number(data.equationLabelDy);
       if (Array.isArray(data.origin) && data.origin.length === 2) {
         shape.origin = { x: Number(data.origin[0]), y: Number(data.origin[1]) };
         shape.minX = Number(data.minX);
@@ -7421,28 +7431,472 @@
     };
   }
 
+
+
+  function extractDataWbShapeFromLoadSaveData(loadSaveData) {
+    if (!loadSaveData || typeof loadSaveData !== 'object') return '';
+    const attrs = loadSaveData.svgAttrs;
+    if (!Array.isArray(attrs)) return '';
+    for (let i = attrs.length - 1; i >= 0; i -= 1) {
+      const pair = attrs[i];
+      if (Array.isArray(pair) && pair[0] === 'data-wb-shape' && pair[1]) return String(pair[1]);
+    }
+    return '';
+  }
+
+  function decodeXmlEntities(str) {
+    return String(str || '')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  function extractDataWbShapeFromSvgMarkup(markup) {
+    if (!markup || typeof markup !== 'string') return '';
+    const m = markup.match(/data-wb-shape="([^"]*)"/);
+    if (m) return decodeXmlEntities(m[1]);
+    const m2 = markup.match(/data-wb-shape='([^']*)'/);
+    return m2 ? decodeXmlEntities(m2[1]) : '';
+  }
+
+  function rectsOverlapArea(a, b) {
+    const x0 = Math.max(a.x, b.x);
+    const x1 = Math.min(a.x + a.w, b.x + b.w);
+    const y0 = Math.max(a.y, b.y);
+    const y1 = Math.min(a.y + a.h, b.y + b.h);
+    if (x1 <= x0 || y1 <= y0) return 0;
+    return (x1 - x0) * (y1 - y0);
+  }
+
+  function clampLabelRectToBounds(x, y, w, h, bounds) {
+    if (!bounds) return { x, y, w, h };
+    const minX = Number.isFinite(bounds.minX) ? bounds.minX : 8;
+    const minY = Number.isFinite(bounds.minY) ? bounds.minY : 8;
+    const maxX = Math.max(minX, Number.isFinite(bounds.maxX) ? bounds.maxX : (minX + w)) - w;
+    const maxY = Math.max(minY, Number.isFinite(bounds.maxY) ? bounds.maxY : (minY + h)) - h;
+    return { x: Math.min(maxX, Math.max(minX, x)), y: Math.min(maxY, Math.max(minY, y)), w, h };
+  }
+
+  /**
+   * 选择方程标签框位置：用户拖过则尊重 userOffset；否则在候选位中挑遮挡最小、最靠近默认锚点的位置。
+   */
+  function chooseEquationLabelRect(anchorOut, tw, th, bounds, obstacles = [], userOffset = null) {
+    const s = Number(bounds?.scale) || 1;
+    const baseX = anchorOut.x - tw / 2;
+    const baseY = anchorOut.y - th;
+    const hasUserOffset = userOffset && (Math.abs(Number(userOffset.dx) || 0) > 0.001 || Math.abs(Number(userOffset.dy) || 0) > 0.001);
+    if (hasUserOffset) {
+      const baseClamped = clampLabelRectToBounds(baseX, baseY, tw, th, bounds);
+      return clampLabelRectToBounds(baseClamped.x + Number(userOffset.dx || 0), baseClamped.y + Number(userOffset.dy || 0), tw, th, bounds);
+    }
+    const off = (dx, dy) => ({ x: baseX + dx, y: baseY + dy });
+    const candidates = [
+      off(0, 0),
+      off(tw * 0.3, 0),
+      off(-tw * 0.3, 0),
+      off(tw * 0.55 + 16 * s, th * 0.5),
+      off(-tw * 0.55 - 16 * s, th * 0.5),
+      off(0, th + 14 * s),
+      off(tw * 0.45, -th - 8 * s),
+      off(-tw - 14 * s, -th - 8 * s),
+    ];
+    let best = null;
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      const clamped = clampLabelRectToBounds(c.x, c.y, tw, th, bounds);
+      // 被 clamp 拉回也要算惩罚，鼓励优先选不压到边界外内容的原位置
+      const pushBack = Math.hypot(clamped.x - c.x, clamped.y - c.y);
+      let overlap = 0;
+      for (const ob of obstacles) overlap += rectsOverlapArea(clamped, ob);
+      const distFromBase = Math.hypot(clamped.x - baseX, clamped.y - baseY);
+      const score = overlap * 1000 + pushBack * pushBack * 6 + distFromBase * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        best = clamped;
+      }
+    }
+    return best || clampLabelRectToBounds(baseX, baseY, tw, th, bounds);
+  }
+
+  /**
+   * 计算所有「持久教学标注」的绘制图元（轴刻度数字、x/y/O、落点标签、圆锥曲线方程标签）。
+   * 纯函数、不含任何瞬时交互层（激光轨迹、聚光灯、悬停提示、橡皮筋预览），屏幕与导出/回放共用。
+   */
+  function computeBoardAnnotationPrimitives({
+    axes = [],
+    conics = [],
+    bounds = { minX: 8, minY: 8, maxX: 1000, maxY: 700 },
+    fontScale = 1,
+    toOut = (p) => p,
+    formatTickNumber = null,
+    formatPointLabel = null,
+    measurePlainText = null,
+    rasterSizeOfLatex = null,
+    fitToBounds = true,
+    visibleBounds = null,
+  } = {}) {
+    const primitives = [];
+    const s = Math.max(0.3, Number(fontScale) || 1);
+    const obstacles = [];
+    const fmtTick = typeof formatTickNumber === 'function'
+      ? formatTickNumber
+      : (val) => String(Math.round(val * 100) / 100);
+    const fmtPt = typeof formatPointLabel === 'function'
+      ? formatPointLabel
+      : (pt) => (pt.label || '') + '(' + pt.gx + ', ' + pt.gy + ')';
+
+    for (const item of axes) {
+      const sh = item?.shape;
+      if (!sh || sh.kind !== 'axes' || !sh.origin) continue;
+      const oOut = toOut(sh.origin);
+      const xEndOut = toOut({ x: sh.maxX, y: sh.origin.y });
+      const yEndOut = toOut({ x: sh.origin.x, y: sh.minY });
+      const xMinOut = toOut({ x: sh.minX, y: sh.origin.y });
+      const yMaxOut = toOut({ x: sh.origin.x, y: sh.maxY });
+      const unitPx = getAxesUnitPx(sh);
+      const unitOut = Math.hypot(xEndOut.x - oOut.x, xEndOut.y - oOut.y);
+      const unitScreen = unitOut;
+
+      // 轴线条与刻度数字占用带作为方程标签的避障区（不覆盖坐标轴线、箭头和 y/x 标号）
+      const bandY = {
+        x: oOut.x - 22 * s,
+        y: Math.min(oOut.y, yEndOut.y, yMaxOut.y) - 28 * s,
+        w: 44 * s,
+        h: Math.abs(yMaxOut.y - yEndOut.y) + 52 * s,
+      };
+      const bandX = {
+        x: Math.min(oOut.x, xMinOut.x, xEndOut.x) - 24 * s,
+        y: oOut.y - 14 * s,
+        w: Math.abs(xEndOut.x - xMinOut.x) + 48 * s,
+        h: 40 * s,
+      };
+      obstacles.push(bandY, bandX);
+
+      if (sh.showNumbers === false) continue;
+      const px = (n) => Math.max(1, n * s);
+      primitives.push({ type: 'text', x: xEndOut.x - 4 * s, y: xEndOut.y + 13 * s, text: 'x', font: 'italic 600 ' + px(13).toFixed(1) + 'px "Cambria Math", "Times New Roman", serif', align: 'center', color: '#1e293b', halo: true });
+      primitives.push({ type: 'text', x: yEndOut.x + 12 * s, y: yEndOut.y + 4 * s, text: 'y', font: 'italic 600 ' + px(13).toFixed(1) + 'px "Cambria Math", "Times New Roman", serif', align: 'center', color: '#1e293b', halo: true });
+      primitives.push({ type: 'text', x: oOut.x - 10 * s, y: oOut.y + 12 * s, text: 'O', font: 'italic 600 ' + px(12).toFixed(1) + 'px "Cambria Math", "Times New Roman", serif', align: 'center', color: '#334155', halo: true });
+
+      if (unitScreen >= 14) {
+        const isPi = sh.scaleMode === 'pi';
+        const xStride = isPi ? (unitScreen >= 40 ? 1 : 2) : (unitScreen >= 28 ? 1 : (unitScreen >= 18 ? 2 : 5));
+        const yStride = unitScreen >= 26 ? 1 : (unitScreen >= 17 ? 2 : 5);
+        const numFont = '500 ' + px(10.5).toFixed(1) + 'px ui-sans-serif, system-ui, sans-serif';
+        const xUnitVal = getAxesXUnitValue(sh);
+        const yUnitVal = getAxesYUnitValue(sh);
+        const headC = Math.max(9, Math.min(16, Math.min(sh.maxX - sh.minX, sh.maxY - sh.minY) * 0.08));
+        for (let k = 1; sh.origin.x + k * unitPx < sh.maxX - headC * 1.4; k += 1) {
+          if (k % xStride !== 0) continue;
+          const sp = toOut({ x: sh.origin.x + k * unitPx, y: sh.origin.y });
+          primitives.push({ type: 'text', x: sp.x, y: sp.y + 13 * s, text: fmtTick(k * xUnitVal, isPi ? 'pi' : 'numeric'), font: numFont, align: 'center', color: '#475569', halo: true });
+        }
+        for (let k = 1; sh.origin.x - k * unitPx > sh.minX + 10; k += 1) {
+          if (k % xStride !== 0) continue;
+          const sp = toOut({ x: sh.origin.x - k * unitPx, y: sh.origin.y });
+          primitives.push({ type: 'text', x: sp.x, y: sp.y + 13 * s, text: fmtTick(-k * xUnitVal, isPi ? 'pi' : 'numeric'), font: numFont, align: 'center', color: '#475569', halo: true });
+        }
+        for (let k = 1; sh.origin.y - k * unitPx > sh.minY + headC * 1.4; k += 1) {
+          if (k % yStride !== 0) continue;
+          const sp = toOut({ x: sh.origin.x, y: sh.origin.y - k * unitPx });
+          primitives.push({ type: 'text', x: sp.x - 10 * s, y: sp.y, text: fmtTick(k * yUnitVal, 'numeric'), font: numFont, align: 'right', color: '#475569', halo: true });
+        }
+        for (let k = 1; sh.origin.y + k * unitPx < sh.maxY - 10; k += 1) {
+          if (k % yStride !== 0) continue;
+          const sp = toOut({ x: sh.origin.x, y: sh.origin.y + k * unitPx });
+          primitives.push({ type: 'text', x: sp.x - 10 * s, y: sp.y, text: fmtTick(-k * yUnitVal, 'numeric'), font: numFont, align: 'right', color: '#475569', halo: true });
+        }
+      }
+
+      const pts = Array.isArray(sh.points) ? sh.points : [];
+      for (const pt of pts) {
+        if (!pt || !Number.isFinite(pt.gx) || !Number.isFinite(pt.gy)) continue;
+        const cp = axesMathToCanvas(sh, pt.gx, pt.gy);
+        const sp = toOut(cp);
+        primitives.push({
+          type: 'text',
+          x: sp.x + 8 * s,
+          y: sp.y - 11 * s,
+          text: fmtPt(pt, sh),
+          font: '600 ' + px(11.5).toFixed(1) + 'px ui-sans-serif, system-ui, sans-serif',
+          align: 'left',
+          color: '#0f172a',
+          halo: true,
+        });
+      }
+    }
+
+    // 方程标签按稳定顺序（key 字典序）排布，避免相邻帧互相抢位闪烁
+    const sortedConics = conics.slice().sort((a, b) => String(a.key || '').localeCompare(String(b.key || '')));
+    for (const item of sortedConics) {
+      const infoEq = item?.info;
+      if (!infoEq || !infoEq.linkedToAxes || !infoEq.latex) continue;
+      const anchorC = computeConicEquationAnchorCanvas(item.shape);
+      if (!anchorC) continue;
+      const anchorOut = toOut(anchorC);
+      const raster = typeof rasterSizeOfLatex === 'function' ? rasterSizeOfLatex(infoEq.latex) : null;
+      const padX = 8 * s, padY = 5 * s;
+      let tw, th;
+      if (raster && raster.cssW > 0 && raster.cssH > 0) {
+        tw = raster.cssW * s + padX * 2;
+        th = raster.cssH * s + padY * 2;
+      } else {
+        const measured = typeof measurePlainText === 'function' ? measurePlainText(infoEq.plainText) : 0;
+        tw = (measured > 0 ? measured : String(infoEq.plainText).length * 7.4) + padX * 2 + 2 * s;
+        th = 26 * s;
+      }
+      const defaultClamped = clampLabelRectToBounds(anchorOut.x - tw / 2, anchorOut.y - th, tw, th, fitToBounds ? bounds : null);
+      const userOff = item.previewOffset || item.userOffset || null;
+      const rect = fitToBounds
+        ? chooseEquationLabelRect(anchorOut, tw, th, { ...bounds, scale: s }, obstacles, userOff)
+        : chooseEquationLabelRect(anchorOut, tw, th, null, obstacles, userOff);
+      if (!fitToBounds && visibleBounds) {
+        const inter = rectsOverlapArea(rect, { x: visibleBounds.minX, y: visibleBounds.minY, w: visibleBounds.maxX - visibleBounds.minX, h: visibleBounds.maxY - visibleBounds.minY });
+        if (!(inter >= rect.w * rect.h * 0.12)) continue;
+      }
+      obstacles.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+      primitives.push({
+        type: 'label',
+        key: String(item.key || ''),
+        x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        defaultX: defaultClamped.x, defaultY: defaultClamped.y,
+        padX, padY,
+        fontScale: s,
+        latex: infoEq.latex,
+        plainText: infoEq.plainText,
+        activeDrag: Boolean(item.activeDrag),
+      });
+    }
+    return primitives;
+  }
+
+  function computeConicEquationAnchorCanvas(evalSh) {
+    if (!evalSh) return null;
+    if (evalSh.kind === 'hyperbola') {
+      const tm = Math.min(Number(evalSh.tMax) || 1.2, 1.05);
+      const topOffset = evalSh.b * Math.sinh(tm);
+      const rightOffset = evalSh.a * Math.cosh(tm) * 0.5;
+      const lx = rightOffset, ly = -(topOffset + 12);
+      const rot = Number(evalSh.rotation) || 0;
+      return { x: evalSh.cx + lx * Math.cos(rot) - ly * Math.sin(rot), y: evalSh.cy + lx * Math.sin(rot) + ly * Math.cos(rot) };
+    }
+    if (evalSh.kind === 'parabola' && evalSh.vertex) {
+      const uMax = Number(evalSh.uMax) || 60;
+      const pL = parabolaPointAt(evalSh, -uMax);
+      const pR = parabolaPointAt(evalSh, uMax);
+      const minY = Math.min(evalSh.vertex.y, pL.y, pR.y);
+      const maxX = Math.max(evalSh.vertex.x, pL.x, pR.x);
+      const minX = Math.min(evalSh.vertex.x, pL.x, pR.x);
+      return { x: minX + (maxX - minX) * 0.72, y: minY - 12 };
+    }
+    if (evalSh.kind === 'circle') {
+      const rr = Number(evalSh.r) || Number(evalSh.rx) || 40;
+      return { x: evalSh.cx + rr * 0.65, y: evalSh.cy - rr * 0.85 - 10 };
+    }
+    if (evalSh.kind === 'ellipse') {
+      const rx = Number(evalSh.rx) || 50, ry = Number(evalSh.ry) || 35;
+      const lx = rx * 0.65, ly = -(ry * 0.88 + 10);
+      const rot = Number(evalSh.rotation) || 0;
+      return { x: evalSh.cx + lx * Math.cos(rot) - ly * Math.sin(rot), y: evalSh.cy + lx * Math.sin(rot) + ly * Math.cos(rot) };
+    }
+    return null;
+  }
+
   function formatCleanParam(v, digits = 2) {
-    if (!Number.isFinite(v)) return '0';
-    if (Math.abs(v) < 1e-3) return '0';
-    const pow = Math.pow(10, digits);
-    const rounded = Math.round(v * pow) / pow;
-    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+    if (!Number.isFinite(Number(v))) return '0';
+    const factor = 10 ** digits;
+    const rounded = Math.round(Number(v) * factor) / factor;
+    return Object.is(rounded, -0) ? '0' : String(rounded);
   }
 
-  function formatShiftedVarLatex(varName, shift, squared = true) {
-    const s = Math.abs(shift) < 0.04 ? 0 : Math.round(shift * 100) / 100;
-    const exp = squared ? '^2' : '';
-    if (s === 0) return `${varName}${exp}`;
-    if (s > 0) return `(${varName} - ${formatCleanParam(s)})${exp}`;
-    return `(${varName} + ${formatCleanParam(Math.abs(s))})${exp}`;
+  function gcdInt(a, b) {
+    let x = Math.abs(Math.round(a));
+    let y = Math.abs(Math.round(b));
+    while (y !== 0) {
+      const t = x % y;
+      x = y;
+      y = t;
+    }
+    return x || 1;
   }
 
-  function formatShiftedVarPlain(varName, shift, squared = true) {
-    const s = Math.abs(shift) < 0.04 ? 0 : Math.round(shift * 100) / 100;
-    const exp = squared ? '²' : '';
-    if (s === 0) return `${varName}${exp}`;
-    if (s > 0) return `(${varName}-${formatCleanParam(s)})${exp}`;
-    return `(${varName}+${formatCleanParam(Math.abs(s))})${exp}`;
+  // 优先给出简单分数（分母 <= 16 且误差 < 1e-5），否则保留至多 3 位小数
+  function simpleFractionOf(v, maxDen = 16) {
+    if (!Number.isFinite(v)) return null;
+    const r = Math.round(v * 1000) / 1000;
+    if (Math.abs(v - r) > 1e-6) return null;
+    if (Number.isInteger(r)) return null;
+    for (let d = 2; d <= maxDen; d += 1) {
+      const m = Math.round(r * d);
+      if (m === 0) return null;
+      if (Math.abs(m / d - v) < 1e-5) {
+        const g = gcdInt(m, d);
+        const num = m / g;
+        const den = d / g;
+        if (den <= maxDen && den >= 2) return { num, den };
+      }
+    }
+    return null;
+  }
+
+  function formatLatexNum(v) {
+    if (!Number.isFinite(Number(v))) return '0';
+    const num = Number(v);
+    if (Math.abs(num) < 1e-9) return '0';
+    const r3 = Math.round(num * 1000) / 1000;
+    if (Math.abs(num - r3) > 1e-5) {
+      const fr = simpleFractionOf(num, 16);
+      if (fr) return fr.den === 1 ? String(fr.num) : '\\frac{' + fr.num + '}{' + fr.den + '}';
+    }
+    const fr = simpleFractionOf(num, 16);
+    if (fr) return '\\frac{' + fr.num + '}{' + fr.den + '}';
+    return formatCleanParam(num, 3);
+  }
+
+  function cleanSquareVal(v) {
+    const r = Math.round(v);
+    return Math.abs(v - r) <= 1e-10 * Math.max(1, Math.abs(v)) ? r : v;
+  }
+
+  function formatDenomLatex(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return '1';
+    if (Math.abs(num) < 1e-4) return formatLatexNum(num);
+    return formatCleanParam(num, 4);
+  }
+
+  function formatDenomPlain(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return '1';
+    return formatCleanParam(num, 4);
+  }
+
+  function formatPlainMathNum(v) {
+    if (!Number.isFinite(Number(v))) return '0';
+    const num = Number(v);
+    if (Math.abs(num) < 1e-9) return '0';
+    const fr = simpleFractionOf(num, 16);
+    if (fr) return fr.num + '/' + fr.den;
+    return formatCleanParam(num, 3);
+  }
+
+  // 不带括号的移位变量核：h=0 返回 x，否则返回 x - 1 形式（负号合并）
+  function shiftCorePlain(varName, h) {
+    const s = Number(h) || 0;
+    if (Math.abs(s) < 1e-4) return varName;
+    return s > 0 ? (varName + ' - ' + formatPlainMathNum(s)) : (varName + ' + ' + formatPlainMathNum(Math.abs(s)));
+  }
+
+  function shiftCoreLatex(varName, h) {
+    const s = Number(h) || 0;
+    if (Math.abs(s) < 1e-4) return varName;
+    return s > 0 ? (varName + ' - ' + formatLatexNum(s)) : (varName + ' + ' + formatLatexNum(Math.abs(s)));
+  }
+
+  function shiftParenPlain(varName, h) {
+    const s = Number(h) || 0;
+    if (Math.abs(s) < 1e-4) return varName;
+    return '(' + shiftCorePlain(varName, s) + ')';
+  }
+
+  function shiftParenLatex(varName, h) {
+    const s = Number(h) || 0;
+    if (Math.abs(s) < 1e-4) return varName;
+    return '(' + shiftCoreLatex(varName, s) + ')';
+  }
+
+  function shiftSqPlain(varName, h) {
+    return shiftParenPlain(varName, h) + '^2';
+  }
+
+  function shiftSqLatex(varName, h) {
+    return shiftParenLatex(varName, h) + '^2';
+  }
+
+  // 把线性系数乘变量写成干净形式（系数为 ±1 时省略 1）
+  function coeffTimesPlain(coeff, varExpr) {
+    const c = Number(coeff) || 0;
+    if (Math.abs(c - 1) < 1e-6) return varExpr;
+    if (Math.abs(c + 1) < 1e-6) return '-' + varExpr;
+    return formatPlainMathNum(c) + '*' + varExpr;
+  }
+
+  function coeffTimesLatex(coeff, varExpr) {
+    const c = Number(coeff) || 0;
+    if (Math.abs(c - 1) < 1e-6) return varExpr;
+    if (Math.abs(c + 1) < 1e-6) return '-' + varExpr;
+    return formatLatexNum(c) + varExpr;
+  }
+
+  // 拼接加减项（terms: [{ coef, tex, plain, forceFrac? }]，省略绝对值过小的零项）
+  function joinPolynomialTerms(terms, scale = null) {
+    const refScale = scale || Math.max(1e-9, ...terms.map((t) => Math.abs(t.coef)));
+    const active = terms.filter((t) => Math.abs(t.coef) > Math.max(1e-4 * refScale, 1e-9));
+    if (!active.length) return { latex: '0', plain: '0' };
+    let latex = '';
+    let plain = '';
+    active.forEach((t, idx) => {
+      const neg = t.coef < 0;
+      const posT = { coef: Math.abs(t.coef) };
+      const tLatex = t.buildLatex(posT.coef);
+      const tPlain = t.buildPlain(posT.coef);
+      if (idx === 0) {
+        latex = (neg ? '-' : '') + tLatex;
+        plain = (neg ? '-' : '') + tPlain;
+      } else {
+        latex += (neg ? ' - ' : ' + ') + tLatex;
+        plain += (neg ? ' - ' : ' + ') + tPlain;
+      }
+    });
+    return { latex, plain };
+  }
+
+  function buildGeneralEquationStrings(model) {
+    const { A, B, C, D, E, F } = model;
+    // 纯交叉项等轴形式：(x-h)(y-k) = K（已由 rect-xy 类型覆盖）；此处为一般式
+    const x2 = 'x^2', y2 = 'y^2', xy = 'xy';
+    const terms = [
+      { coef: A, buildLatex: (c) => coeffTimesLatex(c, x2), buildPlain: (c) => coeffTimesPlain(c, 'x^2') },
+      { coef: B, buildLatex: (c) => coeffTimesLatex(c, xy), buildPlain: (c) => coeffTimesPlain(c, 'x*y') },
+      { coef: C, buildLatex: (c) => coeffTimesLatex(c, y2), buildPlain: (c) => coeffTimesPlain(c, 'y^2') },
+      { coef: D, buildLatex: (c) => coeffTimesLatex(c, 'x'), buildPlain: (c) => coeffTimesPlain(c, 'x') },
+      { coef: E, buildLatex: (c) => coeffTimesLatex(c, 'y'), buildPlain: (c) => coeffTimesPlain(c, 'y') },
+      { coef: F, buildLatex: (c) => formatLatexNum(c), buildPlain: (c) => formatPlainMathNum(c) },
+    ];
+    // 常数项不乘 1 的省略规则由 buildLatex 内部已处理；对纯数字项需直接给数值
+    terms[5].buildLatex = (c) => formatLatexNum(c);
+    terms[5].buildPlain = (c) => formatPlainMathNum(c);
+    const joined = joinPolynomialTerms(terms);
+    return { latex: joined.latex + ' = 0', plain: joined.plain + ' = 0' };
+  }
+
+  /**
+   * 计算方程残差：曲线上点的 (x, y) 代入结果应接近 0（eqModel 存精确数值，与显示字符串同源）
+   */
+  function evaluateConicEquation(model, x, y) {
+    if (!model) return NaN;
+    const X = x - (Number(model.h) || 0);
+    const Y = y - (Number(model.k) || 0);
+    switch (model.type) {
+      case 'hyperbola-x':
+        return (X * X) / model.a2 - (Y * Y) / model.b2 - 1;
+      case 'hyperbola-y':
+        return (Y * Y) / model.a2 - (X * X) / model.b2 - 1;
+      case 'ellipse':
+        return (X * X) / model.x2 + (Y * Y) / model.y2 - 1;
+      case 'circle':
+        return X * X + Y * Y - model.r2;
+      case 'parabola':
+        return model.axis === 'x' ? (Y * Y - model.coeff * X) : (X * X - model.coeff * Y);
+      case 'rect-xy':
+        return X * Y - model.c;
+      case 'general':
+        return model.A * x * x + model.B * x * y + model.C * y * y + model.D * x + model.E * y + model.F;
+      default:
+        return NaN;
+    }
   }
 
   function getParabolaCardinalDir(axisAngle) {
@@ -7460,119 +7914,273 @@
     return 0;
   }
 
+  function invertLinear2x2(m00, m01, m10, m11) {
+    const det = m00 * m11 - m01 * m10;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-15) return null;
+    return {
+      u00: m11 / det, u01: -m01 / det,
+      u10: -m10 / det, u11: m00 / det,
+    };
+  }
+
+  function angleNear(a, target, tol = 0.035) {
+    return Math.abs(Math.atan2(Math.sin(a - target), Math.cos(a - target))) <= tol;
+  }
+
+  function expandShiftedQuadratic(c20, c11, c02, c10, c01, c00, hc, kc) {
+    return {
+      type: 'general',
+      A: c20,
+      B: c11,
+      C: c02,
+      D: c10 - 2 * c20 * hc - c11 * kc,
+      E: c01 - c11 * hc - 2 * c02 * kc,
+      F: c20 * hc * hc + c11 * hc * kc + c02 * kc * kc - c10 * hc - c01 * kc + c00,
+    };
+  }
+
+  function formatGeneralWithCenter(hc, kc, Ac, Bc, Cc) {
+    const scale = Math.max(Math.abs(Ac), Math.abs(Bc), Math.abs(Cc), 1e-9);
+    if (Math.abs(Ac) < 1e-4 * scale && Math.abs(Cc) < 1e-4 * scale && Math.abs(Bc) > 1e-9) {
+      const K = 1 / Bc;
+      const xp = shiftParenLatex('x', hc);
+      const yp = shiftParenLatex('y', kc);
+      const prodL = (xp === 'x' && yp === 'y') ? 'xy' : (xp + ' \\cdot ' + yp);
+      const prodP = (shiftParenPlain('x', hc) === 'x' && shiftParenPlain('y', kc) === 'y')
+        ? 'xy'
+        : (shiftParenPlain('x', hc) + '*' + shiftParenPlain('y', kc));
+      return {
+        model: { type: 'rect-xy', h: hc, k: kc, c: K },
+        latex: prodL + ' = ' + formatLatexNum(K),
+        plainText: prodP + ' = ' + formatPlainMathNum(K),
+      };
+    }
+    const general = expandShiftedQuadratic(Ac, Bc, Cc, 0, 0, -1, hc, kc);
+    const s = buildGeneralEquationStrings(general);
+    return { model: general, latex: s.latex, plainText: s.plain };
+  }
+
+  // 精确未四舍五入的数学坐标（用于旋转图形的一般式模型，避免中心舍入引起线性项偏移）
+  function exactMathPoint(hostAxes, cx, cy) {
+    const m = axesCanvasToMath(hostAxes, cx, cy);
+    return { gx: m.gx, gy: m.gy };
+  }
+
   /**
-   * 提取双曲线 / 抛物线 / 圆 / 椭圆的标准方程与可编辑参数（自动识别是否已关联坐标系）
+   * 提取双曲线 / 抛物线 / 圆 / 椭圆的标准方程（或精确的一般式）与可编辑参数
+   * 坐标换算严格区分 x 轴与 y 轴每单位像素（π 模式下 x 一格为 π/2、y 一格为 stepValue，二者不同）。
+   * 未关联坐标系时不提供绝对坐标标准方程（linkedToAxes=false），避免在空白纸上印出虚构坐标方程。
    */
   function extractConicEquationInfo(shape, hostAxes = null) {
-    if (!shape || !['hyperbola', 'parabola', 'circle', 'ellipse'].includes(shape.kind)) return null;
+    if (!shape) return null;
     const linked = Boolean(hostAxes && hostAxes.kind === 'axes' && hostAxes.origin);
     const unitPx = linked ? getAxesUnitPx(hostAxes) : 36;
+    const xUnitVal = linked ? getAxesXUnitValue(hostAxes) : 1;
     const yUnitVal = linked ? getAxesYUnitValue(hostAxes) : 1;
-    const scalePx = unitPx / yUnitVal; // 每 1 数学单位对应的画布像素
-    const toMath = (pt) => {
-      if (!linked) return { gx: 0, gy: 0 };
-      const m = axesCanvasToMath(hostAxes, pt.x, pt.y);
+    const xScalePx = unitPx / xUnitVal; // 每 1 个数学 x 单位对应的画布像素数
+    const yScalePx = unitPx / yUnitVal; // 每 1 个数学 y 单位对应的画布像素数
+    const scalePx = yScalePx; // 兼容旧字段
+    const toMath = (cx, cy) => {
+      if (linked && typeof axesCanvasToMath === 'function') {
+        const m = axesCanvasToMath(hostAxes, cx, cy);
+        return {
+          gx: Math.round(m.gx * 100) / 100,
+          gy: Math.round(m.gy * 100) / 100,
+          gridX: m.gridX,
+          gridY: m.gridY,
+        };
+      }
       return {
-        gx: Math.abs(m.gx) < 0.05 ? 0 : Math.round(m.gx * 100) / 100,
-        gy: Math.abs(m.gy) < 0.05 ? 0 : Math.round(m.gy * 100) / 100,
+        gx: Math.round((cx / xScalePx) * 100) / 100,
+        gy: Math.round((-cy / yScalePx) * 100) / 100,
+        gridX: cx / unitPx,
+        gridY: -cy / unitPx,
       };
     };
+    const angleDeg = (rad) => Math.round((rad * 180 / Math.PI) * 10) / 10;
+    const isPiMode = Boolean(linked && hostAxes.scaleMode === 'pi');
 
     if (shape.kind === 'hyperbola') {
+      const cx = Number(shape.cx) || 0;
+      const cy = Number(shape.cy) || 0;
       const rot = Number(shape.rotation) || 0;
-      const vertical = Math.abs(Math.sin(rot)) > Math.abs(Math.cos(rot));
-      const orientation = vertical ? 'y' : 'x';
-      const centerM = toMath({ x: shape.cx, y: shape.cy });
-      const rawA = Math.max(0.1, (Math.max(4, Number(shape.a) || 30) / scalePx));
-      const rawB = Math.max(0.1, (Math.max(4, Number(shape.b) || 30) / scalePx));
-      const a = Math.round(rawA * 100) / 100;
-      const b = Math.round(rawB * 100) / 100;
-      const c = Math.hypot(rawA, rawB);
-      const e = c / Math.max(1e-4, rawA);
-      const a2 = formatCleanParam(rawA * rawA);
-      const b2 = formatCleanParam(rawB * rawB);
-      const xTermL = formatShiftedVarLatex('x', centerM.gx, true);
-      const yTermL = formatShiftedVarLatex('y', centerM.gy, true);
-      const xTermP = formatShiftedVarPlain('x', centerM.gx, true);
-      const yTermP = formatShiftedVarPlain('y', centerM.gy, true);
-      const latex = orientation === 'x'
-        ? `\\frac{${xTermL}}{${a2}} - \\frac{${yTermL}}{${b2}} = 1`
-        : `\\frac{${yTermL}}{${a2}} - \\frac{${xTermL}}{${b2}} = 1`;
-      const plainText = orientation === 'x'
-        ? `${xTermP}/${a2} − ${yTermP}/${b2} = 1`
-        : `${yTermP}/${a2} − ${xTermP}/${b2} = 1`;
-      const slope = orientation === 'x' ? rawB / rawA : rawA / rawB;
-      const summary = `a=${formatCleanParam(a)} · b=${formatCleanParam(b)} · c≈${formatCleanParam(c)} · e≈${formatCleanParam(e)} · 渐近线 k=±${formatCleanParam(slope)}`;
+      const centerM = toMath(cx, cy);
+      const rawA = Math.max(4, Number(shape.a) || 30);
+      const rawB = Math.max(4, Number(shape.b) || 30);
+      // 局部实轴方向 (cos rot, sin rot) 在数学坐标中的方向与长度换算
+      const transDirX = Math.cos(rot) / xScalePx;
+      const transDirY = -Math.sin(rot) / yScalePx;
+      const thetaM = Math.atan2(transDirY, transDirX);
+      let align = null;
+      if (angleNear(thetaM, 0) || angleNear(thetaM, Math.PI)) align = 'x';
+      else if (angleNear(thetaM, Math.PI / 2) || angleNear(thetaM, -Math.PI / 2)) align = 'y';
+
+      let out;
+      if (!linked) {
+        out = {
+          model: null,
+          latex: '\\text{请先关联坐标系}',
+          plainText: '请先关联坐标系后贴出标准方程',
+          summary: '当前为自由比例（未关联坐标系），放入坐标系后可贴出标准方程',
+          unlinked: true,
+        };
+      } else if (align === 'x') {
+        const aLen = rawA / xScalePx; // 实半轴沿 x
+        const bLen = rawB / yScalePx; // 虚半轴沿 y
+        const a2Exact = cleanSquareVal(aLen * aLen);
+        const b2Exact = cleanSquareVal(bLen * bLen);
+        const a2L = formatDenomLatex(a2Exact), b2L = formatDenomLatex(b2Exact);
+        const a2P = formatDenomPlain(a2Exact), b2P = formatDenomPlain(b2Exact);
+        const xL = shiftSqLatex('x', centerM.gx), yL = shiftSqLatex('y', centerM.gy);
+        const xP = shiftSqPlain('x', centerM.gx), yP = shiftSqPlain('y', centerM.gy);
+        const a = Math.sqrt(a2Exact), b = Math.sqrt(b2Exact);
+        const c = Math.hypot(a, b);
+        const e = c / a;
+        const slope = b / a;
+        out = {
+          model: { type: 'hyperbola-x', h: centerM.gx, k: centerM.gy, a2: a2Exact, b2: b2Exact },
+          latex: '\\frac{' + xL + '}{' + a2L + '} - \\frac{' + yL + '}{' + b2L + '} = 1',
+          plainText: xP + '/' + a2P + ' - ' + yP + '/' + b2P + ' = 1',
+          summary: 'a=' + formatCleanParam(a, 3) + ' · b=' + formatCleanParam(b, 3) + ' · c≈' + formatCleanParam(c, 3) + ' · e≈' + formatCleanParam(e, 3) + ' · 渐近线 y=±' + formatCleanParam(slope, 3) + 'x',
+          orientation: 'x',
+          params: { a, b, c, e, h: centerM.gx, k: centerM.gy, tMax: Number(shape.tMax) || 1.25, orientation: 'x', direction: 'x', showAsymptotes: shape.showAsymptotes !== false, showFoci: Boolean(shape.showFoci) },
+        };
+      } else if (align === 'y') {
+        const aLen = rawA / yScalePx; // 实半轴沿画布 y 方向（数学 y 轴）
+        const bLen = rawB / xScalePx; // 虚半轴沿画布 x 方向
+        const a2Exact = cleanSquareVal(aLen * aLen);
+        const b2Exact = cleanSquareVal(bLen * bLen);
+        const a2L = formatDenomLatex(a2Exact), b2L = formatDenomLatex(b2Exact);
+        const a2P = formatDenomPlain(a2Exact), b2P = formatDenomPlain(b2Exact);
+        const yL = shiftSqLatex('y', centerM.gy), xL = shiftSqLatex('x', centerM.gx);
+        const yP = shiftSqPlain('y', centerM.gy), xP = shiftSqPlain('x', centerM.gx);
+        const a = Math.sqrt(a2Exact), b = Math.sqrt(b2Exact);
+        const c = Math.hypot(a, b);
+        const e = c / a;
+        const slope = a / b;
+        out = {
+          model: { type: 'hyperbola-y', h: centerM.gx, k: centerM.gy, a2: a2Exact, b2: b2Exact },
+          latex: '\\frac{' + yL + '}{' + a2L + '} - \\frac{' + xL + '}{' + b2L + '} = 1',
+          plainText: yP + '/' + a2P + ' - ' + xP + '/' + b2P + ' = 1',
+          summary: 'a=' + formatCleanParam(a, 3) + ' · b=' + formatCleanParam(b, 3) + ' · c≈' + formatCleanParam(c, 3) + ' · e≈' + formatCleanParam(e, 3) + ' · 渐近线 y=±' + formatCleanParam(slope, 3) + 'x',
+          orientation: 'y',
+          params: { a, b, c, e, h: centerM.gx, k: centerM.gy, tMax: Number(shape.tMax) || 1.25, orientation: 'y', direction: 'y', showAsymptotes: shape.showAsymptotes !== false, showFoci: Boolean(shape.showFoci) },
+        };
+      } else {
+        // 旋转双曲线：局部 (u, v) -> 数学偏移 (X, Y) = (dx/xScalePx, -dy/yScalePx)
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
+        const inv = invertLinear2x2(cosR / xScalePx, -sinR / xScalePx, -sinR / yScalePx, -cosR / yScalePx);
+        const Aq = (inv.u00 * inv.u00) / (rawA * rawA) - (inv.u10 * inv.u10) / (rawB * rawB);
+        const Bq = 2 * ((inv.u00 * inv.u01) / (rawA * rawA) - (inv.u10 * inv.u11) / (rawB * rawB));
+        const Cq = (inv.u01 * inv.u01) / (rawA * rawA) - (inv.u11 * inv.u11) / (rawB * rawB);
+        const exactC = exactMathPoint(hostAxes, cx, cy);
+        const fmt = formatGeneralWithCenter(exactC.gx, exactC.gy, Aq, Bq, Cq);
+        const orientHint = Math.abs(Math.cos(rot)) >= Math.abs(Math.sin(rot)) ? 'x' : 'y';
+        const transScalePx = 1 / Math.hypot(cosR / xScalePx, sinR / yScalePx);
+        const conjScalePx = 1 / Math.hypot(sinR / xScalePx, cosR / yScalePx);
+        out = {
+          ...fmt,
+          summary: '旋转双曲线（实轴方向角约 ' + angleDeg(thetaM) + '°，按旋转后精确方程给出）' + (isPiMode ? ' · π 刻度横纵比例已计入' : ''),
+          orientation: orientHint,
+          params: { a: rawA / transScalePx, b: rawB / conjScalePx, c: rawB / conjScalePx, e: (rawB > 0 ? Math.hypot(rawA / transScalePx, rawB / conjScalePx) / (rawA / transScalePx) : 1), h: centerM.gx, k: centerM.gy, tMax: Number(shape.tMax) || 1.25, orientation: orientHint, direction: orientHint, showAsymptotes: shape.showAsymptotes !== false, showFoci: Boolean(shape.showFoci) },
+        };
+      }
       return {
         kind: 'hyperbola',
+        eqForm: out.model ? out.model.type : 'unlinked',
+        latex: out.latex,
+        plainText: out.plainText,
+        summary: out.summary,
+        eqModel: out.model,
         linkedToAxes: linked,
-        isOriginAligned: linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12,
-        scalePx,
-        latex,
-        plainText,
-        summary,
-        params: {
-          a,
-          b,
-          h: centerM.gx,
-          k: centerM.gy,
-          orientation,
-          tMax: Math.round((Number(shape.tMax) || 1.25) * 100) / 100,
-          showAsymptotes: Boolean(shape.showAsymptotes),
-          showFoci: Boolean(shape.showFoci),
-          showEquation: Boolean(shape.showEquation),
-        },
+        isOriginAligned: Boolean(linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12),
+        orientation: out.orientation || 'x',
+        params: out.params || { a: rawA / scalePx, b: rawB / scalePx, c: Math.hypot(rawA, rawB) / scalePx, e: 1, h: centerM.gx, k: centerM.gy, tMax: Number(shape.tMax) || 1.25, orientation: 'x', direction: 'x', showAsymptotes: shape.showAsymptotes !== false, showFoci: Boolean(shape.showFoci) },
       };
     }
 
     if (shape.kind === 'parabola' && shape.vertex) {
+      const vx = Number(shape.vertex.x) || 0;
+      const vy = Number(shape.vertex.y) || 0;
+      const centerM = toMath(vx, vy);
+      const rawA = Math.max(1e-6, Number(shape.a) || 0.01);
       const dir = getParabolaCardinalDir(shape.axisAngle);
-      const vertM = toMath(shape.vertex);
-      const rawA = Math.max(1e-5, Number(shape.a) || 0.01);
-      // v = a * u^2 => u_math^2 = (1 / (a * scalePx)) * v_math = 2p * v_math
-      const twoP = Math.max(0.1, 1 / (rawA * scalePx));
-      const p = Math.round((twoP * 0.5) * 100) / 100;
-      const coeff = formatCleanParam(twoP);
-      const xL = formatShiftedVarLatex('x', vertM.gx, false);
-      const yL = formatShiftedVarLatex('y', vertM.gy, false);
-      const x2L = formatShiftedVarLatex('x', vertM.gx, true);
-      const y2L = formatShiftedVarLatex('y', vertM.gy, true);
-      const xP = formatShiftedVarPlain('x', vertM.gx, false);
-      const yP = formatShiftedVarPlain('y', vertM.gy, false);
-      const x2P = formatShiftedVarPlain('x', vertM.gx, true);
-      const y2P = formatShiftedVarPlain('y', vertM.gy, true);
-      let latex = '';
-      let plainText = '';
-      if (dir === 'up') {
-        latex = `${x2L} = ${coeff}${yL}`;
-        plainText = `${x2P} = ${coeff}${yP}`;
-      } else if (dir === 'down') {
-        latex = `${x2L} = -${coeff}${yL}`;
-        plainText = `${x2P} = -${coeff}${yP}`;
-      } else if (dir === 'right') {
-        latex = `${y2L} = ${coeff}${xL}`;
-        plainText = `${y2P} = ${coeff}${xP}`;
+      const cardinalAngle = parabolaAngleFromCardinal(dir);
+      const aligned = linked && angleNear(Number(shape.axisAngle) || 0, cardinalAngle);
+      const dirLabel = dir === 'up' ? '上' : dir === 'down' ? '下' : dir === 'left' ? '左' : '右';
+      let out;
+
+      if (!linked) {
+        out = {
+          model: null,
+          latex: '\\text{请先关联坐标系}',
+          plainText: '请先关联坐标系后贴出标准方程',
+          summary: '当前为自由比例（未关联坐标系），放入坐标系后可贴出标准方程',
+        };
+      } else if (aligned && (dir === 'up' || dir === 'down')) {
+        const twoP = yScalePx / (rawA * xScalePx * xScalePx) * (dir === 'up' ? 1 : -1);
+        const x2L = shiftSqLatex('x', centerM.gx), yL = shiftParenLatex('y', centerM.gy);
+        const x2P = shiftSqPlain('x', centerM.gx), yP = shiftParenPlain('y', centerM.gy);
+        out = {
+          model: { type: 'parabola', axis: 'y', coeff: twoP, h: centerM.gx, k: centerM.gy },
+          latex: x2L + ' = ' + coeffTimesLatex(twoP, yL),
+          plainText: x2P + ' = ' + coeffTimesPlain(twoP, yP).replace('*', ''),
+          summary: '开口' + dirLabel + ' · p=' + formatCleanParam(twoP / 2, 3) + ' · 2p=' + formatPlainMathNum(twoP),
+          coeff: twoP,
+          p: twoP / 2,
+        };
+      } else if (aligned && (dir === 'left' || dir === 'right')) {
+        const twoP = xScalePx / (rawA * yScalePx * yScalePx) * (dir === 'right' ? 1 : -1);
+        const y2L = shiftSqLatex('y', centerM.gy), xL = shiftParenLatex('x', centerM.gx);
+        const y2P = shiftSqPlain('y', centerM.gy), xP = shiftParenPlain('x', centerM.gx);
+        out = {
+          model: { type: 'parabola', axis: 'x', coeff: twoP, h: centerM.gx, k: centerM.gy },
+          latex: y2L + ' = ' + coeffTimesLatex(twoP, xL),
+          plainText: y2P + ' = ' + coeffTimesPlain(twoP, xP).replace('*', ''),
+          summary: '开口' + dirLabel + ' · p=' + formatCleanParam(twoP / 2, 3) + ' · 2p=' + formatPlainMathNum(twoP),
+          coeff: twoP,
+          p: twoP / 2,
+        };
       } else {
-        latex = `${y2L} = -${coeff}${xL}`;
-        plainText = `${y2P} = -${coeff}${xP}`;
+        const sinA = Math.sin(Number(shape.axisAngle) || 0), cosA = Math.cos(Number(shape.axisAngle) || 0);
+        const inv = invertLinear2x2(-sinA / xScalePx, cosA / xScalePx, -cosA / yScalePx, -sinA / yScalePx);
+        // 局部方程 v - a*u^2 = 0，其中 u = u00*X + u01*Y，v = u10*X + u11*Y
+        const c20 = -rawA * inv.u00 * inv.u00;
+        const c11 = -2 * rawA * inv.u00 * inv.u01;
+        const c02 = -rawA * inv.u01 * inv.u01;
+        const c10 = inv.u10;
+        const c01 = inv.u11;
+        const exactV = exactMathPoint(hostAxes, vx, vy);
+        const general = expandShiftedQuadratic(c20, c11, c02, c10, c01, 0, exactV.gx, exactV.gy);
+        const s = buildGeneralEquationStrings(general);
+        out = {
+          model: general,
+          latex: s.latex,
+          plainText: s.plain,
+          summary: '斜置抛物线（对称轴倾角约 ' + angleDeg(Number(shape.axisAngle) || 0) + '°，非横纵标准方位，已按精确一般式给出）',
+          coeff: null,
+          p: null,
+        };
       }
-      const uMaxUnits = Math.max(0.5, Math.round(((Number(shape.uMax) || 60) / scalePx) * 100) / 100);
-      const dirLabel = { up: '向上', down: '向下', right: '向右', left: '向左' }[dir] || '';
-      const summary = `开口${dirLabel} · p=${formatCleanParam(p)} · 2p=${coeff}`;
+
+      const axisForU = (dir === 'left' || dir === 'right') ? yScalePx : xScalePx;
+      const approxTwoP = out.coeff != null ? out.coeff : (yScalePx / (rawA * xScalePx * xScalePx));
+      const approxP = Math.abs(approxTwoP) / 2;
       return {
         kind: 'parabola',
+        eqForm: out.model ? out.model.type : 'unlinked',
+        latex: out.latex,
+        plainText: out.plainText,
+        summary: out.summary,
+        eqModel: out.model,
         linkedToAxes: linked,
-        isOriginAligned: linked && Math.hypot(vertM.gx, vertM.gy) <= 0.12,
-        scalePx,
-        latex,
-        plainText,
-        summary,
+        isOriginAligned: Boolean(linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12),
         params: {
-          p,
-          h: vertM.gx,
-          k: vertM.gy,
+          p: Number.isFinite(out.p) ? out.p : approxP,
+          uMaxUnits: (Number(shape.uMax) || 60) / axisForU,
+          h: centerM.gx,
+          k: centerM.gy,
           direction: dir,
-          uMaxUnits,
           showFocusDirectrix: Boolean(shape.showFocusDirectrix),
           showEquation: Boolean(shape.showEquation),
         },
@@ -7580,60 +8188,100 @@
     }
 
     if (shape.kind === 'circle') {
-      const centerM = toMath({ x: shape.cx, y: shape.cy });
-      const rawR = Math.max(0.1, (Number(shape.r) || Number(shape.rx) || 40) / scalePx);
-      const r = Math.round(rawR * 100) / 100;
-      const r2 = formatCleanParam(rawR * rawR);
-      const latex = `${formatShiftedVarLatex('x', centerM.gx, true)} + ${formatShiftedVarLatex('y', centerM.gy, true)} = ${r2}`;
-      const plainText = `${formatShiftedVarPlain('x', centerM.gx, true)} + ${formatShiftedVarPlain('y', centerM.gy, true)} = ${r2}`;
-      const summary = `圆心 (${formatCleanParam(centerM.gx)}, ${formatCleanParam(centerM.gy)}) · 半径 r=${formatCleanParam(r)}`;
+      const cx = Number(shape.cx) || 0;
+      const cy = Number(shape.cy) || 0;
+      const rPx = Math.max(1, Number(shape.r) || Number(shape.rx) || 30);
+      const centerM = toMath(cx, cy);
+      const equalScale = Math.abs(xScalePx - yScalePx) < 1e-6;
+      let latex, plainText, summary, model;
+      if (!linked) {
+        latex = '\\text{请先关联坐标系}';
+        plainText = '请先关联坐标系后贴出标准方程';
+        summary = '当前为自由比例（未关联坐标系），放入坐标系后可贴出标准方程';
+      } else if (equalScale) {
+        const rLen = rPx / xScalePx;
+        const r2Exact = cleanSquareVal(rLen * rLen);
+        model = { type: 'circle', h: centerM.gx, k: centerM.gy, r2: r2Exact };
+        latex = shiftSqLatex('x', centerM.gx) + ' + ' + shiftSqLatex('y', centerM.gy) + ' = ' + formatLatexNum(r2Exact);
+        plainText = shiftSqPlain('x', centerM.gx) + ' + ' + shiftSqPlain('y', centerM.gy) + ' = ' + formatPlainMathNum(r2Exact);
+        summary = '圆心 (' + formatCleanParam(centerM.gx, 2) + ', ' + formatCleanParam(centerM.gy, 2) + ') · 半径 r=' + formatCleanParam(rLen, 3);
+      } else {
+        // π 刻度下屏幕圆在数学坐标中横纵比例不同，诚实给出椭圆方程
+        const x2Exact = cleanSquareVal((rPx / xScalePx) ** 2);
+        const y2Exact = cleanSquareVal((rPx / yScalePx) ** 2);
+        model = { type: 'ellipse', h: centerM.gx, k: centerM.gy, x2: x2Exact, y2: y2Exact };
+        latex = '\\frac{' + shiftSqLatex('x', centerM.gx) + '}{' + formatDenomLatex(x2Exact) + '} + \\frac{' + shiftSqLatex('y', centerM.gy) + '}{' + formatDenomLatex(y2Exact) + '} = 1';
+        plainText = shiftSqPlain('x', centerM.gx) + '/' + formatDenomPlain(x2Exact) + ' + ' + shiftSqPlain('y', centerM.gy) + '/' + formatDenomPlain(y2Exact) + ' = 1';
+        summary = '当前 π 刻度下横纵单位比例不同，屏幕上的圆对应标准椭圆';
+      }
       return {
         kind: 'circle',
+        eqForm: model ? model.type : 'unlinked',
+        latex, plainText, summary, eqModel: model,
         linkedToAxes: linked,
-        isOriginAligned: linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12,
-        scalePx,
-        latex,
-        plainText,
-        summary,
-        params: {
-          r,
-          h: centerM.gx,
-          k: centerM.gy,
-          showEquation: Boolean(shape.showEquation),
-        },
+        isOriginAligned: Boolean(linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12),
+        params: { r: rPx / scalePx, h: centerM.gx, k: centerM.gy, showEquation: Boolean(shape.showEquation) },
       };
     }
 
     if (shape.kind === 'ellipse') {
-      const centerM = toMath({ x: shape.cx, y: shape.cy });
-      const rawRx = Math.max(0.1, (Number(shape.rx) || 60) / scalePx);
-      const rawRy = Math.max(0.1, (Number(shape.ry) || 40) / scalePx);
-      const rx = Math.round(rawRx * 100) / 100;
-      const ry = Math.round(rawRy * 100) / 100;
-      const a = Math.max(rawRx, rawRy);
-      const b = Math.min(rawRx, rawRy);
-      const c = Math.sqrt(Math.max(0, a * a - b * b));
-      const e = c / Math.max(1e-4, a);
-      const rx2 = formatCleanParam(rawRx * rawRx);
-      const ry2 = formatCleanParam(rawRy * rawRy);
-      const latex = `\\frac{${formatShiftedVarLatex('x', centerM.gx, true)}}{${rx2}} + \\frac{${formatShiftedVarLatex('y', centerM.gy, true)}}{${ry2}} = 1`;
-      const plainText = `${formatShiftedVarPlain('x', centerM.gx, true)}/${rx2} + ${formatShiftedVarPlain('y', centerM.gy, true)}/${ry2} = 1`;
-      const summary = `a=${formatCleanParam(a)} · b=${formatCleanParam(b)} · c≈${formatCleanParam(c)} · e≈${formatCleanParam(e)}`;
+      const cx = Number(shape.cx) || 0;
+      const cy = Number(shape.cy) || 0;
+      const rot = Number(shape.rotation) || 0;
+      const rxPx = Math.max(4, Number(shape.rx) || 60);
+      const ryPx = Math.max(4, Number(shape.ry) || 40);
+      const centerM = toMath(cx, cy);
+      const cosR = Math.cos(rot), sinR = Math.sin(rot);
+      const thetaM = Math.atan2(-sinR / yScalePx, cosR / xScalePx);
+      let align = null;
+      if (angleNear(thetaM, 0) || angleNear(thetaM, Math.PI)) align = 'x';
+      else if (angleNear(thetaM, Math.PI / 2) || angleNear(thetaM, -Math.PI / 2)) align = 'y';
+
+      let latex, plainText, summary, model, extraNote = '';
+      if (!linked) {
+        latex = '\\text{请先关联坐标系}';
+        plainText = '请先关联坐标系后贴出标准方程';
+        summary = '当前为自由比例（未关联坐标系），放入坐标系后可贴出标准方程';
+      } else if (align === 'x') {
+        const x2Exact = cleanSquareVal((rxPx / xScalePx) ** 2);
+        const y2Exact = cleanSquareVal((ryPx / yScalePx) ** 2);
+        model = { type: 'ellipse', h: centerM.gx, k: centerM.gy, x2: x2Exact, y2: y2Exact };
+        latex = '\\frac{' + shiftSqLatex('x', centerM.gx) + '}{' + formatDenomLatex(x2Exact) + '} + \\frac{' + shiftSqLatex('y', centerM.gy) + '}{' + formatDenomLatex(y2Exact) + '} = 1';
+        plainText = shiftSqPlain('x', centerM.gx) + '/' + formatDenomPlain(x2Exact) + ' + ' + shiftSqPlain('y', centerM.gy) + '/' + formatDenomPlain(y2Exact) + ' = 1';
+        const a = Math.sqrt(Math.max(x2Exact, y2Exact)), b = Math.sqrt(Math.min(x2Exact, y2Exact));
+        const c = Math.sqrt(Math.max(0, a * a - b * b));
+        summary = 'a=' + formatCleanParam(a, 3) + ' · b=' + formatCleanParam(b, 3) + ' · c≈' + formatCleanParam(c, 3) + ' · e≈' + formatCleanParam(c / a, 3) + (y2Exact > x2Exact ? ' · 长轴在 y 方向' : '');
+      } else if (align === 'y') {
+        // 局部 rx 沿画布 y -> 数学 y 轴；局部 ry 沿画布 x -> 数学 x 轴
+        const x2Exact = cleanSquareVal((ryPx / xScalePx) ** 2);
+        const y2Exact = cleanSquareVal((rxPx / yScalePx) ** 2);
+        model = { type: 'ellipse', h: centerM.gx, k: centerM.gy, x2: x2Exact, y2: y2Exact };
+        latex = '\\frac{' + shiftSqLatex('x', centerM.gx) + '}{' + formatDenomLatex(x2Exact) + '} + \\frac{' + shiftSqLatex('y', centerM.gy) + '}{' + formatDenomLatex(y2Exact) + '} = 1';
+        plainText = shiftSqPlain('x', centerM.gx) + '/' + formatDenomPlain(x2Exact) + ' + ' + shiftSqPlain('y', centerM.gy) + '/' + formatDenomPlain(y2Exact) + ' = 1';
+        const a = Math.sqrt(Math.max(x2Exact, y2Exact)), b = Math.sqrt(Math.min(x2Exact, y2Exact));
+        const c = Math.sqrt(Math.max(0, a * a - b * b));
+        summary = 'a=' + formatCleanParam(a, 3) + ' · b=' + formatCleanParam(b, 3) + ' · c≈' + formatCleanParam(c, 3) + ' · e≈' + formatCleanParam(c / a, 3) + (y2Exact > x2Exact ? ' · 长轴在 y 方向' : '');
+      } else {
+        const inv = invertLinear2x2(cosR / xScalePx, -sinR / xScalePx, -sinR / yScalePx, -cosR / yScalePx);
+        const Aq = (inv.u00 * inv.u00) / (rxPx * rxPx) + (inv.u10 * inv.u10) / (ryPx * ryPx);
+        const Bq = 2 * ((inv.u00 * inv.u01) / (rxPx * rxPx) + (inv.u10 * inv.u11) / (ryPx * ryPx));
+        const Cq = (inv.u01 * inv.u01) / (rxPx * rxPx) + (inv.u11 * inv.u11) / (ryPx * ryPx);
+        const exactE = exactMathPoint(hostAxes, cx, cy);
+        const general = expandShiftedQuadratic(Aq, Bq, Cq, 0, 0, -1, exactE.gx, exactE.gy);
+        model = general;
+        const s = buildGeneralEquationStrings(general);
+        latex = s.latex;
+        plainText = s.plain;
+        extraNote = '旋转椭圆（局部长半轴方向约 ' + angleDeg(thetaM) + '°，已按旋转后精确一般式给出）';
+        summary = extraNote;
+      }
       return {
         kind: 'ellipse',
+        eqForm: model ? model.type : 'unlinked',
+        latex, plainText, summary, eqModel: model,
         linkedToAxes: linked,
-        isOriginAligned: linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12,
-        scalePx,
-        latex,
-        plainText,
-        summary,
-        params: {
-          rx,
-          ry,
-          h: centerM.gx,
-          k: centerM.gy,
-          showEquation: Boolean(shape.showEquation),
-        },
+        isOriginAligned: Boolean(linked && Math.hypot(centerM.gx, centerM.gy) <= 0.12),
+        params: { rx: rxPx * Math.hypot(cosR / xScalePx, sinR / yScalePx), ry: ryPx * Math.hypot(sinR / xScalePx, cosR / yScalePx), h: centerM.gx, k: centerM.gy, showEquation: Boolean(shape.showEquation) },
       };
     }
 
@@ -7648,19 +8296,30 @@
     const next = cloneShape(shape);
     const linked = Boolean(hostAxes && hostAxes.kind === 'axes' && hostAxes.origin);
     const unitPx = linked ? getAxesUnitPx(hostAxes) : 36;
+    const xUnitVal = linked ? getAxesXUnitValue(hostAxes) : 1;
     const yUnitVal = linked ? getAxesYUnitValue(hostAxes) : 1;
-    const scalePx = unitPx / yUnitVal;
+    const xScalePx = unitPx / xUnitVal;
+    const yScalePx = unitPx / yUnitVal;
 
     if (typeof updates.showEquation === 'boolean') next.showEquation = updates.showEquation;
+    if (updates.equationLabelDx !== undefined && Number.isFinite(Number(updates.equationLabelDx))) {
+      next.equationLabelDx = Math.max(-1200, Math.min(1200, Math.round(Number(updates.equationLabelDx) * 10) / 10));
+    }
+    if (updates.equationLabelDy !== undefined && Number.isFinite(Number(updates.equationLabelDy))) {
+      next.equationLabelDy = Math.max(-1200, Math.min(1200, Math.round(Number(updates.equationLabelDy) * 10) / 10));
+    }
 
     if (next.kind === 'hyperbola') {
+      const rot = Number(next.rotation) || 0;
+      const transScalePx = 1 / Math.hypot(Math.cos(rot) / xScalePx, Math.sin(rot) / yScalePx);
+      const conjScalePx = 1 / Math.hypot(Math.sin(rot) / xScalePx, Math.cos(rot) / yScalePx);
       if (updates.a !== undefined) {
         const val = parsePositiveParamExpr(updates.a);
-        if (Number.isFinite(val)) next.a = Math.max(6, Math.min(480, val * scalePx));
+        if (Number.isFinite(val)) next.a = Math.max(6, Math.min(480, val * transScalePx));
       }
       if (updates.b !== undefined) {
         const val = parsePositiveParamExpr(updates.b);
-        if (Number.isFinite(val)) next.b = Math.max(6, Math.min(480, val * scalePx));
+        if (Number.isFinite(val)) next.b = Math.max(6, Math.min(480, val * conjScalePx));
       }
       if (updates.tMax !== undefined && Number.isFinite(Number(updates.tMax))) {
         next.tMax = Math.max(0.5, Math.min(2.1, Number(updates.tMax)));
@@ -7683,17 +8342,23 @@
     }
 
     if (next.kind === 'parabola' && next.vertex) {
+      const curDir = getParabolaCardinalDir(next.axisAngle);
+      const nextDir = (updates.direction && ['up', 'down', 'left', 'right'].includes(updates.direction)) ? updates.direction : curDir;
+      const uScalePx = (nextDir === 'left' || nextDir === 'right') ? yScalePx : xScalePx;
       if (updates.p !== undefined) {
         const pVal = parsePositiveParamExpr(updates.p);
         if (Number.isFinite(pVal)) {
           const clampedP = Math.max(0.1, Math.min(40, pVal));
-          next.a = 1 / (2 * clampedP * scalePx);
+          const twoP = 2 * clampedP; // 2p（标准方程一次项系数绝对值）
+          next.a = nextDir === 'up' || nextDir === 'down'
+            ? (yScalePx / (twoP * xScalePx * xScalePx))
+            : (xScalePx / (twoP * yScalePx * yScalePx));
         }
       }
       if (updates.uMaxUnits !== undefined) {
         const uVal = parsePositiveParamExpr(updates.uMaxUnits);
         if (Number.isFinite(uVal)) {
-          next.uMax = Math.max(16, Math.min(480, uVal * scalePx));
+          next.uMax = Math.max(16, Math.min(480, uVal * uScalePx));
         }
       }
       if (updates.direction && ['up', 'down', 'left', 'right'].includes(updates.direction)) {
@@ -7716,7 +8381,7 @@
       if (updates.r !== undefined) {
         const rVal = parsePositiveParamExpr(updates.r);
         if (Number.isFinite(rVal)) {
-          const rPx = Math.max(8, Math.min(480, rVal * scalePx));
+          const rPx = Math.max(8, Math.min(480, rVal * yScalePx));
           next.r = rPx;
           next.rx = rPx;
           next.ry = rPx;
@@ -7736,13 +8401,16 @@
     }
 
     if (next.kind === 'ellipse') {
+      const rot = Number(next.rotation) || 0;
+      const rxScalePx = 1 / Math.hypot(Math.cos(rot) / xScalePx, Math.sin(rot) / yScalePx);
+      const ryScalePx = 1 / Math.hypot(Math.sin(rot) / xScalePx, Math.cos(rot) / yScalePx);
       if (updates.rx !== undefined) {
         const v = parsePositiveParamExpr(updates.rx);
-        if (Number.isFinite(v)) next.rx = Math.max(8, Math.min(480, v * scalePx));
+        if (Number.isFinite(v)) next.rx = Math.max(8, Math.min(480, v * rxScalePx));
       }
       if (updates.ry !== undefined) {
         const v = parsePositiveParamExpr(updates.ry);
-        if (Number.isFinite(v)) next.ry = Math.max(8, Math.min(480, v * scalePx));
+        if (Number.isFinite(v)) next.ry = Math.max(8, Math.min(480, v * ryScalePx));
       }
       if (linked && (updates.h !== undefined || updates.k !== undefined)) {
         const curM = axesCanvasToMath(hostAxes, next.cx, next.cy);
@@ -7761,42 +8429,49 @@
   }
 
   /**
-   * 一键将圆锥曲线参数规整到干净的整/半整刻度值（如 a=1.28 -> 1.5, 中心靠近原点 -> (0, 0)）
+   * 一键规整圆锥曲线参数：优先让标准方程分母 a²/b²/r²（或抛物线 2p）成为干净整数，
+   * 避免把 a、b 取成半整数后平方得到 2.25、6.25 之类的碎分母。
    */
   function snapConicParametersToClean(shape, hostAxes = null) {
     const info = extractConicEquationInfo(shape, hostAxes);
     if (!info) return shape;
-    const snapHalf = (v, minV = 0.5) => Math.max(minV, Math.round(v * 2) / 2);
+    const snapPosInt = (v, minV = 1) => Math.max(minV, Math.round(Number(v) || minV));
     const snapCoord = (v) => (Math.abs(v) <= 0.45 ? 0 : Math.round(v * 2) / 2);
     const p = info.params;
+    const centerUpdates = info.linkedToAxes ? { h: snapCoord(p.h), k: snapCoord(p.k) } : {};
     if (info.kind === 'hyperbola') {
-      return applyConicParameters(shape, {
-        a: snapHalf(p.a, 0.5),
-        b: snapHalf(p.b, 0.5),
-        h: info.linkedToAxes ? snapCoord(p.h) : undefined,
-        k: info.linkedToAxes ? snapCoord(p.k) : undefined,
+      const model = info.eqModel;
+      let aSq = (p.a || 1) * (p.a || 1);
+      let bSq = (p.b || 1) * (p.b || 1);
+      if (model && model.type === 'hyperbola-x') { aSq = model.a2; bSq = model.b2; }
+      else if (model && model.type === 'hyperbola-y') { aSq = model.a2; bSq = model.b2; }
+      const next = applyConicParameters(shape, {
+        a: Math.sqrt(snapPosInt(aSq)),
+        b: Math.sqrt(snapPosInt(bSq)),
+        ...centerUpdates,
       }, hostAxes);
+      return next;
     }
     if (info.kind === 'parabola') {
+      const curTwoP = info.eqModel && info.eqModel.type === 'parabola' ? Math.abs(info.eqModel.coeff) : (2 * (p.p || 1));
       return applyConicParameters(shape, {
-        p: snapHalf(p.p, 0.5),
-        h: info.linkedToAxes ? snapCoord(p.h) : undefined,
-        k: info.linkedToAxes ? snapCoord(p.k) : undefined,
+        p: snapPosInt(curTwoP, 1) / 2,
+        ...centerUpdates,
       }, hostAxes);
     }
     if (info.kind === 'circle') {
+      const curR2 = info.eqModel && info.eqModel.type === 'circle' ? info.eqModel.r2 : ((p.r || 1) * (p.r || 1));
+      const rClean = Math.sqrt(snapPosInt(curR2, 1));
       return applyConicParameters(shape, {
-        r: snapHalf(p.r, 0.5),
-        h: info.linkedToAxes ? snapCoord(p.h) : undefined,
-        k: info.linkedToAxes ? snapCoord(p.k) : undefined,
+        r: rClean,
+        ...centerUpdates,
       }, hostAxes);
     }
     if (info.kind === 'ellipse') {
       return applyConicParameters(shape, {
-        rx: snapHalf(p.rx, 0.5),
-        ry: snapHalf(p.ry, 0.5),
-        h: info.linkedToAxes ? snapCoord(p.h) : undefined,
-        k: info.linkedToAxes ? snapCoord(p.k) : undefined,
+        rx: Math.sqrt(snapPosInt((p.rx || 1) * (p.rx || 1))),
+        ry: Math.sqrt(snapPosInt((p.ry || 1) * (p.ry || 1))),
+        ...centerUpdates,
       }, hostAxes);
     }
     return shape;
@@ -9090,7 +9765,14 @@
     clipInfiniteLineToBox,
     parsePositiveParamExpr,
     findHostAxesForShape,
+    extractDataWbShapeFromLoadSaveData,
+    extractDataWbShapeFromSvgMarkup,
+    computeBoardAnnotationPrimitives,
+    chooseEquationLabelRect,
+    computeConicEquationAnchorCanvas,
     extractConicEquationInfo,
+    evaluateConicEquation,
+    formatLatexNum,
     applyConicParameters,
     snapConicParametersToClean,
     updateAxesProperties,

@@ -286,7 +286,7 @@ body {
   cursor: grab;
 }
 .wb-canvas-stage[data-tool="pan"].is-ink-drawing .imageEditorRenderArea {
-  cursor: grabbing;
+  cursor: grabbing !important;
 }
 /* 鼠标仅交互模式（检测到数位笔或手动开启）：鼠标在画笔工具下保持标准鼠标箭头，不再伪装成笔 */
 .wb-canvas-stage[data-input-mode="mouse"][data-mouse-interact-only="1"][data-tool^="pen-"] .imageEditorRenderArea,
@@ -300,6 +300,17 @@ body {
 .wb-canvas-stage.is-param-handle-drag,
 .wb-canvas-stage.is-param-handle-drag .imageEditorRenderArea {
   cursor: grabbing !important;
+
+.wb-canvas-stage.is-eq-label-hover:not(.is-param-handle-hover),
+.wb-canvas-stage.is-eq-label-hover:not(.is-param-handle-hover) .imageEditorRenderArea,
+.wb-canvas-stage.is-eq-label-drag,
+.wb-canvas-stage.is-eq-label-drag .imageEditorRenderArea {
+  cursor: grab !important;
+}
+.wb-canvas-stage.is-eq-label-drag,
+.wb-canvas-stage.is-eq-label-drag .imageEditorRenderArea {
+  cursor: grabbing;
+}
 }
 
 .wb-canvas-host {
@@ -4555,3 +4566,5 @@ body {
 
 
 
+
+.wb-eq-label-raster-host { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; font-size: 15px; line-height: normal; }
