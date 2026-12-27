@@ -305,7 +305,7 @@
       ? Boolean(options.lockPaperWidth)
       : Boolean(container.classList?.contains("editor-preview"));
 
-    container.classList.add("qb-fig-editable");
+    container.classList.toggle("qb-fig-editable", !isDisabled());
 
     function syncPaperScale() {
       if (!shouldLockPaperWidth) {
@@ -1038,7 +1038,14 @@
     return {
       refresh() {
         if (destroyed) return;
+        const disabled = isDisabled();
+        container.classList.toggle("qb-fig-editable", !disabled);
         syncPaperScale();
+        if (disabled) {
+          deselect();
+          container.querySelectorAll(".qb-fig-hover-pill").forEach((el) => el.remove());
+          return;
+        }
         decorateHoverPills();
         if (selectedIndex !== null) {
           const frame = figureNode(selectedIndex);

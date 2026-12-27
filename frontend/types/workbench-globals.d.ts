@@ -66,7 +66,8 @@ declare function eagleApiPost(url: string, body?: any, fallbackError?: string): 
 declare function replaceSetQuestionId(set: Set<any>, oldId: any, newId: any): void;
 declare function formatEagleStemBlocksHtml(stem: string): string;
 declare function renderEagleStemWithFiguresHtml(stem: string, figs: any[], qNum: any, opts?: Record<string, any>): string;
-declare function renderAdaptiveOptionsHtml(opts: any, figMap: any, qNum: any): string;
+declare function renderAdaptiveOptionsHtml(opts: any, figMap: any, qNum: any, qid?: any, rawFigures?: any): string;
+declare function clearLocalFigureLayoutOverridesForQuestion(q: any): void;
 declare function figureMultiOf(docId: any, num: any): boolean;
 declare function savedEagleFieldsLabel(fields: any): string;
 declare function openSavedEaglePreview(q: any, fields: any): void;
