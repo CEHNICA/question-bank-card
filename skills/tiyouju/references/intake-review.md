@@ -32,7 +32,7 @@
 - **默认不触发云解析**：`upload` 默认本地优先；如果用户只想先把 PDF/Word/扫描件收进原卷档案日后再抽题，直接用 `tiyouju upload <文件> --archive-only`（MCP `upload_paper(archive_only=true)`），跳过切题与识读队列立即就绪。
 - **默认不清稿、不改正式题库**：电子文字卷和干净扫描卷默认保留原图、不主动清稿；草稿批量修正统一用 `tiyouju batch-fix <试卷> --file <json>`（MCP `batch_fix_cards`），自动保护已入库题。
 - **只在真正遇到以下例外时才暂停向用户确认**：
-  1. **脏图/手写污染明显**且当前助手具备修图能力：简短询问是否需要按 [配图清稿](figure-restoration.md) 只对脏图做白底清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，或用 `edit-library`，均生成新版本并保留旧版本与原图）。
+  1. **配图脏或被浮层遮住**且当前助手具备修图能力：底灰发灰、背面透影 / 摩尔纹、线条模糊断裂、顶点或字母标签贴边截断，或被题号圆牌、多题高亮框、聊天界面等浮层压住——简短询问是否按 [配图清稿](figure-restoration.md) 只对这些配图做白底高清清稿（换图可用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` 并同次附带版式参数，或用 `edit-library`，均生成新版本并保留旧版本与原图）。文字公式裁片不做 AI 清稿（容易改错公式），只清几何、函数曲线等线稿配图；录卷开头已确认过清稿范围的，核对时不再重复问。
   2. **合订卷/多段编号或 `needs_grouping`**：文字 PDF 检测到多段编号时，`structure.suggested_scopes` 会保留分段边界；若是多份资料需拆分，交给用户在软件中拆分。
   3. **需要云解析但未获本次授权，或缺少必要密钥**：说明缺失项及软件内填写位置（不索要、不代填密钥）。
   4. **涉及覆盖人工已通过题、已入库题或删除/撤回等动作**：助手拥有完整权限，可按用户本次授权直接处理；已入库题改题面/选项/配图/答案解析用 `edit-library`（或 MCP `edit_library_question`）或走 `propose` + `workbench --accept`；批量写入标准答案解析优先 `solutions import --dry-run` 预览；永久删除和批量撤回前先核对目标清单并告知用户。
