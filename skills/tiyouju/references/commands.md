@@ -91,7 +91,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `ui [snapshot \| history \| wait \| status] [--full] [--focus ref] [--since N] [--timeout 秒]` | 只读查看当前软件界面文字树、最近操作/报错或等待界面变化（仅用于调试，见下文「看软件当前界面」） |
 | `folders <list\|create\|rename\|move\|delete\|merge\|intersect\|delete-doc\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、文件夹并集/交集（`merge`/`intersect`）、删除资料文件夹（`delete-doc` 默认只删文件夹保留题）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速结构化（整页直出）、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
+| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速结构化（整页直出）、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`multiquestion` 豆包手机版多题截图逐块录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
 | `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
 | `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 已注册的核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
