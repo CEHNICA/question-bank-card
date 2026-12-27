@@ -484,6 +484,17 @@
   white-space: nowrap;
 }
 
+/* 固定纸宽缩放容器：在 Eagle 等未引入 styles.css 的页面也能保持 1280px 下预览等比缩放不溢出左栏 */
+.editor-preview.has-paper-scale {
+  overflow-x: hidden;
+}
+
+.editor-preview.has-paper-scale > .qb-paper-stage {
+  width: var(--qb-paper-width-mm, 178mm);
+  transform: scale(var(--qb-preview-scale, 1));
+  transform-origin: top left;
+}
+
 @media print {
   .qb-fig-handle,
   .qb-fig-layout-trigger,
