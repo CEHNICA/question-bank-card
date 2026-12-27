@@ -47,13 +47,13 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=9">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
-  <link rel="stylesheet" href="/whiteboard.css?v=16">
+  <link rel="stylesheet" href="/whiteboard.css?v=17">
   <script defer src="/static/plugins.js?v=3"></script>
-  <script defer src="/whiteboard-ink-engine.js?v=5"></script>
+  <script defer src="/whiteboard-ink-engine.js?v=6"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
   <script defer src="/whiteboard-archive.js?v=3"></script>
   <script defer src="/whiteboard-replay.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=23"></script>
+  <script defer src="/whiteboard.js?v=24"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -872,6 +872,10 @@
                 <button id="wbPalmRejectBtn" type="button" class="wb-dropdown-item" role="menuitemcheckbox" aria-pressed="false">
                   <span>触屏防误触</span>
                   <span id="wbPalmRejectState" class="wb-menu-state">关</span>
+                </button>
+                <button id="wbMouseInteractBtn" type="button" class="wb-dropdown-item" role="menuitemcheckbox" aria-pressed="false">
+                  <span>鼠标仅交互（笔书写）</span>
+                  <span id="wbMouseInteractState" class="wb-menu-state">自动</span>
                 </button>
                 <button id="wbFitViewBtn" type="button" class="wb-dropdown-item" role="menuitem">
                   <span>适应全部内容</span>

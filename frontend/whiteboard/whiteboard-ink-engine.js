@@ -5698,7 +5698,10 @@
     } else if (shape.kind === 'circle' || shape.kind === 'ellipse') {
       const rx = Number(shape.rx || shape.r || 0);
       const ry = Number(shape.ry || rx);
-      const rot = Number(shape.rotation || 0);
+      // 圆优先使用独立的半径手柄角度 handleAngle，既可 360° 旋转对准任意点，又不影响立体底面半虚线朝向
+      const rot = shape.kind === 'circle'
+        ? Number(Number.isFinite(Number(shape.handleAngle)) ? shape.handleAngle : (shape.rotation || 0))
+        : Number(shape.rotation || 0);
       handles.push({ id: 'center', role: 'center', x: shape.cx, y: shape.cy });
       handles.push({ id: 'rx', role: 'radius', x: shape.cx + rx * Math.cos(rot), y: shape.cy + rx * Math.sin(rot) });
       if (shape.kind === 'ellipse') {
@@ -5804,10 +5807,28 @@
         next.cx = effTarget.x;
         next.cy = effTarget.y;
       } else if (handleId === 'rx') {
-        const r = Math.max(8, Math.hypot(effTarget.x - next.cx, effTarget.y - next.cy));
+        const dx = effTarget.x - next.cx;
+        const dy = effTarget.y - next.cy;
+        const rawDist = Math.hypot(dx, dy);
+        const r = Math.max(8, rawDist);
         next.rx = r;
-        if (next.kind === 'circle') next.ry = r;
-        if (next.r !== undefined) next.r = r;
+        if (next.kind === 'circle') {
+          next.ry = r;
+          if (next.r !== undefined) next.r = r;
+          // 圆的外侧半径控制点支持绕圆心旋转，便于旋转对准并吸附坐标系内的已知点或整点
+          if (rawDist > 1e-4) {
+            let ang = Math.atan2(dy, dx);
+            if (shiftKey) {
+              ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+            }
+            next.handleAngle = ang;
+            if (!next.dashedBackHalf) {
+              next.rotation = ang;
+            }
+          }
+        } else if (next.r !== undefined) {
+          next.r = r;
+        }
       } else if (handleId === 'ry' && next.kind === 'ellipse') {
         next.ry = Math.max(8, Math.hypot(effTarget.x - next.cx, effTarget.y - next.cy));
       }
@@ -6127,6 +6148,7 @@
     if (Number.isFinite(shape.ry)) out.ry = r2(shape.ry);
     if (Number.isFinite(shape.r)) out.r = r2(shape.r);
     if (Number.isFinite(shape.rotation) && Math.abs(shape.rotation) > 1e-4) out.rotation = Math.round(shape.rotation * 10000) / 10000;
+    if (Number.isFinite(shape.handleAngle) && Math.abs(shape.handleAngle) > 1e-4) out.handleAngle = Math.round(shape.handleAngle * 10000) / 10000;
     if (shape.kind === 'cuboid') {
       out.x = r2(shape.x);
       out.y = r2(shape.y);
@@ -6253,6 +6275,7 @@
       if (Number.isFinite(Number(data.ry))) shape.ry = Number(data.ry);
       if (Number.isFinite(Number(data.r))) shape.r = Number(data.r);
       if (Number.isFinite(Number(data.rotation))) shape.rotation = Number(data.rotation);
+      if (Number.isFinite(Number(data.handleAngle))) shape.handleAngle = Number(data.handleAngle);
       if (shape.kind === 'cuboid') {
         shape.x = Number(data.x) || 0;
         shape.y = Number(data.y) || 0;
@@ -6790,22 +6813,123 @@
     return null;
   }
 
+  function formatAxesSnapCoordText(gx, gy, axes) {
+    const me = resolveMathEngine();
+    const scaleMode = axes?.scaleMode === 'pi' ? 'pi' : 'numeric';
+    const xText = me && typeof me.formatCoordNumber === 'function'
+      ? me.formatCoordNumber(gx, scaleMode)
+      : String(Math.round(gx * 100) / 100);
+    const yText = me && typeof me.formatCoordNumber === 'function'
+      ? me.formatCoordNumber(gy, 'numeric')
+      : String(Math.round(gy * 100) / 100);
+    return `(${xText}, ${yText})`;
+  }
+
   /**
-   * 单点吸附（专用于拖拽参数化控制手柄靠近其他对象的特征点、坐标轴或曲线）
+   * 计算圆在坐标系中的精确半径表述（支持整点/半整点下的根式精确值，如 r = 5、r = √5）
+   */
+  function describeCircleRadiusInAxes(circleShape, axesShape, snapMeta = null) {
+    if (!circleShape || circleShape.kind !== 'circle' || !axesShape || axesShape.kind !== 'axes' || !axesShape.origin) {
+      return null;
+    }
+    const unitPx = getAxesUnitPx(axesShape);
+    const xUnitVal = getAxesXUnitValue(axesShape);
+    const yUnitVal = getAxesYUnitValue(axesShape);
+    const rPx = Math.max(0, Number(circleShape.rx || circleShape.r) || 0);
+    if (!Number.isFinite(rPx) || rPx <= 0 || !Number.isFinite(unitPx) || unitPx <= 0) return null;
+
+    const cMath = axesCanvasToMath(axesShape, circleShape.cx, circleShape.cy);
+    const isUniformNumeric = axesShape.scaleMode !== 'pi' && Math.abs(xUnitVal - yUnitVal) < 1e-6;
+    const scalePx = unitPx / yUnitVal;
+    const numericR = rPx / scalePx;
+    const roundedR = Math.round(numericR * 100) / 100;
+
+    let exactText = formatCleanParam(numericR, 2);
+    let isExact = false;
+
+    // 当圆心接近整数坐标且吸附点坐标精确已知（或落在整点）时，优先用无理根式给出精确半径
+    if (isUniformNumeric && snapMeta && Number.isFinite(snapMeta.gx) && Number.isFinite(snapMeta.gy)) {
+      const cxInt = Math.round(cMath.gx);
+      const cyInt = Math.round(cMath.gy);
+      const centerNearInt = Math.abs(cMath.gx - cxInt) <= 0.04 && Math.abs(cMath.gy - cyInt) <= 0.04;
+      const pxInt = Math.round(snapMeta.gx);
+      const pyInt = Math.round(snapMeta.gy);
+      const ptIsInt = Math.abs(snapMeta.gx - pxInt) <= 1e-3 && Math.abs(snapMeta.gy - pyInt) <= 1e-3;
+      const me = resolveMathEngine();
+      if (centerNearInt && ptIsInt && me && typeof me.describeTwoPointsGeometry === 'function') {
+        const geom = me.describeTwoPointsGeometry({ gx: cxInt, gy: cyInt }, { gx: pxInt, gy: pyInt });
+        if (geom && geom.exactDist && geom.exactDist !== '0') {
+          exactText = geom.exactDist;
+          isExact = true;
+        }
+      }
+    }
+
+    return {
+      r: roundedR,
+      exactText,
+      isExact,
+      centerMath: { gx: Math.round(cMath.gx * 100) / 100, gy: Math.round(cMath.gy * 100) / 100 },
+      label: `r = ${exactText}`,
+    };
+  }
+
+  /**
+   * 单点吸附（专用于拖拽参数化控制手柄靠近其他对象的特征点、坐标系落点/整点、坐标轴或曲线）
    */
   function computePointSnap(rawPt, targetShapes, options = {}) {
     if (!rawPt || !Array.isArray(targetShapes) || !targetShapes.length) return null;
     const pointTol = Math.max(2, Number(options.pointTol) || 12);
     const curveTol = Math.max(2, Number(options.curveTol) || 9);
     const alignTol = Math.max(2, Number(options.alignTol) || 7);
+    const allowAxesGrid = Boolean(options.allowAxesGrid);
 
-    // Layer 1: 关键锚点
+    // Layer 1A: 关键锚点 + 坐标系已落点 + 外部传入的坐标系函数特征点（最高优先）
     let bestPt = null;
+    const tryBestPoint = (cand) => {
+      if (!cand) return;
+      if (!bestPt || cand.weighted < bestPt.weighted) bestPt = cand;
+    };
+
     for (let ti = 0; ti < targetShapes.length; ti += 1) {
       const target = targetShapes[ti];
       const tShape = target?.shape || target;
       if (!tShape) continue;
       const tid = target?.id ?? `t${ti}`;
+
+      // 坐标系中已落下的点 A(3, -4)、B(0, 0) 等，优先级与原点同级（确保拖圆半径直接精准落到已知点）
+      if (tShape.kind === 'axes' && tShape.origin && Array.isArray(tShape.points) && tShape.points.length) {
+        for (let pi = 0; pi < tShape.points.length; pi += 1) {
+          const ap = tShape.points[pi];
+          if (!ap || !Number.isFinite(ap.gx) || !Number.isFinite(ap.gy)) continue;
+          const cp = axesMathToCanvas(tShape, ap.gx, ap.gy);
+          const d = Math.hypot(cp.x - rawPt.x, cp.y - rawPt.y);
+          if (d > pointTol) continue;
+          const coordText = formatAxesSnapCoordText(ap.gx, ap.gy, tShape);
+          const ptName = ap.label ? `${ap.label}${coordText}` : coordText;
+          tryBestPoint({
+            x: cp.x,
+            y: cp.y,
+            key: `haxpt:${tid}:${ap.id || pi}`,
+            tier: 'point',
+            label: `吸附 · 点 ${ptName}`,
+            snapPoint: { x: cp.x, y: cp.y },
+            guides: [],
+            dist: d,
+            weighted: d - 0.35,
+            axesMeta: {
+              axesId: tid,
+              kind: 'point',
+              gx: ap.gx,
+              gy: ap.gy,
+              label: ap.label || '',
+              pointId: ap.id || '',
+              axes: tShape,
+            },
+          });
+        }
+      }
+
       const anchors = getShapeAnchorsWithSemantics(tShape);
       for (let ai = 0; ai < anchors.length; ai += 1) {
         const ta = anchors[ai];
@@ -6813,23 +6937,123 @@
         if (d > pointTol) continue;
         const prio = SNAP_ANCHOR_PRIORITY[ta.kind] ?? 4;
         const w = d + prio * 0.4;
-        if (!bestPt || w < bestPt.weighted) {
-          const name = SNAP_ANCHOR_LABEL_MAP[ta.kind] || '锚点';
-          bestPt = {
-            x: ta.x,
-            y: ta.y,
-            key: `hpt:${tid}:${ta.idx}`,
-            tier: 'point',
-            label: `吸附 · ${name}`,
-            snapPoint: { x: ta.x, y: ta.y },
-            guides: [],
-            dist: d,
-            weighted: w,
-          };
-        }
+        const isAxesOrigin = tShape.kind === 'axes' && ta.kind === 'origin';
+        const name = isAxesOrigin ? '原点 O(0, 0)' : (SNAP_ANCHOR_LABEL_MAP[ta.kind] || '锚点');
+        tryBestPoint({
+          x: ta.x,
+          y: ta.y,
+          key: `hpt:${tid}:${ta.idx}`,
+          tier: 'point',
+          label: `吸附 · ${name}`,
+          snapPoint: { x: ta.x, y: ta.y },
+          guides: [],
+          dist: d,
+          weighted: w,
+          ...(isAxesOrigin ? {
+            axesMeta: {
+              axesId: tid,
+              kind: 'origin',
+              gx: 0,
+              gy: 0,
+              label: 'O',
+              axes: tShape,
+            },
+          } : {}),
+        });
+      }
+    }
+
+    // 外部传入的坐标系函数特征点（交点 / 零点 / 截距 / 极值点）
+    if (Array.isArray(options.extraSnapPoints) && options.extraSnapPoints.length) {
+      for (let ei = 0; ei < options.extraSnapPoints.length; ei += 1) {
+        const ep = options.extraSnapPoints[ei];
+        if (!ep || !Number.isFinite(ep.x) || !Number.isFinite(ep.y)) continue;
+        const d = Math.hypot(ep.x - rawPt.x, ep.y - rawPt.y);
+        if (d > pointTol) continue;
+        const prio = Number.isFinite(ep.priority) ? ep.priority : 0.6;
+        tryBestPoint({
+          x: ep.x,
+          y: ep.y,
+          key: `hextra:${ep.id || ei}`,
+          tier: 'point',
+          label: ep.label ? `吸附 · ${ep.label}` : '吸附 · 特征点',
+          snapPoint: { x: ep.x, y: ep.y },
+          guides: [],
+          dist: d,
+          weighted: d + prio * 0.4,
+          axesMeta: ep.axesMeta || null,
+        });
       }
     }
     if (bestPt) return bestPt;
+
+    // Layer 1B: 坐标系整点格点（优先级高于坐标轴线与普通轮廓，方便直接沿轴或网格拉出确定半径的圆）
+    if (allowAxesGrid) {
+      let bestGrid = null;
+      for (let ti = 0; ti < targetShapes.length; ti += 1) {
+        const target = targetShapes[ti];
+        const tShape = target?.shape || target;
+        if (!tShape || tShape.kind !== 'axes' || !tShape.origin) continue;
+        const tid = target?.id ?? `t${ti}`;
+        if (
+          rawPt.x < tShape.minX - pointTol
+          || rawPt.x > tShape.maxX + pointTol
+          || rawPt.y < tShape.minY - pointTol
+          || rawPt.y > tShape.maxY + pointTol
+        ) {
+          continue;
+        }
+        const unitPx = getAxesUnitPx(tShape);
+        if (!Number.isFinite(unitPx) || unitPx < 8) continue;
+        const head = Math.max(9, Math.min(16, Math.min(tShape.maxX - tShape.minX, tShape.maxY - tShape.minY) * 0.08));
+        const mathPt = axesCanvasToMath(tShape, rawPt.x, rawPt.y);
+        const xUnit = getAxesXUnitValue(tShape);
+        const yUnit = getAxesYUnitValue(tShape);
+        const ix = Math.round(mathPt.gx / xUnit);
+        const iy = Math.round(mathPt.gy / yUnit);
+        const gx = ix * xUnit;
+        const gy = iy * yUnit;
+        const gCanvas = axesMathToCanvas(tShape, gx, gy);
+        const inSafeInner = gCanvas.x >= tShape.minX + 4
+          && gCanvas.x <= tShape.maxX - head * 1.1
+          && gCanvas.y >= tShape.minY + head * 1.1
+          && gCanvas.y <= tShape.maxY - 4;
+        if (!inSafeInner) continue;
+        const gridTol = Math.min(pointTol, Math.max(5.5, unitPx * 0.44));
+        const d = Math.hypot(gCanvas.x - rawPt.x, gCanvas.y - rawPt.y);
+        if (d > gridTol) continue;
+        if (!bestGrid || d < bestGrid.dist) {
+          const guides = [];
+          if (ix !== 0 && iy !== 0) {
+            guides.push({ from: gCanvas, to: { x: gCanvas.x, y: tShape.origin.y }, axis: 'y' });
+            guides.push({ from: gCanvas, to: { x: tShape.origin.x, y: gCanvas.y }, axis: 'x' });
+          }
+          const coordText = formatAxesSnapCoordText(gx, gy, tShape);
+          bestGrid = {
+            x: gCanvas.x,
+            y: gCanvas.y,
+            key: `haxgrid:${tid}:${ix}:${iy}`,
+            tier: 'point',
+            label: `吸附 · 整点 ${coordText}`,
+            snapPoint: { x: gCanvas.x, y: gCanvas.y },
+            guides,
+            dist: d,
+            // 整点释放圈按格距收紧，相邻整点切换时顺滑不粘手
+            releaseTol: Math.max(gridTol * 1.18, Math.min(pointTol * 1.5, unitPx * 0.56)),
+            axesMeta: {
+              axesId: tid,
+              kind: 'grid',
+              ix,
+              iy,
+              gx,
+              gy,
+              axes: tShape,
+            },
+          };
+        }
+      }
+      if (bestGrid) return bestGrid;
+    }
 
     // Layer 2: 目标轮廓 / 坐标轴 / 圆周 / 曲线
     let bestCrv = null;
@@ -7050,9 +7274,25 @@
 
     if (lock) {
       if (lock.tier === 'curve') {
+        // 沿坐标轴/曲线滑轨滑动时，若进入更高优先级的已落点或坐标系整点范围内，立即升级吸附到该点
+        const upgradePt = computePointSnap(rawPt, targetShapes, {
+          ...options,
+          curveTol: 0.001,
+          allowAlign: false,
+        });
+        if (upgradePt && upgradePt.tier === 'point' && upgradePt.key !== cooldownKey) {
+          return {
+            pt: { x: upgradePt.x, y: upgradePt.y },
+            snapped: true,
+            snap: upgradePt,
+            nextState: { lock: upgradePt, cooldownKey: null, cooldownOrigin: null },
+          };
+        }
         const reEval = computePointSnap(rawPt, targetShapes, {
           ...options,
           pointTol: 0.001,
+          allowAxesGrid: false,
+          extraSnapPoints: [],
           curveTol: releaseTol,
           allowAlign: false,
         });
@@ -7068,8 +7308,9 @@
         cooldownOrigin = { x: lock.x, y: lock.y };
         lock = null;
       } else {
+        const effReleaseTol = Number.isFinite(lock.releaseTol) ? Math.min(releaseTol, lock.releaseTol) : releaseTol;
         const pullDist = Math.hypot(rawPt.x - lock.x, rawPt.y - lock.y);
-        if (pullDist <= releaseTol) {
+        if (pullDist <= effReleaseTol) {
           return {
             pt: { x: lock.x, y: lock.y },
             snapped: true,
@@ -8832,6 +9073,7 @@
     nearestPointOnShapeContour,
     computeObjectSnap,
     computePointSnap,
+    describeCircleRadiusInAxes,
     resolveSnapWithHysteresis,
     resolvePointSnapWithHysteresis,
     snapRulerAngleDeg,
