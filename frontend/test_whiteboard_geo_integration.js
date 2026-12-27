@@ -36,3 +36,23 @@ test('几何约束层遵守撤销服务规范：不自行监听 Ctrl+Z / Ctrl+Y'
   assert.ok(!/key\s*===\s*['"]y['"]/i.test(ui), '几何 UI 不得自行处理 Ctrl+Y');
   assert.ok(ui.includes('dispatchNoAnnounce') && ui.includes('ed.dispatch(cmd, true)'), '拖动预览走 dispatchNoAnnounce、提交走单次 dispatch 入历史栈');
 });
+
+test('index.html 引用的非 vendor 本地 JS/CSS 均已在 Django urls.py 显式注册路由', () => {
+  const html = read('index.html');
+  const urlsPy = fs.readFileSync(path.join(__dirname, '..', 'backend', 'qb_server', 'urls.py'), 'utf8');
+  const refs = new Set();
+  const re = /(?:src|href)="(\/[^"?]+)\.(js|css)(?:\?[^"]*)?"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const rel = `${m[1]}.${m[2]}`;
+    if (rel.startsWith('/vendor/')) continue;
+    refs.add(rel.replace(/^\//, ''));
+  }
+  assert.ok(refs.has('whiteboard-geo-engine.js') && refs.has('whiteboard-geo-ui.js'), 'HTML 须引用两个几何脚本');
+  for (const rel of refs) {
+    assert.ok(
+      urlsPy.includes(`"${rel}"`) || urlsPy.includes(`'${rel}'`),
+      `${rel} 必须在 backend/qb_server/urls.py 中显式注册 path("${rel}", ...)，否则真实服务返回 404`,
+    );
+  }
+});

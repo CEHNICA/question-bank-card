@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.10.8
+
+- **热修：补注册 `whiteboard-geo-engine.js` 与 `whiteboard-geo-ui.js` 后端路由（修复 3.10.7 点击「几何画板」无反应）**：
+  - `backend/qb_server/urls.py` 显式补注册两个几何脚本路由（`application/javascript; charset=utf-8`）。3.10.7 中 HTML 已引用两脚本，但真实 Django 服务返回 404（此前验证脚本用自带静态服务器读目录绕过了 `urls.py`，故未暴露）。
+  - 防回归双门禁：`backend/core/test_whiteboard.py` 断言两路由 200 且含 `WhiteboardGeoEngine` / `WhiteboardGeoUI`；`frontend/test_whiteboard_geo_integration.js` 断言 `index.html` 所有非 `/vendor/` 本地 JS/CSS 均在 `urls.py` 有显式 `path(...)` 注册。
+  - 同步将 `APP_VERSION` 升至 `3.10.8`，补充发版说明与更新记录。
+
 ## 3.10.7
 
 - **白板套索整体移动与参数同步修复（PR #198）**：

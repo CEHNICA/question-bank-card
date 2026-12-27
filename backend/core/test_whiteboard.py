@@ -400,6 +400,19 @@ class WhiteboardTests(TestCase):
             ink_resp.close()
         self.assertIn(b"recognizeShape", ink_bytes)
 
+        for geo_path, marker in (
+            ("/whiteboard-geo-engine.js", b"WhiteboardGeoEngine"),
+            ("/whiteboard-geo-ui.js", b"WhiteboardGeoUI"),
+        ):
+            geo_resp = self.client.get(geo_path)
+            self.assertEqual(geo_resp.status_code, 200, geo_path)
+            geo_bytes = (
+                b"".join(geo_resp.streaming_content) if getattr(geo_resp, "streaming", False) else geo_resp.content
+            )
+            if hasattr(geo_resp, "close"):
+                geo_resp.close()
+            self.assertIn(marker, geo_bytes)
+
         js_resp = self.client.get("/vendor/js-draw/js-draw.bundle.js")
         self.assertEqual(js_resp.status_code, 200)
         js_bytes = b"".join(js_resp.streaming_content)
