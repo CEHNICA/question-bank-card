@@ -306,3 +306,115 @@ test("#97: slot-aware media extraction, option figure placement, 5 independent a
   assert.equal(farDrop.x, 300);
   assert.equal(farDrop.y, 200);
 });
+
+test("白板题卡无框化、防双图重影、左上角锚定与题图比例自动规划回归校验", () => {
+  const doc = createMiniDocument();
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  const wbCss = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.css"), "utf8");
+
+  // 1. independentFigures + row 排版允许题干与独立配图左右紧贴排布，且受 maxFigureHeightPx 约束不偏大
+  const q = {
+    id: "q-wb-frameless-1",
+    number: 1,
+    question_type: "solution",
+    question_type_label: "解答题",
+    content: {
+      stem: "如图1.1-9，已知平行四边形 $ABCD$，过平面 $AC$ 外一点 $O$ 作射线 $OA,OB,OC,OD$，求证：$E,F,G,H$ 四点共面。",
+      figures: [{ id: "f1", slot: "stem", url: "/fig/f1.png", width_mm: 110, naturalWidth: 420, naturalHeight: 440 }],
+    },
+  };
+  const rowBuilt = QBCard.buildDom(q, {
+    document: doc,
+    widthPx: 720,
+    layoutMode: "row",
+    figureWidth: 196,
+    maxFigureHeightPx: 160,
+    clampExplicitToBox: true,
+    independentFigures: true,
+    media: [{
+      url: "/fig/f1.png",
+      slot: "stem",
+      figId: "f1",
+      figIndex: 0,
+      widthMm: 110,
+      naturalWidth: 420,
+      naturalHeight: 440,
+    }],
+  });
+  assert.equal(rowBuilt.independentFigures, true);
+  assert.ok(rowBuilt.card.querySelector(".qb-card-body").className.includes("is-row"), "独立配图应与题干左右协调排布");
+  const anchor = rowBuilt.card.querySelector(".qb-fig-anchor");
+  assert.ok(anchor, "应生成独立配图锚点");
+  assert.ok(parseFloat(anchor.style.height) <= 160, `方/高立体几何图高度应克制在 160px 内，实得 ${anchor.style.height}`);
+  assert.ok(parseFloat(anchor.style.width) <= 196, `配图宽度应克制在 196px 内，实得 ${anchor.style.width}`);
+
+  // 2. 白板无框样式仅作用于 .is-wb-frameless，彻底去除绿框、外框、绿徽章、图框与虚线占位框
+  assert.ok(wbJs.includes(".qb-card.is-wb-frameless{background:transparent!important;border:none!important;border-left:none!important"), "QB_TYPESET_CARD_CSS 应去除白板题卡外框与绿竖条");
+  assert.ok(wbJs.includes(".qb-card.is-wb-frameless .qb-card-badge{background:rgba(31,41,51,0.07)!important;"), "白板无框模式应去绿徽章");
+  assert.ok(wbJs.includes(".qb-card.is-wb-frameless .qb-fig-anchor{border:none!important;border-radius:0!important;background:transparent!important;}"), "白板题卡独立图占位锚点不应绘制虚线框");
+  assert.match(wbCss, /\.wb-image-frame\.is-subtle\s*\{[\s\S]*?border-color:\s*transparent;/, "独立配图悬停时只展示四角句柄，不再显示虚线框");
+
+  // 3. 题卡标签支持 ind=1|fl=2 往返，自动比例规划与左上角锚定视口回归
+  const ctx = {
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Infinity,
+  };
+  vm.runInNewContext(
+    [
+      "const CARD_LABEL_PREFIX = 'tiyouju-question-card';",
+      "const CARD_FIGURE_WIDTH_MIN = 140;",
+      "const CARD_FIGURE_WIDTH_MAX = 780;",
+      "const CARD_FIGURE_WIDTH_DEFAULT = 280;",
+      "const CARD_FIGURE_ROW_MAX = 340;",
+      "const CARD_IMAGE_ONLY_WIDTH_MIN = 220;",
+      "const CARD_IMAGE_ONLY_WIDTH_MAX = 960;",
+      "const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;",
+      functionSource(wbJs, "formatQuestionCardLabel"),
+      functionSource(wbJs, "parseQuestionCardLabel"),
+      functionSource(wbJs, "planWhiteboardQuestionProportion"),
+      functionSource(wbJs, "computeStageCenteredViewportSpec"),
+    ].join("\n"),
+    ctx,
+  );
+
+  const lbl = ctx.formatQuestionCardLabel({ figureWidth: 196, cardWidth: 720, layoutMode: "row", independent: true, frameless: true, framelessVersion: 2 });
+  const parsed = ctx.parseQuestionCardLabel(lbl);
+  assert.equal(parsed.isCard, true);
+  assert.equal(parsed.independent, true);
+  assert.equal(parsed.frameless, true);
+  assert.equal(parsed.framelessVersion, 2);
+
+  const plannedShort = ctx.planWhiteboardQuestionProportion(q, 1440, { hasDiagrams: true, isImageOnly: false, figureCount: 1 });
+  assert.equal(plannedShort.layoutMode, "row");
+  assert.ok(plannedShort.cardWidth >= 640 && plannedShort.cardWidth <= 740, `短题块宽应克制在左上角 640~740px，实得 ${plannedShort.cardWidth}px`);
+  assert.ok(plannedShort.figureWidth <= 200 && plannedShort.maxFigureHeightPx <= 165, "短题配图应克制比例无需手动挪动缩小");
+
+  const initTopLeft = ctx.computeStageCenteredViewportSpec(
+    { x: 32, y: 64, w: 720, h: 170 },
+    { scale: 1, tx: 0, ty: 0, wasAutoScaled: false },
+    { width: 1440, height: 900 },
+    { mode: "initial" },
+  );
+  assert.equal(initTopLeft.scale, 1);
+  assert.equal(initTopLeft.tx + 32, 32, "题目应稳稳锚定在画板左上方而非被推到屏幕中间");
+
+  const reflowTopLeft = ctx.computeStageCenteredViewportSpec(
+    { x: 32, y: 64, w: 720, h: 170 },
+    { scale: 1, tx: 0, ty: 0, wasAutoScaled: false },
+    { width: 1100, height: 900 },
+    { mode: "reflow", prevStageWidth: 1440 },
+  );
+  assert.equal(reflowTopLeft.tx + 32, 32, "伴学侧栏开关后左上角题面仍保持左上方锚定");
+
+  // 4. 防双图重影契约
+  const syncOverlaySrc = functionSource(wbJs, "syncCardFigureOverlay");
+  assert.ok(syncOverlaySrc.includes("getLiveQuestionFigureElements().length > 0"), "存在独立配图时必须隐藏旧 #wbCardFigHandle 避免冲突出双图");
+  const resizeSrc = functionSource(wbJs, "resizeQuestionCardFigure");
+  assert.ok(resizeSrc.includes("const liveIndepFigs = getLiveQuestionFigureElements()"), "resizeQuestionCardFigure 必须优先缩放现有独立配图而非烘焙重复图");
+  assert.ok(wbJs.includes("async function healQuestionCardLayoutOnBoard("), "应包含旧版带框/双图画板自动无损自愈逻辑");
+});
