@@ -47,9 +47,11 @@
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=9">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
-  <link rel="stylesheet" href="/whiteboard.css?v=17">
+  <link rel="stylesheet" href="/whiteboard.css?v=18">
   <script defer src="/static/plugins.js?v=3"></script>
   <script defer src="/whiteboard-ink-engine.js?v=6"></script>
+  <script defer src="/whiteboard-geo-engine.js?v=1"></script>
+  <script defer src="/whiteboard-geo-ui.js?v=1"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
   <script defer src="/whiteboard-archive.js?v=3"></script>
   <script defer src="/whiteboard-replay.js?v=1"></script>
@@ -434,6 +436,17 @@
                 <path d="M11.8 18.8L14.5 21"/>
               </svg>
               <span class="wb-tool-kbd" aria-hidden="true">S</span>
+            </button>
+
+            <!-- 几何画板（原生约束几何层） -->
+            <button type="button" class="wb-tool-btn" data-tool="geo" data-tip="几何画板 · 点线圆约束构造，拖母点自动联动，字母随解析配图导出" aria-label="几何画板" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="5" cy="18" r="2"/>
+                <circle cx="19" cy="18" r="2"/>
+                <circle cx="12" cy="4.5" r="2"/>
+                <path d="M6.8 16.6L10.4 6.4M13.6 6.4L17.2 16.6M7 18h10"/>
+                <path d="M4 21h16" stroke-dasharray="2 2.5"/>
+              </svg>
             </button>
 
             <!-- 文字 -->
