@@ -2471,6 +2471,56 @@
     return restored;
   }
 
+  function restoreParametricShapesFromComponents(components, rawLoadSaveDataList = null, legacyParametricMap = null) {
+    const engine = window.WhiteboardInkEngine;
+    if (!engine || !Array.isArray(components) || typeof engine.deserializeParametricShape !== 'function') return 0;
+    let restored = 0;
+    const seenIds = new Set();
+    for (let i = 0; i < components.length; i += 1) {
+      const comp = components[i];
+      if (!comp || typeof comp.getId !== 'function' || typeof comp.getBBox !== 'function') continue;
+      if (typeof comp.getParts !== 'function' || (typeof isQuestionCardComponent === 'function' && isQuestionCardComponent(comp))) continue;
+      const id = comp.getId();
+      if (!id || seenIds.has(id) || state.snappedShapeMap.has(id)) continue;
+      const lsd = (rawLoadSaveDataList && rawLoadSaveDataList[i]) || comp.getLoadSaveData?.() || null;
+      const rawJson = typeof engine.extractDataWbShapeFromLoadSaveData === 'function'
+        ? engine.extractDataWbShapeFromLoadSaveData(lsd)
+        : '';
+      let shape = rawJson ? engine.deserializeParametricShape(rawJson) : null;
+      if (!shape && legacyParametricMap && legacyParametricMap[id]) {
+        const leg = legacyParametricMap[id];
+        const rawShape = leg?.shapeScreen || leg?.shape || null;
+        if (rawShape && typeof rawShape.kind === 'string' && typeof engine.serializeParametricShape === 'function') {
+          shape = engine.deserializeParametricShape(engine.serializeParametricShape(rawShape));
+          if (shape) attachParametricMetadata(comp, shape);
+        }
+      }
+      if (!shape || !shape.kind) continue;
+      const firstPart = comp.getParts?.()[0];
+      const strokeColor = firstPart?.style?.stroke?.color || firstPart?.style?.fill || hexToColor4('#1c242b', 1);
+      const strokeWidth = Math.max(0.8, Number(firstPart?.style?.stroke?.width) || 3);
+      const entry = registerSnappedShape({
+        element: comp,
+        rawStroke: null,
+        shapeScreen: shape,
+        color: strokeColor,
+        widthCanvas: strokeWidth,
+        dashLen: 12,
+        gapLen: 8,
+      });
+      if (entry) {
+        seenIds.add(id);
+        restored += 1;
+        if (Array.isArray(shape.anchors)) state.shapeAnchorMap.set(id, shape.anchors);
+      }
+    }
+    const liveSet = new Set(state.editor?.image?.getAllElements?.() || []);
+    for (const [key, item] of state.snappedShapeMap.entries()) {
+      if (!item?.element || !liveSet.has(item.element)) state.snappedShapeMap.delete(key);
+    }
+    return restored;
+  }
+
   function registerSnappedShape(entry) {
     const elId = entry?.element?.getId?.();
     if (!elId || !entry.shapeScreen) return null;
@@ -4880,7 +4930,10 @@
     else editor.dispatch(cmd);
 
     const oldId = entry.element.getId?.();
-    if (oldId) state.shapeAnchorMap.delete(oldId);
+    if (oldId) {
+      state.shapeAnchorMap.delete(oldId);
+      state.snappedShapeMap.delete(oldId);
+    }
     const newId = rebuilt.getId?.();
     if (newId && Array.isArray(shapeReady.anchors)) {
       state.shapeAnchorMap.set(newId, shapeReady.anchors);
@@ -6080,12 +6133,33 @@
   function commitShapeParamUpdate(entry, nextShape, { toastText = '', syncCard = true } = {}) {
     if (!entry || !nextShape) return null;
     if (nextShape.kind === 'axes') {
+      if (entry.shapeScreen && typeof rebuildAxesEntry === 'function') {
+        const aSer = window.WhiteboardInkEngine?.serializeParametricShape?.(entry.shapeScreen);
+        const bSer = window.WhiteboardInkEngine?.serializeParametricShape?.(nextShape);
+        if (aSer && aSer === bSer && !toastText) {
+          if (state.paramCard?.entry === entry) { state.paramCard.livePreviewShape = null; ensureLaserLoop?.(); }
+          return entry;
+        }
+      }
       return rebuildAxesEntry(entry, nextShape, { toastText, syncPanel: true });
     }
     const editor = state.editor;
     const jd = window.jsdraw;
     const engine = window.WhiteboardInkEngine;
     if (!entry.element || !editor?.image || !editor?.viewport || !jd || !engine) return null;
+    // 同值不重建：不擦除重画、不弹新撤销记录、不触发多余自动保存
+    if (entry.shapeScreen && typeof engine.serializeParametricShape === 'function') {
+      const prevSer = engine.serializeParametricShape(entry.shapeScreen);
+      const nextSer = engine.serializeParametricShape(nextShape);
+      if (prevSer && prevSer === nextSer) {
+        if (state.paramCard?.entry === entry && state.paramCard.livePreviewShape) {
+          state.paramCard.livePreviewShape = null;
+          if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+        }
+        if (toastText && typeof showToast === 'function') showToast('参数已是当前设置，无需重复修改', 'info', 1800);
+        return entry;
+      }
+    }
     const currentElems = editor.image.getAllElements?.() || [];
     if (!currentElems.includes(entry.element)) return null;
 
@@ -6110,7 +6184,10 @@
     else editor.dispatch(cmd);
 
     const oldId = entry.element.getId?.();
-    if (oldId) state.shapeAnchorMap.delete(oldId);
+    if (oldId) {
+      state.shapeAnchorMap.delete(oldId);
+      state.snappedShapeMap.delete(oldId);
+    }
     const newId = rebuilt.getId?.();
     if (newId && Array.isArray(shapeReady.anchors)) {
       state.shapeAnchorMap.set(newId, shapeReady.anchors);
@@ -6448,6 +6525,7 @@
         commitShapeParamUpdate(entry, nextShape);
       });
 
+      let lastCommittedVal = Number(value) || 0;
       const commitText = () => {
         const parsedVal = engine.parsePositiveParamExpr(input.value);
         if (!Number.isFinite(parsedVal)) {
@@ -6455,6 +6533,12 @@
           return;
         }
         input.classList.remove('is-invalid');
+        if (Math.abs(parsedVal - lastCommittedVal) < 1e-9) {
+          input.value = String(lastCommittedVal);
+          return;
+        }
+        lastCommittedVal = parsedVal;
+        input.value = String(parsedVal);
         const nextShape = engine.applyConicParameters(entry.shapeScreen, { [key]: parsedVal }, hostAxes);
         commitShapeParamUpdate(entry, nextShape);
       };
@@ -6462,6 +6546,7 @@
         if (evt.key === 'Enter') {
           evt.preventDefault();
           commitText();
+          input.blur();
         }
       });
       input.addEventListener('blur', commitText);
@@ -6525,6 +6610,7 @@
         inp.type = 'text';
         inp.className = 'wb-param-num-input';
         inp.value = String(curVal);
+        let lastCommittedCoord = Number(curVal) || 0;
         const commitCoord = () => {
           const v = engine.parsePositiveParamExpr(inp.value, { allowZero: true, allowNegative: true });
           if (!Number.isFinite(v)) {
@@ -6532,6 +6618,12 @@
             return;
           }
           inp.classList.remove('is-invalid');
+          if (Math.abs(v - lastCommittedCoord) < 1e-9) {
+            inp.value = String(lastCommittedCoord);
+            return;
+          }
+          lastCommittedCoord = v;
+          inp.value = String(v);
           const nextSh = engine.applyConicParameters(entry.shapeScreen, { [fieldKey]: v }, hostAxes);
           commitShapeParamUpdate(entry, nextSh);
         };
@@ -6539,6 +6631,7 @@
           if (evt.key === 'Enter') {
             evt.preventDefault();
             commitCoord();
+            inp.blur();
           }
         });
         inp.addEventListener('blur', commitCoord);
@@ -6578,7 +6671,7 @@
     }
 
     actions.appendChild(makeChip('参数取整', {
-      onClick: () => commitShapeParamUpdate(entry, engine.snapConicParametersToClean(entry.shapeScreen, hostAxes), { toastText: '已将参数规整为整/半整刻度（Ctrl+Z 可撤销）' }),
+      onClick: () => commitShapeParamUpdate(entry, engine.snapConicParametersToClean(entry.shapeScreen, hostAxes), { toastText: '已将方程分母与半轴参数规整为干净数值（Ctrl+Z 可撤销）' }),
     }));
     if (hostAxes && !hostInfo?.isOriginAligned) {
       actions.appendChild(makeChip('居中原点', {
@@ -6586,14 +6679,22 @@
       }));
     }
     actions.appendChild(makeChip(p.showEquation ? '贴出方程 ✓' : '贴出方程', {
-      active: p.showEquation,
-      onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showEquation: !p.showEquation }, hostAxes)),
+      active: Boolean(p.showEquation && hostAxes),
+      onClick: () => {
+        if (!p.showEquation && !hostAxes) {
+          showToast('曲线尚未关联坐标系：请先放入坐标系再贴标准方程，避免印出误导方程', 'info', 3200);
+          return;
+        }
+        commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showEquation: !p.showEquation }, hostAxes));
+      },
     }));
     controls.appendChild(actions);
 
     const hint = document.createElement('div');
     hint.className = 'wb-param-hint';
-    hint.textContent = '支持输入 √3、sqrt(2)、3/2 等表达式 · Ctrl+Z 可撤销';
+    hint.textContent = hostAxes
+      ? '支持输入 √3、sqrt(2)、3/2 等表达式 · 贴出的公式可直接拖拽换位 · Ctrl+Z 可撤销'
+      : '未关联坐标系，暂不提供标准方程标签 · 支持输入 √3、3/2 · Ctrl+Z 可撤销';
     controls.appendChild(hint);
   }
 
@@ -8397,7 +8498,6 @@
       const jdA = window.jsdraw;
       const engineA = window.WhiteboardInkEngine;
       const meA = typeof getMathEngine === 'function' ? getMathEngine() : null;
-      const scaleA = Math.max(0.05, vpA.getScaleFactor ? vpA.getScaleFactor() : 1);
       const renderAreaA = els.canvasHost?.querySelector('.imageEditorRenderArea');
       const hitRectA = (renderAreaA || els.canvasStage)?.getBoundingClientRect?.();
       const stageRectA = els.canvasStage?.getBoundingClientRect?.();
@@ -8425,95 +8525,6 @@
         ctx.fillText(text, bx + tw / 2, by + 10);
         ctx.restore();
       };
-      const drawHaloTextA = (text, x, y, { font, align = 'center', baseline = 'middle', color = '#334155' } = {}) => {
-        ctx.font = font;
-        ctx.textAlign = align;
-        ctx.textBaseline = baseline;
-        ctx.lineWidth = 3.2;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-        ctx.lineJoin = 'round';
-        ctx.strokeText(text, x, y);
-        ctx.fillStyle = color;
-        ctx.fillText(text, x, y);
-      };
-
-      const liveAxes = typeof getLiveAxesEntries === 'function' ? getLiveAxesEntries() : [];
-      for (let ai = 0; ai < liveAxes.length; ai += 1) {
-        const axEntry = liveAxes[ai];
-        const isDraggingWhole = state.shapeDrag?.active && state.shapeDrag.moved && state.shapeDrag.entry === axEntry;
-        const dxShift = isDraggingWhole ? (state.shapeDrag.dxCanvas || 0) : 0;
-        const dyShift = isDraggingWhole ? (state.shapeDrag.dyCanvas || 0) : 0;
-        const sh = (state.paramHandleDrag?.active && state.paramHandleDrag.entry === axEntry && state.paramHandleDrag.previewShape)
-          ? state.paramHandleDrag.previewShape
-          : axEntry.shapeScreen;
-        if (!sh || sh.kind !== 'axes' || !sh.origin) continue;
-        const toStageSh = (ptC) => toStageA({ x: ptC.x + dxShift, y: ptC.y + dyShift });
-        const oStage = toStageSh(sh.origin);
-        const xEndStage = toStageSh({ x: sh.maxX, y: sh.origin.y });
-        const yEndStage = toStageSh({ x: sh.origin.x, y: sh.minY });
-        const unitPx = engineA.getAxesUnitPx(sh);
-        const unitScreen = unitPx * scaleA;
-        const head = Math.max(9, Math.min(16, Math.min(sh.maxX - sh.minX, sh.maxY - sh.minY) * 0.08));
-
-        if (sh.showNumbers !== false) {
-          ctx.save();
-          // 轴端 x, y, O 标识
-          drawHaloTextA('x', xEndStage.x - 4, xEndStage.y + 13, { font: 'italic 600 13px "Cambria Math", "Times New Roman", serif', color: '#1e293b' });
-          drawHaloTextA('y', yEndStage.x + 12, yEndStage.y + 4, { font: 'italic 600 13px "Cambria Math", "Times New Roman", serif', color: '#1e293b' });
-          drawHaloTextA('O', oStage.x - 10, oStage.y + 12, { font: 'italic 600 12px "Cambria Math", "Times New Roman", serif', color: '#334155' });
-
-          // 自适应刻度数字（防缩放重叠）
-          if (unitScreen >= 14) {
-            const isPi = sh.scaleMode === 'pi';
-            const xStride = isPi ? (unitScreen >= 40 ? 1 : 2) : (unitScreen >= 28 ? 1 : (unitScreen >= 18 ? 2 : 5));
-            const yStride = unitScreen >= 26 ? 1 : (unitScreen >= 17 ? 2 : 5);
-            const numFont = '500 10.5px ui-sans-serif, system-ui, sans-serif';
-            const xUnitVal = engineA.getAxesXUnitValue(sh);
-            const yUnitVal = typeof engineA.getAxesYUnitValue === 'function' ? engineA.getAxesYUnitValue(sh) : 1;
-
-            for (let k = 1; sh.origin.x + k * unitPx < sh.maxX - head * 1.4; k += 1) {
-              if (k % xStride !== 0) continue;
-              const sp = toStageSh({ x: sh.origin.x + k * unitPx, y: sh.origin.y });
-              const lbl = meA ? meA.formatCoordNumber(k * xUnitVal, isPi ? 'pi' : 'numeric') : String(k * xUnitVal);
-              drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
-            }
-            for (let k = 1; sh.origin.x - k * unitPx > sh.minX + 10; k += 1) {
-              if (k % xStride !== 0) continue;
-              const sp = toStageSh({ x: sh.origin.x - k * unitPx, y: sh.origin.y });
-              const lbl = meA ? meA.formatCoordNumber(-k * xUnitVal, isPi ? 'pi' : 'numeric') : String(-k * xUnitVal);
-              drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
-            }
-            for (let k = 1; sh.origin.y - k * unitPx > sh.minY + head * 1.4; k += 1) {
-              if (k % yStride !== 0) continue;
-              const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y - k * unitPx });
-              const lbl = meA ? meA.formatCoordNumber(k * yUnitVal, 'numeric') : String(k * yUnitVal);
-              drawHaloTextA(lbl, sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
-            }
-            for (let k = 1; sh.origin.y + k * unitPx < sh.maxY - 10; k += 1) {
-              if (k % yStride !== 0) continue;
-              const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y + k * unitPx });
-              const lbl = meA ? meA.formatCoordNumber(-k * yUnitVal, 'numeric') : String(-k * yUnitVal);
-              drawHaloTextA(lbl, sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
-            }
-          }
-
-          // 已落点字母与坐标标签 A(1, 1)
-          const pts = Array.isArray(sh.points) ? sh.points : [];
-          for (let pi = 0; pi < pts.length; pi += 1) {
-            const pt = pts[pi];
-            if (!pt || !Number.isFinite(pt.gx) || !Number.isFinite(pt.gy)) continue;
-            const cp = engineA.axesMathToCanvas(sh, pt.gx, pt.gy);
-            const sp = toStageSh(cp);
-            const txt = `${pt.label || ''}${formatAxesCoordPair(pt.gx, pt.gy, sh)}`;
-            drawHaloTextA(txt, sp.x + 8, sp.y - 11, {
-              font: '600 11.5px ui-sans-serif, system-ui, sans-serif',
-              align: 'left',
-              color: '#0f172a',
-            });
-          }
-          ctx.restore();
-        }
-      }
 
       // 公式浮窗实时预览曲线
       if (state.mathPanel?.open && state.mathPanel.previewParsed?.ok && state.mathPanel.entry?.shapeScreen?.kind === 'axes' && meA) {
@@ -8744,82 +8755,15 @@
         }
       }
 
-      if (typeof engineA.extractConicEquationInfo === 'function' && typeof engineA.findHostAxesForShape === 'function') {
-        const liveElemsEq = new Set(state.editor.image?.getAllElements?.() || []);
-        const effectiveAxesShapes = liveAxes.map((axE) => {
-          if (state.paramHandleDrag?.active && state.paramHandleDrag.entry === axE && state.paramHandleDrag.previewShape) {
-            return state.paramHandleDrag.previewShape;
-          }
-          if (state.paramCard?.open && state.paramCard.entry === axE && state.paramCard.livePreviewShape) {
-            return state.paramCard.livePreviewShape;
-          }
-          return axE.shapeScreen;
-        });
-        for (const cEntry of state.snappedShapeMap.values()) {
-          if (!cEntry?.element || !liveElemsEq.has(cEntry.element)) continue;
-          const baseSh = cEntry.shapeScreen;
-          if (!baseSh || !baseSh.showEquation || !['hyperbola', 'parabola', 'circle', 'ellipse'].includes(baseSh.kind)) continue;
-          let effSh = baseSh;
-          if (state.paramHandleDrag?.active && state.paramHandleDrag.entry === cEntry && state.paramHandleDrag.previewShape) {
-            effSh = state.paramHandleDrag.previewShape;
-          } else if (state.paramCard?.open && state.paramCard.entry === cEntry && state.paramCard.livePreviewShape) {
-            effSh = state.paramCard.livePreviewShape;
-          }
-          const dragShift = (state.shapeDrag?.active && state.shapeDrag.moved && state.shapeDrag.entry === cEntry)
-            ? { dx: state.shapeDrag.dxCanvas || 0, dy: state.shapeDrag.dyCanvas || 0 }
-            : { dx: 0, dy: 0 };
-          let evalSh = effSh;
-          if (dragShift.dx || dragShift.dy) {
-            evalSh = engineA.cloneShape(effSh);
-            translateShapeGeometry(evalSh, dragShift.dx, dragShift.dy);
-          }
-          const hostRes = engineA.findHostAxesForShape(evalSh, effectiveAxesShapes);
-          const infoEq = engineA.extractConicEquationInfo(evalSh, hostRes?.axes || null);
-          if (!infoEq?.plainText) continue;
-
-          let anchorC = null;
-          if (evalSh.kind === 'hyperbola') {
-            const tm = Number(evalSh.tMax) || 1.2;
-            const vertical = Math.abs(Math.sin(Number(evalSh.rotation) || 0)) > Math.abs(Math.cos(Number(evalSh.rotation) || 0));
-            const topOffset = vertical ? evalSh.a * Math.cosh(tm) : evalSh.b * Math.sinh(tm);
-            const rightOffset = vertical ? evalSh.b * Math.sinh(tm) * 0.5 : evalSh.a * Math.cosh(tm) * 0.35;
-            anchorC = { x: evalSh.cx + rightOffset, y: evalSh.cy - topOffset - 10 };
-          } else if (evalSh.kind === 'parabola' && evalSh.vertex) {
-            const pL = engineA.parabolaPointAt(evalSh, -(evalSh.uMax || 60));
-            const pR = engineA.parabolaPointAt(evalSh, evalSh.uMax || 60);
-            const minY = Math.min(evalSh.vertex.y, pL.y, pR.y);
-            const maxX = Math.max(evalSh.vertex.x, pL.x, pR.x);
-            const minX = Math.min(evalSh.vertex.x, pL.x, pR.x);
-            anchorC = { x: minX + (maxX - minX) * 0.72, y: minY - 10 };
-          } else if (evalSh.kind === 'circle') {
-            const rr = Number(evalSh.r) || Number(evalSh.rx) || 40;
-            anchorC = { x: evalSh.cx + rr * 0.65, y: evalSh.cy - rr * 0.85 - 8 };
-          } else if (evalSh.kind === 'ellipse') {
-            anchorC = { x: evalSh.cx + (Number(evalSh.rx) || 50) * 0.65, y: evalSh.cy - (Number(evalSh.ry) || 35) * 0.88 - 8 };
-          }
-          if (!anchorC) continue;
-          const sp = toStageA(anchorC);
-          ctx.save();
-          ctx.font = '600 12px "Cambria Math", "Times New Roman", serif';
-          const tw = ctx.measureText(infoEq.plainText).width + 16;
-          const th = 22;
-          const bx = Math.max(8, Math.min(w - tw - 8, sp.x - tw / 2));
-          const by = Math.max(8, Math.min(h - th - 8, sp.y - th));
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.93)';
-          ctx.strokeStyle = 'rgba(21, 122, 94, 0.42)';
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(bx, by, tw, th, 7);
-          else ctx.rect(bx, by, tw, th);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#0f172a';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(infoEq.plainText, bx + tw / 2, by + th / 2 + 0.5);
-          ctx.restore();
-        }
-      }
+      drawPersistentAnnotationsToContext(ctx, {
+        toOut: toStageA,
+        fontScale: 1,
+        width: w,
+        height: h,
+        collectHits: true,
+        includeLivePreview: true,
+        fitToBounds: true,
+      });
 
       // 框选白板公式选框预览
       if (state.axesSnip?.dragging && state.axesSnip.startStage && state.axesSnip.curStage) {
@@ -11317,6 +11261,7 @@
       colorChannels = false,
       boxesAndFlow = false,
       vp = null,
+      includePersistentAnnotations = false,
     } = {},
   ) {
     const dprHints = canvases.map((c) => c.width / screenW).filter((r) => Number.isFinite(r) && r > 0);
@@ -11348,6 +11293,29 @@
         );
       }
     });
+    if (includePersistentAnnotations) {
+      const vpRef = vp || state.editor?.viewport;
+      const jdCrop = window.jsdraw;
+      if (vpRef && jdCrop?.Vec2) {
+        try {
+          const sxOut = out.width / Math.max(1, crop.w);
+          const syOut = out.height / Math.max(1, crop.h);
+          drawPersistentAnnotationsToContext(ctx, {
+            toOut: (ptC) => {
+              const sp = vpRef.canvasToScreen(jdCrop.Vec2.of(ptC.x, ptC.y));
+              return { x: (sp.x - crop.x) * sxOut, y: (sp.y - crop.y) * syOut };
+            },
+            fontScale: Math.max(0.6, Math.min(2.2, Math.sqrt(sxOut * syOut))),
+            width: out.width,
+            height: out.height,
+            collectHits: false,
+            includeLivePreview: false,
+            includeDragShift: false,
+            fitToBounds: false,
+          });
+        } catch (_) { /* 标注绘制失败不影响原画布 */ }
+      }
+    }
     let perceptualFlags = {
       hasTemporalOverlay: false,
       hasColorChannels: false,
@@ -11744,6 +11712,7 @@
       }
     }
 
+    try { await prewarmEquationLabelRasters(); } catch (_) { /* ignore */ }
     const canvases = Array.from(els.canvasHost.querySelectorAll('.imageEditorRenderArea canvas'));
     if (canvases.length > 0) {
       try {
@@ -11754,10 +11723,12 @@
           minZoomScale: 1.5,
           colorChannels: false,
           boxesAndFlow: false,
+          includePersistentAnnotations: true,
+          vp: state.editor?.viewport || null,
         });
         const cleanMainForFilmstrip =
           state.canvasHistoryFrames.length >= 2
-            ? renderCanvasesCrop(canvases, screenW, screenH, crop, { maxEdge: 440, minZoomScale: 1 }).dataUrl
+            ? renderCanvasesCrop(canvases, screenW, screenH, crop, { maxEdge: 440, minZoomScale: 1, includePersistentAnnotations: true, vp: state.editor?.viewport || null }).dataUrl
             : '';
         let recentCloseupDataUrl = '';
         let diagnosticOverlayDataUrl = '';
@@ -11827,6 +11798,8 @@
                 minZoomScale: 1.85,
                 colorChannels: false,
                 boxesAndFlow: false,
+                includePersistentAnnotations: true,
+                vp: state.editor?.viewport || null,
               });
               if (renderedCloseup && renderedCloseup.dataUrl && renderedCloseup.dataUrl !== renderedMain.dataUrl) {
                 recentCloseupDataUrl = renderedCloseup.dataUrl;
@@ -12827,8 +12800,489 @@
     renderSpatialPins();
   }
 
+
+  // ------------------------- 持久教学标注：KaTeX 方程标签 / 避障 / 拖拽 / 导出共用 -------------------------
+
+  const EQ_LABEL_CONIC_KINDS = new Set(['hyperbola', 'parabola', 'circle', 'ellipse']);
+  const eqLabelRasterCache = new Map(); // latex -> { status, canvas?, cssW?, cssH? }
+  const eqLabelRasterPending = new Map(); // latex -> Promise<entry>
+  let eqLabelRasterHostWrap = null;
+  let eqLabelMeasureCanvas = null;
+
+  function getEqLabelMeasureCtx() {
+    if (!eqLabelMeasureCanvas) eqLabelMeasureCanvas = document.createElement('canvas');
+    const c = eqLabelMeasureCanvas.getContext('2d');
+    if (c) c.font = '600 14px "Cambria Math", "Times New Roman", serif';
+    return c;
+  }
+
+  function ensureEqLabelRasterHost() {
+    if (eqLabelRasterHostWrap && eqLabelRasterHostWrap.isConnected) return eqLabelRasterHostWrap;
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;left:-12000px;top:0;width:auto;height:auto;pointer-events:none;opacity:0;overflow:visible;z-index:-1;';
+    wrap.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(wrap);
+    eqLabelRasterHostWrap = wrap;
+    return wrap;
+  }
+
+  async function rasterizeEquationLatexNow(latex) {
+    const tex = String(latex || '').trim();
+    if (!tex || !window.katex || typeof window.katex.render !== 'function' || typeof XMLSerializer !== 'function') {
+      return { status: 'error' };
+    }
+    const wrap = ensureEqLabelRasterHost();
+    const host = document.createElement('div');
+    host.style.cssText = ';line-height:1.25;display:inline-block;padding:2px;box-sizing:border-box;white-space:nowrap;margin:0;';
+    host.style.fontSize = '15px';
+    wrap.appendChild(host);
+    try {
+      try {
+        window.katex.render(tex, host, { throwOnError: false, strict: false, displayMode: false, output: 'html' });
+      } catch (_) {
+        window.katex.render(tex, host, { throwOnError: false, strict: false, displayMode: false });
+      }
+      const rect = host.getBoundingClientRect();
+      const cssW = Math.max(16, Math.ceil(rect.width) + 2);
+      const cssH = Math.max(18, Math.ceil(rect.height) + 2);
+
+      const css = typeof getEmbeddedKatexCss === 'function' ? await getEmbeddedKatexCss() : '';
+      const box = document.createElement('div');
+      box.style.cssText = ';line-height:1.25;display:inline-block;padding:2px;box-sizing:border-box;white-space:nowrap;margin:0;';
+      box.style.fontSize = '15px';
+      box.innerHTML = host.innerHTML;
+      const styleEl = document.createElement('style');
+      styleEl.textContent = css;
+      box.appendChild(styleEl);
+      const serialized = new XMLSerializer().serializeToString(box);
+      const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="' + cssW + '" height="' + cssH + '" viewBox="0 0 ' + cssW + ' ' + cssH + '">'
+        + '<foreignObject x="0" y="0" width="' + cssW + '" height="' + cssH + '">' + serialized + '</foreignObject></svg>';
+
+      const img = await new Promise((resolve) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => resolve(null);
+        im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
+      });
+      if (!img) return { status: 'error' };
+      const dpr = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(cssW * dpr));
+      canvas.height = Math.max(1, Math.round(cssH * dpr));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { status: 'error' };
+      ctx.drawImage(img, 0, 0, cssW * dpr, cssH * dpr);
+      return { status: 'ready', canvas, cssW, cssH };
+    } catch (_) {
+      return { status: 'error' };
+    } finally {
+      host.remove();
+    }
+  }
+
+  function getEquationLabelRasterSync(latex, kickOff = true) {
+    const key = String(latex || '');
+    if (!key) return null;
+    const hit = eqLabelRasterCache.get(key);
+    if (hit && hit.status === 'ready') return hit;
+    if (hit && hit.status === 'error') return null;
+    if (kickOff && !eqLabelRasterPending.has(key)) {
+      const p = rasterizeEquationLatexNow(key).then((entry) => {
+        eqLabelRasterPending.delete(key);
+        eqLabelRasterCache.set(key, entry);
+        while (eqLabelRasterCache.size > 80) {
+          const oldest = eqLabelRasterCache.keys().next().value;
+          if (oldest === undefined) break;
+          eqLabelRasterCache.delete(oldest);
+        }
+        if (entry && entry.status === 'ready' && typeof ensureLaserLoop === 'function') ensureLaserLoop();
+        return entry;
+      }).catch(() => {
+        eqLabelRasterPending.delete(key);
+        const errEntry = { status: 'error' };
+        eqLabelRasterCache.set(key, errEntry);
+        return errEntry;
+      });
+      eqLabelRasterPending.set(key, p);
+    }
+    return null;
+  }
+
+  async function prewarmEquationLabelRasters(timeoutMs = 2200) {
+    if (!window.katex || typeof window.WhiteboardInkEngine?.extractConicEquationInfo !== 'function') return;
+    try {
+      const { conics } = collectBoardAnnotationSources({ includeLivePreview: false, includeDragShift: false });
+      const tasks = [];
+      const seen = new Set();
+      for (const item of conics) {
+        const tex = item?.info?.latex;
+        if (!tex || seen.has(tex)) continue;
+        seen.add(tex);
+        if (eqLabelRasterCache.get(tex)?.status === 'ready') continue;
+        getEquationLabelRasterSync(tex, true);
+        if (eqLabelRasterPending.get(tex)) tasks.push(eqLabelRasterPending.get(tex));
+      }
+      if (!tasks.length) return;
+      const allDone = Promise.all(tasks.map((t) => t.catch(() => null)));
+      await Promise.race([
+        allDone,
+        new Promise((resolve) => setTimeout(resolve, Math.max(300, timeoutMs))),
+      ]);
+    } catch (_) {
+      /* 预热失败时回退纯文本，不阻塞导出 */
+    }
+  }
+
+  function resolveOverlayShapeForEntry(entry, liveAxesShapesMap = null, includeLivePreview = false, includeDragShift = false) {
+    const engine = window.WhiteboardInkEngine;
+    let sh = entry?.shapeScreen;
+    if (!sh) return null;
+    if (includeLivePreview) {
+      if (state.paramHandleDrag?.active && state.paramHandleDrag.entry === entry && state.paramHandleDrag.previewShape) {
+        sh = state.paramHandleDrag.previewShape;
+      } else if (state.paramCard?.open && state.paramCard.entry === entry && state.paramCard.livePreviewShape) {
+        sh = state.paramCard.livePreviewShape;
+      }
+    }
+    if (includeDragShift && state.shapeDrag?.active && state.shapeDrag.moved && state.shapeDrag.entry === entry
+        && (state.shapeDrag.dxCanvas || state.shapeDrag.dyCanvas)) {
+      const clone = engine.cloneShape(sh);
+      translateShapeGeometry(clone, state.shapeDrag.dxCanvas || 0, state.shapeDrag.dyCanvas || 0);
+      sh = clone;
+    }
+    return sh;
+  }
+
+  function collectBoardAnnotationSources({ includeLivePreview = false, includeDragShift = false } = {}) {
+    const engine = window.WhiteboardInkEngine;
+    const axes = [];
+    const conics = [];
+    const byKey = new Map();
+    if (!engine || !state.editor?.image) return { axes, conics, byKey };
+
+    const liveAxesEntries = typeof getLiveAxesEntries === 'function' ? getLiveAxesEntries() : [];
+    const effectiveAxesShapes = [];
+    for (const axE of liveAxesEntries) {
+      const axSh = resolveOverlayShapeForEntry(axE, null, includeLivePreview, includeDragShift);
+      if (axSh && axSh.kind === 'axes' && axSh.origin) {
+        axes.push({ key: String(axE.element?.getId?.() || ''), shape: axSh });
+        effectiveAxesShapes.push(axSh);
+      }
+    }
+
+    const liveElems = new Set(state.editor.image.getAllElements?.() || []);
+    const seenElements = new Set();
+    for (const cEntry of state.snappedShapeMap.values()) {
+      if (!cEntry?.element || !liveElems.has(cEntry.element) || seenElements.has(cEntry.element)) continue;
+      seenElements.add(cEntry.element);
+      const baseSh = cEntry.shapeScreen;
+      if (!baseSh || !EQ_LABEL_CONIC_KINDS.has(baseSh.kind) || !baseSh.showEquation) continue;
+      if (typeof engine.extractConicEquationInfo !== 'function') continue;
+      const evalSh = resolveOverlayShapeForEntry(cEntry, null, includeLivePreview, includeDragShift);
+      if (!evalSh) continue;
+      let hostAxes = null;
+      if (typeof engine.findHostAxesForShape === 'function') {
+        const hostRes = engine.findHostAxesForShape(evalSh, effectiveAxesShapes);
+        hostAxes = hostRes?.axes || null;
+      }
+      if (!hostAxes) continue; // 未关联坐标系不画误导标准方程
+      const infoEq = engine.extractConicEquationInfo(evalSh, hostAxes);
+      if (!infoEq || !infoEq.linkedToAxes) continue;
+      const key = String(cEntry.element.getId?.() || '');
+      const isDraggingLabel = Boolean(state.eqLabelDrag?.active && state.eqLabelDrag.entry === cEntry);
+      const baseUserOff = (Number(evalSh.equationLabelDx) || Number(evalSh.equationLabelDy))
+        ? { dx: Number(evalSh.equationLabelDx) || 0, dy: Number(evalSh.equationLabelDy) || 0 }
+        : null;
+      conics.push({
+        key,
+        shape: evalSh,
+        info: infoEq,
+        userOffset: baseUserOff,
+        previewOffset: isDraggingLabel
+          ? { dx: state.eqLabelDrag.curDx, dy: state.eqLabelDrag.curDy }
+          : null,
+        activeDrag: isDraggingLabel,
+      });
+      byKey.set(key, { entry: cEntry, shape: evalSh, hostAxes });
+    }
+    return { axes, conics, byKey };
+  }
+
+  function drawPersistentAnnotationsToContext(ctx, {
+    toOut,
+    fontScale = 1,
+    width,
+    height,
+    collectHits = false,
+    includeLivePreview = false,
+    includeDragShift = false,
+    fitToBounds = true,
+  } = {}) {
+    if (!ctx || typeof window.WhiteboardInkEngine?.computeBoardAnnotationPrimitives !== 'function') return [];
+    const engine = window.WhiteboardInkEngine;
+    const s = Math.max(0.3, Number(fontScale) || 1);
+    const sources = collectBoardAnnotationSources({ includeLivePreview, includeDragShift });
+    const me = typeof getMathEngine === 'function' ? getMathEngine() : null;
+    const measureCtx = getEqLabelMeasureCtx();
+    const plainFont = (primS) => '600 ' + (14 * primS).toFixed(1) + 'px "Cambria Math", "Times New Roman", serif';
+
+    const primitives = engine.computeBoardAnnotationPrimitives({
+      axes: sources.axes,
+      conics: sources.conics,
+      bounds: { minX: 8 * s, minY: 8 * s, maxX: width - 8 * s, maxY: height - 8 * s },
+      fontScale: s,
+      toOut,
+      formatTickNumber: (val, mode) => me ? me.formatCoordNumber(val, mode) : String(Math.round(val * 100) / 100),
+      formatPointLabel: (pt, sh) => (pt.label || '') + formatAxesCoordPair(pt.gx, pt.gy, sh),
+      measurePlainText: (txt) => {
+        if (!measureCtx) return 0;
+        ctx.save();
+        ctx.font = plainFont(s);
+        const wPx = ctx.measureText(txt).width;
+        ctx.restore();
+        return wPx;
+      },
+      rasterSizeOfLatex: (latex) => {
+        const r = getEquationLabelRasterSync(latex, collectHits || includeLivePreview);
+        return r && r.status === 'ready' ? { cssW: r.cssW, cssH: r.cssH } : null;
+      },
+      fitToBounds,
+      visibleBounds: { minX: 0, minY: 0, maxX: width, maxY: height },
+    });
+
+    const hitBoxes = [];
+    for (const prim of primitives) {
+      ctx.save();
+      if (prim.type === 'text') {
+        ctx.font = prim.font;
+        ctx.textAlign = prim.align || 'center';
+        ctx.textBaseline = 'middle';
+        if (prim.halo !== false) {
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 3.2 * s;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.strokeText(prim.text, prim.x, prim.y);
+        }
+        ctx.fillStyle = prim.color || '#334155';
+        ctx.fillText(prim.text, prim.x, prim.y);
+      } else if (prim.type === 'label') {
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(prim.x, prim.y, prim.w, prim.h, 7 * s);
+        else ctx.rect(prim.x, prim.y, prim.w, prim.h);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.strokeStyle = prim.activeDrag ? 'rgba(15, 118, 110, 0.95)' : 'rgba(21, 122, 94, 0.45)';
+        ctx.lineWidth = (prim.activeDrag ? 1.8 : 1.25) * s;
+        ctx.fill();
+        ctx.stroke();
+
+        const raster = getEquationLabelRasterSync(prim.latex, false);
+        if (raster && raster.status === 'ready' && raster.canvas) {
+          const cw = prim.w - prim.padX * 2;
+          const ch = prim.h - prim.padY * 2;
+          ctx.drawImage(raster.canvas, prim.x + prim.padX, prim.y + prim.padY, cw, ch);
+        } else {
+          ctx.font = plainFont(s);
+          ctx.fillStyle = '#0f172a';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(prim.plainText, prim.x + prim.padX, prim.y + prim.h / 2, Math.max(10, prim.w - prim.padX * 2));
+        }
+        if (collectHits) {
+          const boundItem = sources.byKey.get(prim.key);
+          if (boundItem) hitBoxes.push({ key: prim.key, prim, entry: boundItem.entry });
+        }
+      }
+      ctx.restore();
+    }
+    if (collectHits) state.eqLabelHitRects = hitBoxes;
+    return primitives;
+  }
+
+  function hitEquationLabelAtClient(clientX, clientY) {
+    const list = state.eqLabelHitRects;
+    if (!Array.isArray(list) || !list.length || !els.canvasStage) return null;
+    const rect = els.canvasStage.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const item = list[i];
+      const p = item?.prim;
+      if (!p || !item.entry?.shapeScreen?.showEquation) continue;
+      if (x >= p.x - 3 && x <= p.x + p.w + 3 && y >= p.y - 3 && y <= p.y + p.h + 3) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  function beginEquationLabelDrag(evt, hitItem) {
+    const cEntry = hitItem?.entry;
+    const p = hitItem?.prim;
+    if (!cEntry || !p) return;
+    const startOffDx = p.x - (Number.isFinite(p.defaultX) ? p.defaultX : p.x);
+    const startOffDy = p.y - (Number.isFinite(p.defaultY) ? p.defaultY : p.y);
+    const pointerId = evt.pointerId;
+    state.eqLabelDrag = {
+      active: true,
+      pointerId,
+      entry: cEntry,
+      startClientX: evt.clientX,
+      startClientY: evt.clientY,
+      origDx: Number(cEntry.shapeScreen?.equationLabelDx) || 0,
+      origDy: Number(cEntry.shapeScreen?.equationLabelDy) || 0,
+      startOffDx,
+      startOffDy,
+      curDx: startOffDx,
+      curDy: startOffDy,
+      moved: false,
+    };
+    els.canvasStage?.classList.add('is-eq-label-drag');
+    hideSnapPill?.();
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      els.canvasStage?.classList.remove('is-eq-label-drag');
+    };
+    const finish = (commit) => {
+      const drag = state.eqLabelDrag;
+      cleanup();
+      state.eqLabelDrag = null;
+      if (commit && drag?.entry && drag.moved && typeof commitShapeParamUpdate === 'function') {
+        const engine = window.WhiteboardInkEngine;
+        const finalDx = Math.abs(drag.curDx) < 0.05 ? 0 : Math.round(drag.curDx * 10) / 10;
+        const finalDy = Math.abs(drag.curDy) < 0.05 ? 0 : Math.round(drag.curDy * 10) / 10;
+        const axesEntries = typeof getLiveAxesEntries === 'function' ? getLiveAxesEntries() : [];
+        const liveAxesShapes = axesEntries.map((a) => a.shapeScreen).filter(Boolean);
+        const hostAxes = engine.findHostAxesForShape(drag.entry.shapeScreen, liveAxesShapes)?.axes || null;
+        const nextShape = engine.applyConicParameters(
+          drag.entry.shapeScreen,
+          { equationLabelDx: finalDx, equationLabelDy: finalDy },
+          hostAxes,
+        );
+        commitShapeParamUpdate(drag.entry, nextShape, { syncCard: false });
+      } else if (typeof ensureLaserLoop === 'function') {
+        ensureLaserLoop();
+      }
+    };
+    const onMove = (e) => {
+      const drag = state.eqLabelDrag;
+      if (!drag?.active || e.pointerId !== pointerId) return;
+      const mdx = e.clientX - drag.startClientX;
+      const mdy = e.clientY - drag.startClientY;
+      if (Math.hypot(mdx, mdy) > 2) drag.moved = true;
+      drag.curDx = drag.startOffDx + mdx;
+      drag.curDy = drag.startOffDy + mdy;
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    };
+    const onUp = (e) => {
+      if (e.pointerId !== pointerId) return;
+      e.stopPropagation();
+      finish(true);
+    };
+    const onCancel = (e) => {
+      if (e.pointerId !== pointerId) return;
+      finish(false);
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+  }
+
+  // 在导出的 SVG 末尾追加持久教学标注图层（不依赖外部字体，使用矢量 <text> + 白底圆角 <rect>）
+  function appendPersistentAnnotationsToSvgElement(svgEl) {
+    if (!svgEl || typeof document.createElementNS !== 'function') return svgEl;
+    const engine = window.WhiteboardInkEngine;
+    if (!engine || typeof engine.computeBoardAnnotationPrimitives !== 'function') return svgEl;
+    const NS = 'http://www.w3.org/2000/svg';
+    const vbAttr = String(svgEl.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    const svgW = Number.parseFloat(svgEl.getAttribute('width')) || 800;
+    const svgH = Number.parseFloat(svgEl.getAttribute('height')) || 600;
+    const vx = vbAttr.length === 4 && vbAttr.every(Number.isFinite) ? vbAttr[0] : 0;
+    const vy = vbAttr.length === 4 && vbAttr.every(Number.isFinite) ? vbAttr[1] : 0;
+    const vw = vbAttr.length === 4 && vbAttr[2] > 0 ? vbAttr[2] : svgW;
+    const vh = vbAttr.length === 4 && vbAttr[3] > 0 ? vbAttr[3] : svgH;
+    // toSVG 内部将渲染视口 resetTransform(identity)，故 SVG 用户单位即画布世界坐标
+    const fontScale = Math.max(0.25, vw / Math.max(1, svgW));
+    const sources = collectBoardAnnotationSources({ includeLivePreview: false, includeDragShift: false });
+    const me = typeof getMathEngine === 'function' ? getMathEngine() : null;
+    const measureCtx = getEqLabelMeasureCtx();
+
+    const primitives = engine.computeBoardAnnotationPrimitives({
+      axes: sources.axes,
+      conics: sources.conics,
+      bounds: { minX: vx + 8 * fontScale, minY: vy + 8 * fontScale, maxX: vx + vw - 8 * fontScale, maxY: vy + vh - 8 * fontScale },
+      fontScale,
+      toOut: (pt) => ({ x: pt.x, y: pt.y }),
+      formatTickNumber: (val, mode) => me ? me.formatCoordNumber(val, mode) : String(Math.round(val * 100) / 100),
+      formatPointLabel: (pt, sh) => (pt.label || '') + formatAxesCoordPair(pt.gx, pt.gy, sh),
+      measurePlainText: (txt) => {
+        if (!measureCtx) return String(txt).length * 8 * fontScale;
+        ctxMeasureForSvg(measureCtx, fontScale);
+        return measureCtx.measureText(txt).width;
+      },
+      rasterSizeOfLatex: null,
+    });
+
+    const group = document.createElementNS(NS, 'g');
+    group.setAttribute('data-wb-persistent-annotations', '1');
+    for (const prim of primitives) {
+      if (prim.type === 'text') {
+        const t = document.createElementNS(NS, 'text');
+        t.setAttribute('x', String(Math.round(prim.x * 100) / 100));
+        t.setAttribute('y', String(Math.round(prim.y * 100) / 100));
+        t.setAttribute('fill', prim.color || '#334155');
+        t.setAttribute('text-anchor', prim.align === 'left' ? 'start' : prim.align === 'right' ? 'end' : 'middle');
+        t.setAttribute('dominant-baseline', 'central');
+        const sz = (prim.font || '').match(/(\d+(?:\.\d+)?)px/);
+        if (sz) t.setAttribute('font-size', sz[1]);
+        if (/italic/.test(prim.font || '')) t.setAttribute('font-style', 'italic');
+        t.setAttribute('font-weight', /600|700/.test(prim.font || '') ? '600' : '500');
+        t.setAttribute('font-family', /Cambria Math/.test(prim.font || '') ? 'Cambria Math, Times New Roman, serif' : 'system-ui, sans-serif');
+        if (prim.halo !== false) {
+          t.setAttribute('stroke', 'rgba(255,255,255,0.9)');
+          t.setAttribute('stroke-width', String((3.2 * fontScale).toFixed(2)));
+          t.setAttribute('paint-order', 'stroke');
+        }
+        t.textContent = prim.text;
+        group.appendChild(t);
+      } else if (prim.type === 'label') {
+        const rect = document.createElementNS(NS, 'rect');
+        rect.setAttribute('x', String(Math.round(prim.x * 100) / 100));
+        rect.setAttribute('y', String(Math.round(prim.y * 100) / 100));
+        rect.setAttribute('width', String(Math.round(prim.w * 100) / 100));
+        rect.setAttribute('height', String(Math.round(prim.h * 100) / 100));
+        rect.setAttribute('rx', String(Math.round(7 * prim.fontScale * 100) / 100));
+        rect.setAttribute('fill', 'rgba(255,255,255,0.96)');
+        rect.setAttribute('stroke', 'rgba(21,122,94,0.45)');
+        rect.setAttribute('stroke-width', String((1.25 * fontScale).toFixed(2)));
+        group.appendChild(rect);
+        const t = document.createElementNS(NS, 'text');
+        t.setAttribute('x', String(Math.round((prim.x + prim.w / 2) * 100) / 100));
+        t.setAttribute('y', String(Math.round((prim.y + prim.h / 2) * 100) / 100));
+        t.setAttribute('text-anchor', 'middle');
+        t.setAttribute('dominant-baseline', 'central');
+        t.setAttribute('font-size', String(Math.round(14 * prim.fontScale * 100) / 100));
+        t.setAttribute('font-weight', '600');
+        t.setAttribute('fill', '#0f172a');
+        t.setAttribute('font-family', 'Cambria Math, KaTeX_Main, Times New Roman, serif');
+        t.textContent = String(prim.plainText || '').replace(/\^2/g, '²').replace(/\*/g, '·');
+        group.appendChild(t);
+      }
+    }
+    svgEl.appendChild(group);
+    return svgEl;
+  }
+
+  function ctxMeasureForSvg(c, s) {
+    if (c) c.font = '600 ' + (14 * s).toFixed(1) + 'px "Cambria Math", "Times New Roman", serif';
+  }
+
   async function exportCompositedPngDataUrl() {
     if (!state.editor) return '';
+    try { await prewarmEquationLabelRasters(); } catch (_) { /* ignore raster prewarm errors */ }
     const raw = state.editor.toDataURL('image/png');
     if (!raw) return '';
     return await new Promise((resolve) => {
@@ -12842,6 +13296,30 @@
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0);
+          // 叠加持久标注（轴刻度、点标签、KaTeX 方程标签），排除激光笔/悬停等瞬时层
+          try {
+            const expVp = state.editor.image?.getImportExportViewport?.();
+            const jd = window.jsdraw;
+            if (expVp && jd?.Vec2) {
+              const size = expVp.getScreenRectSize();
+              const sx = canvas.width / Math.max(1, size.x);
+              const sy = canvas.height / Math.max(1, size.y);
+              const screenScale = Math.max(0.05, state.editor.viewport?.getScaleFactor?.() || sx);
+              drawPersistentAnnotationsToContext(ctx, {
+                toOut: (ptC) => {
+                  const sp = expVp.canvasToScreen(jd.Vec2.of(ptC.x, ptC.y));
+                  return { x: sp.x * sx, y: sp.y * sy };
+                },
+                fontScale: Math.max(0.65, Math.min(1.6, Math.sqrt(Math.min(sx, sy) / screenScale))),
+                width: canvas.width,
+                height: canvas.height,
+                collectHits: false,
+                includeLivePreview: false,
+                includeDragShift: false,
+                fitToBounds: true,
+              });
+            }
+          } catch (_) { /* 标注失败时仍输出底图 */ }
           resolve(canvas.toDataURL('image/png'));
         } catch (_) {
           resolve(raw);
@@ -12855,15 +13333,21 @@
   function exportSvgText() {
     if (!state.editor) return '';
     const svgEl = state.editor.toSVG({ minDimension: 600 });
-    return svgEl ? svgEl.outerHTML : '';
+    if (!svgEl) return '';
+    try { appendPersistentAnnotationsToSvgElement(svgEl); } catch (_) { /* keep base SVG */ }
+    return svgEl.outerHTML;
   }
 
   async function exportSvgTextAsync() {
     if (!state.editor) return '';
+    try { await prewarmEquationLabelRasters(1200); } catch (_) { /* ignore */ }
     if (typeof state.editor.toSVGAsync === 'function') {
       try {
         const svgEl = await state.editor.toSVGAsync({ minDimension: 600, pauseAfterCount: 100 });
-        return svgEl ? svgEl.outerHTML : '';
+        if (svgEl) {
+          try { appendPersistentAnnotationsToSvgElement(svgEl); } catch (_) { /* keep base SVG */ }
+          return svgEl.outerHTML;
+        }
       } catch (_) {
         /* fallback to sync toSVG */
       }
@@ -12884,11 +13368,14 @@
       }
       const rect = typeof editor.getImportExportRect === 'function' ? editor.getImportExportRect() : null;
       const parametric = {};
+      const liveSetForParam = new Set(elems);
       if (state.snappedShapeMap && state.snappedShapeMap.size > 0) {
-        state.snappedShapeMap.forEach((entry, el) => {
-          const id = el && typeof el.getId === 'function' ? el.getId() : '';
-          if (id && entry?.shape) {
-            parametric[id] = { shape: entry.shape, strokeConfig: entry.strokeConfig || null };
+        state.snappedShapeMap.forEach((entry, key) => {
+          const id = typeof key === 'string' ? key : (entry?.element?.getId?.() || '');
+          const shape = entry?.shapeScreen || entry?.shape;
+          if (id && entry?.element && shape && liveSetForParam.has(entry.element)) {
+            try { syncSnappedEntryGeometry(entry); } catch (_) { /* keep last known geometry */ }
+            parametric[id] = { shape: entry.shapeScreen || shape, strokeConfig: entry.strokeConfig || null };
           }
         });
       }
@@ -12973,23 +13460,13 @@
       } finally {
         editor.display?.setDraftMode?.(false);
       }
-      if (sceneJson.parametric && typeof sceneJson.parametric === 'object') {
-        const byId = new Map();
-        components.forEach((comp) => {
-          const id = typeof comp.getId === 'function' ? comp.getId() : '';
-          if (id) byId.set(id, comp);
-        });
-        Object.entries(sceneJson.parametric).forEach(([id, entry]) => {
-          const comp = byId.get(id);
-          if (comp && entry?.shape) {
-            state.snappedShapeMap.set(comp, {
-              element: comp,
-              shape: entry.shape,
-              strokeConfig: entry.strokeConfig || null,
-            });
-          }
-        });
-      }
+      // 首选直接从每个元素序列化时携带的 data-wb-shape（loadSaveData.svgAttrs）精确恢复，
+      // 兼容旧版 scene_json.parametric 字段兜底；两者统一走 registerSnappedShape。
+      restoreParametricShapesFromComponents(
+        components,
+        sceneJson.elements.map((raw) => raw && raw.loadSaveData),
+        sceneJson.parametric && typeof sceneJson.parametric === 'object' ? sceneJson.parametric : null,
+      );
       editor.queueRerender?.();
       return true;
     } catch (_) {
@@ -15418,10 +15895,11 @@
   function archiveVersion(el, loaded = null) {
     const value = loaded || el.serialize();
     if (!value) throw new Error('unknown component');
-    const shape = state.snappedShapeMap?.get(el);
+    const entry = typeof el.getId === 'function' ? state.snappedShapeMap?.get(el.getId()) : null;
+    const shapeScreen = entry?.shapeScreen || entry?.shape || null;
     const version = { id: el.getId?.(), component: value,
-      parametric: shape?.shape ? { shape: shape.shape, strokeConfig: shape.strokeConfig } : undefined };
-    return loaded && !shape ? version : JSON.stringify(version);
+      parametric: shapeScreen ? { shape: shapeScreen, strokeConfig: entry.strokeConfig || null } : undefined };
+    return loaded && !shapeScreen ? version : JSON.stringify(version);
   }
 
   function archiveReadVersion(version) {
@@ -17320,6 +17798,16 @@
         const penBlocked = isPenInputBlocked(evt);
         const pureMouseInteract = isMousePureInteractMode(evt);
         if (evt.button === 0 && !penBlocked) {
+          // 方程标签拖拽优先于共享顶点/参数手柄/曲线整体拖动（仅鼠标、非笔模式）
+          if (isParametricHandleMouseAllowed(evt)) {
+            const eqLabelHit = hitEquationLabelAtClient(evt.clientX, evt.clientY);
+            if (eqLabelHit) {
+              evt.stopPropagation();
+              evt.preventDefault();
+              beginEquationLabelDrag(evt, eqLabelHit);
+              return;
+            }
+          }
           const hitNode = hitSharedNodeAtClient(evt.clientX, evt.clientY);
           if (hitNode && evt.pointerType === 'mouse') {
             state.selectedSharedNodeId = hitNode.id;
@@ -17550,11 +18038,13 @@
           state.lastPointerCanvas = { x: cp.x, y: cp.y };
         }
       }
-      if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
+      if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.eqLabelDrag?.active) return;
       if (evt.buttons === 0) {
         const isPenHover = evt.pointerType === 'pen' || state.inputMode === 'pen';
         const paramHover = isParametricHandleMouseAllowed(evt) && Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
+        const eqLabelHover = !paramHover && isParametricHandleMouseAllowed(evt) && Boolean(hitEquationLabelAtClient(evt.clientX, evt.clientY));
         els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
+        els.canvasStage?.classList.toggle('is-eq-label-hover', eqLabelHover);
         const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         const movable = getActiveMovableShapeEntry();
         let moveHover = false;

@@ -159,9 +159,138 @@
       editMap = next;
       return editor.toSVG({minDimension:600})?.outerHTML;
     }
+    function persistentAnnotationsSvgGroup(svgDoc) {
+      const engine = root.WhiteboardInkEngine || (typeof window !== 'undefined' ? window.WhiteboardInkEngine : null);
+      if (!engine || typeof engine.computeBoardAnnotationPrimitives !== 'function') return null;
+      if (!activeScene || !editor?.image || typeof DOMParser !== 'function') return null;
+      const NS = 'http://www.w3.org/2000/svg';
+      const conics = [], axes = [];
+      const seenIds = new Set();
+      const conicKinds = new Set(['hyperbola', 'parabola', 'circle', 'ellipse']);
+      for (const raw of activeScene.elements || []) {
+        if (!raw || !raw.id || seenIds.has(raw.id)) continue;
+        seenIds.add(raw.id);
+        let shape = null;
+        if (typeof engine.extractDataWbShapeFromLoadSaveData === 'function' && typeof engine.deserializeParametricShape === 'function') {
+          const rawJson = engine.extractDataWbShapeFromLoadSaveData(raw.loadSaveData);
+          if (rawJson) shape = engine.deserializeParametricShape(rawJson);
+        }
+        if (!shape) {
+          const p = activeScene.parametric?.[raw.id];
+          const candidate = p?.shape || p?.shapeScreen || (p && p.kind ? p : null);
+          if (candidate && typeof candidate.kind === 'string') {
+            shape = typeof engine.deserializeParametricShape === 'function' && typeof engine.serializeParametricShape === 'function'
+              ? engine.deserializeParametricShape(engine.serializeParametricShape(candidate))
+              : candidate;
+          }
+        }
+        if (!shape || !shape.kind) continue;
+        if (shape.kind === 'axes' && shape.origin) axes.push({ key: String(raw.id), shape });
+        else if (conicKinds.has(shape.kind) && shape.showEquation) {
+          conics.push({
+            key: String(raw.id),
+            shape,
+            info: null,
+            userOffset: (Number(shape.equationLabelDx) || Number(shape.equationLabelDy))
+              ? { dx: Number(shape.equationLabelDx) || 0, dy: Number(shape.equationLabelDy) || 0 }
+              : null,
+          });
+        }
+      }
+      // 两遍收集，避免后出现的坐标系在前面曲线判断 hostAxes 时尚未进入列表
+      const allAxesShapes = axes.map((a) => a.shape);
+      for (const item of conics.slice()) {
+        const hostAxes = engine.findHostAxesForShape(item.shape, allAxesShapes)?.axes || null;
+        if (!hostAxes) { conics.splice(conics.indexOf(item), 1); continue; }
+        item.info = engine.extractConicEquationInfo(item.shape, hostAxes);
+        if (!item.info?.linkedToAxes) conics.splice(conics.indexOf(item), 1);
+      }
+
+      const rootEl = svgDoc.documentElement;
+      const vb = String(rootEl.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+      const svgW = Number.parseFloat(rootEl.getAttribute('width')) || 800;
+      const vx = vb.length === 4 && vb.every(Number.isFinite) ? vb[0] : 0;
+      const vy = vb.length === 4 && vb.every(Number.isFinite) ? vb[1] : 0;
+      const vw = vb.length === 4 && vb[2] > 0 ? vb[2] : svgW;
+      const vh = vb.length === 4 && vb[3] > 0 ? vb[3] : Number.parseFloat(rootEl.getAttribute('height')) || 600;
+      const fontScale = Math.max(0.25, vw / Math.max(1, svgW));
+      const me = root.WhiteboardMathEngine && typeof root.WhiteboardMathEngine.formatCoordNumber === 'function' ? root.WhiteboardMathEngine : null;
+      const primitives = engine.computeBoardAnnotationPrimitives({
+        axes,
+        conics,
+        bounds: { minX: vx + 8 * fontScale, minY: vy + 8 * fontScale, maxX: vx + vw - 8 * fontScale, maxY: vy + vh - 8 * fontScale },
+        fontScale,
+        toOut: (pt) => ({ x: pt.x, y: pt.y }),
+        formatTickNumber: (val, mode) => me ? me.formatCoordNumber(val, mode) : String(Math.round(val * 100) / 100),
+      });
+      const group = svgDoc.createElementNS(NS, 'g');
+      group.setAttribute('data-wb-persistent-annotations', '1');
+      for (const prim of primitives) {
+        if (prim.type === 'text') {
+          const t = svgDoc.createElementNS(NS, 'text');
+          t.setAttribute('x', String(Math.round(prim.x * 100) / 100));
+          t.setAttribute('y', String(Math.round(prim.y * 100) / 100));
+          t.setAttribute('fill', prim.color || '#334155');
+          t.setAttribute('text-anchor', prim.align === 'left' ? 'start' : prim.align === 'right' ? 'end' : 'middle');
+          t.setAttribute('dominant-baseline', 'central');
+          const sz = (prim.font || '').match(/(\d+(?:\.\d+)?)px/);
+          if (sz) t.setAttribute('font-size', sz[1]);
+          if (/italic/.test(prim.font || '')) t.setAttribute('font-style', 'italic');
+          t.setAttribute('font-weight', /600|700/.test(prim.font || '') ? '600' : '500');
+          t.setAttribute('font-family', /Cambria Math/.test(prim.font || '') ? 'Cambria Math, Times New Roman, serif' : 'system-ui, sans-serif');
+          if (prim.halo !== false) {
+            t.setAttribute('stroke', 'rgba(255,255,255,0.9)');
+            t.setAttribute('stroke-width', String((3.2 * fontScale).toFixed(2)));
+            t.setAttribute('paint-order', 'stroke');
+          }
+          t.textContent = prim.text;
+          group.appendChild(t);
+        } else if (prim.type === 'label') {
+          const rect = svgDoc.createElementNS(NS, 'rect');
+          rect.setAttribute('x', String(Math.round(prim.x * 100) / 100));
+          rect.setAttribute('y', String(Math.round(prim.y * 100) / 100));
+          rect.setAttribute('width', String(Math.round(prim.w * 100) / 100));
+          rect.setAttribute('height', String(Math.round(prim.h * 100) / 100));
+          rect.setAttribute('rx', String(Math.round(7 * prim.fontScale * 100) / 100));
+          rect.setAttribute('fill', 'rgba(255,255,255,0.96)');
+          rect.setAttribute('stroke', 'rgba(21,122,94,0.45)');
+          rect.setAttribute('stroke-width', String((1.25 * fontScale).toFixed(2)));
+          group.appendChild(rect);
+          const t = svgDoc.createElementNS(NS, 'text');
+          t.setAttribute('x', String(Math.round((prim.x + prim.w / 2) * 100) / 100));
+          t.setAttribute('y', String(Math.round((prim.y + prim.h / 2) * 100) / 100));
+          t.setAttribute('text-anchor', 'middle');
+          t.setAttribute('dominant-baseline', 'central');
+          t.setAttribute('font-size', String(Math.round(14 * prim.fontScale * 100) / 100));
+          t.setAttribute('font-weight', '600');
+          t.setAttribute('fill', '#0f172a');
+          t.setAttribute('font-family', 'Cambria Math, KaTeX_Main, Times New Roman, serif');
+          t.textContent = String(prim.plainText || '').replace(/\^2/g, '²').replace(/\*/g, '·');
+          group.appendChild(t);
+        }
+      }
+      return group;
+    }
+
+    function svgWithPersistentAnnotations(svgText, scene) {
+      try {
+        activeScene = scene;
+        if (typeof DOMParser !== 'function' || typeof XMLSerializer !== 'function') return svgText;
+        const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+        if (!doc || !doc.documentElement || doc.querySelector('parsererror')) return svgText;
+        const group = persistentAnnotationsSvgGroup(doc);
+        if (!group) return svgText;
+        doc.documentElement.appendChild(group);
+        return new XMLSerializer().serializeToString(doc.documentElement);
+      } catch (_) {
+        return svgText;
+      }
+    }
+
     function paint(scene) {
-      const svg = svgOf(scene);
-      if (!svg) throw Error();
+      const rawSvg = svgOf(scene);
+      if (!rawSvg) throw Error();
+      const svg = svgWithPersistentAnnotations(rawSvg, scene);
       objectUrl = URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
       picture.src = objectUrl;
       picture.hidden = false;
