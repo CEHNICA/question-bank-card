@@ -1351,14 +1351,7 @@ def assistant_capabilities(request):
                 "enabled": plugins.is_companion_enabled(),
                 "installed_version": plugins.get_plugin_version(companion),
             },
-            "features": [
-                "eagle_lan",
-                "word_tab_options",
-                "whiteboard_journal",
-                "optional_codex_bridge",
-                "agent_server_export",
-                "fast_intake",
-            ],
+            "features": ["eagle_lan", "word_tab_options", "whiteboard_journal", "agent_server_export", "fast_intake"],
         }
     )
     response["Cache-Control"] = "no-store"

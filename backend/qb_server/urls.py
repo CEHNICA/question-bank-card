@@ -507,6 +507,7 @@ urlpatterns = [
     path("api/library/onenote/practice/<str:practice_id>", library_onenote.onenote_practice_detail_view),
     path("api/library/onenote/timeline", library_onenote.onenote_timeline_view),
     path("api/whiteboards", library_whiteboard.boards_view),
+    path("api/whiteboards/recognize-formula", library_whiteboard.recognize_formula_view),
     path("api/whiteboards/companion/status", library_whiteboard.companion_status_view),
     path("api/whiteboards/companion/settings", library_whiteboard.companion_settings_view),
     path("api/whiteboards/companion/test", library_whiteboard.companion_test_view),

@@ -309,6 +309,11 @@
       inkStrokes: [],
       activeInkStroke: null,
     },
+    paramCard: {
+      open: false,
+      entry: null,
+      livePreviewShape: null,
+    },
     axesFeatureCache: new Map(),
     laserState: {
       rafId: 0,
@@ -2558,6 +2563,13 @@
     drag.degenerate = Boolean(res.degenerate);
     drag.detached = Boolean(res.detached);
     drag.moved = true;
+    if (state.paramCard?.open && typeof syncShapeParamCardUI === 'function') {
+      if (state.paramCard.entry === drag.entry) {
+        syncShapeParamCardUI({ previewShape: res.shape });
+      } else if (drag.entry?.shapeScreen?.kind === 'axes') {
+        syncShapeParamCardUI({ previewAxesShape: res.shape });
+      }
+    }
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
@@ -2671,6 +2683,13 @@
     if (state.mathPanel?.entry === entry) {
       state.mathPanel.entry = nextEntry;
       if (state.mathPanel.open && typeof syncMathPanelUI === 'function') syncMathPanelUI();
+    }
+    if (state.paramCard?.entry === entry) {
+      state.paramCard.entry = nextEntry;
+      state.paramCard.livePreviewShape = null;
+      if (state.paramCard.open && typeof syncShapeParamCardUI === 'function') syncShapeParamCardUI();
+    } else if (state.paramCard?.open && previewShape.kind === 'axes' && typeof syncShapeParamCardUI === 'function') {
+      syncShapeParamCardUI();
     }
     if (detached) {
       showToast(`已脱离圆约束，转为自由${previewShape.label || '多边形'}（Ctrl+Z 可撤销）`, 'info', 2200);
@@ -3712,6 +3731,22 @@
       if (!committed) editor?.queueRerender?.();
       clearArmedShapeMove();
       setShapeMoveHover(false);
+      if (committed && state.paramCard?.open && typeof syncShapeParamCardUI === 'function') {
+        syncShapeParamCardUI();
+      }
+      if (
+        committed
+        && ['hyperbola', 'parabola', 'circle', 'ellipse'].includes(entry?.shapeScreen?.kind)
+        && typeof window.WhiteboardInkEngine?.findHostAxesForShape === 'function'
+      ) {
+        const liveAxesShapes = typeof getLiveAxesEntries === 'function'
+          ? getLiveAxesEntries().map((a) => a.shapeScreen)
+          : [];
+        const hostInfo = window.WhiteboardInkEngine.findHostAxesForShape(entry.shapeScreen, liveAxesShapes);
+        if (hostInfo?.isOriginAligned) {
+          showToast('已对齐坐标系原点 · 右键可调参数与查看方程', 'info', 2200);
+        }
+      }
       if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
       if (committed && entry?.shapeScreen?.kind === 'arrow') {
         schedulePerpendicularAxesCheck(entry);
@@ -3786,6 +3821,8 @@
 
     const kind = entry.shapeScreen?.kind || '';
     const moveBtn = els.snapPill.querySelector('[data-snap-action="move"]');
+    const shapeParamsBtn = els.snapPill.querySelector('[data-snap-action="shape-params"]');
+    const axesPropsBtn = els.snapPill.querySelector('[data-snap-action="axes-props"]');
     const dashBtn = els.snapPill.querySelector('[data-snap-action="dashed"]');
     const arrowBtn = els.snapPill.querySelector('[data-snap-action="arrow"]');
     const altBtn = els.snapPill.querySelector('[data-snap-action="alt"]');
@@ -3814,6 +3851,13 @@
     if (moveBtn) {
       moveBtn.hidden = false;
       moveBtn.classList.remove('is-active');
+    }
+    const isConicKind = kind === 'hyperbola' || kind === 'parabola' || kind === 'circle' || kind === 'ellipse';
+    if (shapeParamsBtn) {
+      shapeParamsBtn.hidden = !isConicKind;
+    }
+    if (axesPropsBtn) {
+      axesPropsBtn.hidden = kind !== 'axes';
     }
     if (dashBtn) {
       dashBtn.hidden = kind === 'axes';
@@ -4047,6 +4091,12 @@
       return;
     }
 
+    if (action === 'shape-params' || action === 'axes-props') {
+      hideSnapPill();
+      if (typeof openShapeParamCard === 'function') openShapeParamCard(entry);
+      return;
+    }
+
     if (action === 'axes-formula') {
       hideSnapPill();
       if (typeof openMathPanel === 'function') openMathPanel(entry, { tab: 'ink' });
@@ -4210,6 +4260,9 @@
       ]);
       editor.dispatch(cmd);
       state.shapeAnchorMap.delete(entry.element.getId());
+      if (state.paramCard?.entry === entry && typeof closeShapeParamCard === 'function') {
+        closeShapeParamCard();
+      }
       hideSnapPill();
       showToast('已还原手绘笔迹', 'info', 1600);
       return;
@@ -4315,6 +4368,12 @@
       createdAt: Date.now(),
     };
     state.snappedShapeMap.set(rebuilt.getId(), nextEntry);
+    if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = nextEntry;
+    if (state.paramCard?.entry === entry) {
+      state.paramCard.entry = nextEntry;
+      state.paramCard.livePreviewShape = null;
+      if (state.paramCard.open && typeof syncShapeParamCardUI === 'function') syncShapeParamCardUI();
+    }
     hideSnapPill();
     if (nextShape.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
       schedulePerpendicularAxesCheck(nextEntry);
@@ -4324,7 +4383,6 @@
   // ------------------------- 交互式坐标系（鼠标整点 / 拖点连线 / 挪点 / 公式画图引擎） -------------------------
 
   const AXES_GRAPH_PALETTE = ['#2255cc', '#c93b2b', '#157a5e', '#c57614', '#1c242b'];
-  const CODEX_BRIDGE_URL = 'http://127.0.0.1:18768/lesson';
 
   function getMathEngine() {
     return window.WhiteboardMathEngine || window.WhiteboardInkEngine?.MathEngine || null;
@@ -4402,6 +4460,7 @@
     const graphs = Array.isArray(axes.graphs) ? axes.graphs.filter((g) => g && g.visible !== false && g.expr) : [];
     if (!graphs.length) return [];
     const unitPx = engine.getAxesUnitPx(axes);
+    const yStep = typeof engine.getAxesYUnitValue === 'function' ? engine.getAxesYUnitValue(axes) : 1;
     const sig = [
       Math.round(axes.minX),
       Math.round(axes.maxX),
@@ -4411,6 +4470,7 @@
       Math.round(axes.origin?.y || 0),
       Math.round(unitPx * 10),
       axes.scaleMode || 'numeric',
+      yStep,
       graphs.map((g) => g.expr).join('|'),
     ].join(';');
     const cached = state.axesFeatureCache?.get(sig);
@@ -4500,11 +4560,18 @@
     if (state.lastSnappedEntry === entry) state.lastSnappedEntry = nextEntry;
     if (state.mathPanel?.entry === entry) state.mathPanel.entry = nextEntry;
     if (state.axesSnip?.entry === entry) state.axesSnip.entry = nextEntry;
+    if (state.paramCard?.entry === entry) {
+      state.paramCard.entry = nextEntry;
+      state.paramCard.livePreviewShape = null;
+    }
 
     state.dirty = true;
     scheduleAutoSave();
     if (syncPanel && state.mathPanel?.open && state.mathPanel.entry === nextEntry) {
       syncMathPanelUI();
+    }
+    if (state.paramCard?.open && typeof syncShapeParamCardUI === 'function') {
+      syncShapeParamCardUI();
     }
     if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
     if (toastText) showToast(toastText, 'info', 2200);
@@ -4765,10 +4832,11 @@
       if (allowGrid && !bestPoint && !bestFeature && unitScreen >= 12) {
         const mathPt = engine.axesCanvasToMath(sh, canvasPt.x, canvasPt.y);
         const xUnit = engine.getAxesXUnitValue(sh);
+        const yUnit = typeof engine.getAxesYUnitValue === 'function' ? engine.getAxesYUnitValue(sh) : 1;
         const ix = Math.round(mathPt.gx / xUnit);
-        const iy = Math.round(mathPt.gy);
+        const iy = Math.round(mathPt.gy / yUnit);
         const gx = ix * xUnit;
-        const gy = iy;
+        const gy = iy * yUnit;
         const gCanvas = engine.axesMathToCanvas(sh, gx, gy);
         const inSafeInner = gCanvas.x >= sh.minX + 5
           && gCanvas.x <= sh.maxX - head * 1.15
@@ -4900,8 +4968,9 @@
           // 即使鼠标离整点稍远，拖动挪点时也温和吸附到最近整点
           const mathPt = engine.axesCanvasToMath(sh, cp.x, cp.y);
           const xUnit = engine.getAxesXUnitValue(sh);
+          const yUnit = typeof engine.getAxesYUnitValue === 'function' ? engine.getAxesYUnitValue(sh) : 1;
           const gx = Math.round(mathPt.gx / xUnit) * xUnit;
-          const gy = Math.round(mathPt.gy);
+          const gy = Math.round(mathPt.gy / yUnit) * yUnit;
           inter.targetSnap = {
             kind: 'grid',
             entry: inter.entry,
@@ -5195,28 +5264,19 @@
       els.mathRecognizeBtn.disabled = true;
       els.mathRecognizeBtn.textContent = '识别中…';
     }
-    setMathRecStatus(source === 'snip' ? '正在调用本机 Codex 识别框选公式…' : '正在调用本机 Codex 识别手写公式…');
+    setMathRecStatus(source === 'snip' ? '正在识别框选公式…' : '正在识别手写公式…');
 
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 45000) : null;
     try {
-      const resp = await fetch(CODEX_BRIDGE_URL, {
+      const data = await apiJson('/api/whiteboards/recognize-formula', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-TYJ-Client': 'tiyouju-whiteboard-v1',
-        },
         body: JSON.stringify({
-          action: 'recognize_formula',
-          attachment: dataUrl,
+          image_data_url: dataUrl,
         }),
         signal: ctrl?.signal,
       });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || data.ok === false) {
-        throw new Error(data.error || `识别服务返回 HTTP ${resp.status}`);
-      }
-      const formula = cleanRecognizedFormulaText(data.reply || data.formula || data.text || '');
+      const formula = cleanRecognizedFormulaText(data.formula || data.reply || data.text || '');
       if (!formula) {
         setMathRecStatus('未识别到清晰数学公式，请重写或直接在下方键盘输入', 'error');
         return;
@@ -5235,7 +5295,7 @@
       const isTimeout = err?.name === 'AbortError';
       const msg = isTimeout
         ? '识别超时，可直接用下方键盘输入公式（离线可用）'
-        : '未连接到本机 Codex 伴学桥接（可先双击桌面「题有据 · Codex 伴学」启动，或直接在下方输入公式）';
+        : (err?.message || '公式识别失败，请检查「偏好设置 → API 配置」或直接在下方键盘输入公式');
       setMathRecStatus(msg, 'error');
     } finally {
       if (timer) clearTimeout(timer);
@@ -5303,7 +5363,10 @@
     if (!els.mathPanel || !axes || axes.kind !== 'axes') return;
 
     if (els.mathScaleBadge) {
-      els.mathScaleBadge.textContent = axes.scaleMode === 'pi' ? '1格 = π/2' : '1格 = 1';
+      const yStep = typeof window.WhiteboardInkEngine?.getAxesYUnitValue === 'function'
+        ? window.WhiteboardInkEngine.getAxesYUnitValue(axes)
+        : 1;
+      els.mathScaleBadge.textContent = axes.scaleMode === 'pi' ? '1格 = π/2' : `1格 = ${yStep}`;
     }
     if (els.mathPlotBtn) {
       els.mathPlotBtn.textContent = mp.editingGraphId ? '更新曲线' : '画入坐标系';
@@ -5406,6 +5469,7 @@
     if (!entry?.shapeScreen || entry.shapeScreen.kind !== 'axes' || !els.mathPanel) return;
     closeToolPopover();
     hideSnapPill();
+    if (typeof closeShapeParamCard === 'function') closeShapeParamCard();
     state.mathPanel.open = true;
     state.mathPanel.entry = entry;
     state.mathPanel.editingGraphId = null;
@@ -5652,6 +5716,593 @@
         nextAxes.segments = [];
         rebuildAxesEntry(mp.entry, nextAxes, { toastText: '已清空当前坐标系落点与连线（Ctrl+Z 可恢复）' });
       });
+    }
+  }
+
+  // ------------------------- 圆锥曲线参数与方程 / 坐标系刻度轻浮卡 -------------------------
+
+  function renderRawLatexIntoElement(el, latex, fallbackText = '') {
+    if (!el) return;
+    const tex = String(latex || '').trim();
+    if (!tex) {
+      el.textContent = String(fallbackText || '');
+      return;
+    }
+    if (window.katex && typeof window.katex.render === 'function') {
+      try {
+        window.katex.render(tex, el, { throwOnError: false, strict: false, displayMode: false });
+        return;
+      } catch (_) {
+        /* fallback to plain text */
+      }
+    }
+    el.textContent = String(fallbackText || tex);
+  }
+
+  function commitShapeParamUpdate(entry, nextShape, { toastText = '', syncCard = true } = {}) {
+    if (!entry || !nextShape) return null;
+    if (nextShape.kind === 'axes') {
+      return rebuildAxesEntry(entry, nextShape, { toastText, syncPanel: true });
+    }
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!entry.element || !editor?.image || !editor?.viewport || !jd || !engine) return null;
+    const currentElems = editor.image.getAllElements?.() || [];
+    if (!currentElems.includes(entry.element)) return null;
+
+    const shapeReady = engine.recomputeAnchors(nextShape);
+    const subpaths = engine.buildShapeSubpaths(shapeReady, {
+      dashLen: entry.dashLen || 12,
+      gapLen: entry.gapLen || 8,
+    });
+    const rebuilt = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+      color: entry.color,
+      widthCanvas: entry.widthCanvas,
+      isScreenSpace: false,
+    });
+    if (!rebuilt) return null;
+    attachParametricMetadata(rebuilt, shapeReady);
+
+    const cmd = jd.uniteCommands([
+      new jd.Erase([entry.element]),
+      jd.EditorImage.addComponent(rebuilt, true),
+    ]);
+    editor.dispatch(cmd);
+
+    const oldId = entry.element.getId?.();
+    if (oldId) state.shapeAnchorMap.delete(oldId);
+    const newId = rebuilt.getId?.();
+    if (newId && Array.isArray(shapeReady.anchors)) {
+      state.shapeAnchorMap.set(newId, shapeReady.anchors);
+    }
+
+    const nextEntry = {
+      ...entry,
+      element: rebuilt,
+      shapeScreen: shapeReady,
+      lastBBox: snapshotElementBBox(rebuilt),
+      createdAt: Date.now(),
+    };
+    if (newId) state.snappedShapeMap.set(newId, nextEntry);
+    if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = nextEntry;
+    if (state.lastSnappedEntry === entry) state.lastSnappedEntry = nextEntry;
+    if (state.paramCard?.entry === entry) {
+      state.paramCard.entry = nextEntry;
+      state.paramCard.livePreviewShape = null;
+    }
+
+    state.dirty = true;
+    scheduleAutoSave();
+    if (syncCard && state.paramCard?.open && typeof syncShapeParamCardUI === 'function') {
+      syncShapeParamCardUI();
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    if (toastText) showToast(toastText, 'info', 2000);
+    return nextEntry;
+  }
+
+  function closeShapeParamCard() {
+    if (!state.paramCard) return;
+    state.paramCard.open = false;
+    state.paramCard.livePreviewShape = null;
+    if (els.paramCard) els.paramCard.hidden = true;
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function openShapeParamCard(entry) {
+    const kind = entry?.shapeScreen?.kind || '';
+    if (!els.paramCard || !entry?.element || !['hyperbola', 'parabola', 'circle', 'ellipse', 'axes'].includes(kind)) {
+      return;
+    }
+    closeToolPopover();
+    hideSnapPill();
+    if (typeof closeMathPanel === 'function') closeMathPanel();
+    syncSnappedEntryGeometry(entry);
+    state.paramCard.open = true;
+    state.paramCard.entry = entry;
+    state.paramCard.livePreviewShape = null;
+    state.activeParamShapeEntry = entry;
+    els.paramCard.hidden = false;
+    syncShapeParamCardUI();
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function syncShapeParamCardUI({ previewShape = null, previewAxesShape = null } = {}) {
+    const pc = state.paramCard;
+    const engine = window.WhiteboardInkEngine;
+    if (!pc?.open || !pc.entry || !els.paramCard || !els.paramControls || !engine) return;
+
+    const liveElems = state.editor?.image?.getAllElements?.() || [];
+    if (!liveElems.includes(pc.entry.element)) {
+      closeShapeParamCard();
+      return;
+    }
+    syncSnappedEntryGeometry(pc.entry);
+    const entry = pc.entry;
+    const shape = previewShape || entry.shapeScreen;
+    if (!shape) {
+      closeShapeParamCard();
+      return;
+    }
+
+    const controls = els.paramControls;
+    controls.replaceChildren();
+
+    const makeChip = (text, { active = false, onClick } = {}) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wb-param-chip${active ? ' is-active' : ''}`;
+      btn.textContent = text;
+      if (typeof onClick === 'function') btn.addEventListener('click', onClick);
+      return btn;
+    };
+
+    const addSegmentedRow = (labelText, items) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'wb-param-seg-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'wb-param-label';
+      lbl.textContent = labelText;
+      const seg = document.createElement('div');
+      seg.className = 'wb-param-seg';
+      items.forEach((it) => seg.appendChild(makeChip(it.label, { active: Boolean(it.active), onClick: it.onClick })));
+      wrap.appendChild(lbl);
+      wrap.appendChild(seg);
+      controls.appendChild(wrap);
+    };
+
+    if (shape.kind === 'axes') {
+      const unitPx = Math.round(engine.getAxesUnitPx(shape));
+      const yStep = typeof engine.getAxesYUnitValue === 'function' ? engine.getAxesYUnitValue(shape) : 1;
+      const bounds = engine.getAxesMathBounds(shape);
+      const formatAxesHeaderSummary = (ax) => {
+        const b = engine.getAxesMathBounds(ax);
+        const u = Math.round(engine.getAxesUnitPx(ax));
+        const st = typeof engine.getAxesYUnitValue === 'function' ? engine.getAxesYUnitValue(ax) : 1;
+        const xRange = ax.scaleMode === 'pi'
+          ? `x 约 ${Math.round(b.xMin / (Math.PI / 2))}~${Math.round(b.xMax / (Math.PI / 2))} 格 (π/2)`
+          : `x: ${Math.ceil(b.xMin)} ~ ${Math.floor(b.xMax)}`;
+        const yRange = `y: ${Math.ceil(b.yMin)} ~ ${Math.floor(b.yMax)}`;
+        if (els.paramCardBadge) {
+          els.paramCardBadge.textContent = ax.scaleMode === 'pi' ? '1格 = π/2' : `1格 = ${st}`;
+          els.paramCardBadge.classList.add('is-linked');
+        }
+        if (els.paramEqBox) els.paramEqBox.hidden = false;
+        if (els.paramEqLatex) els.paramEqLatex.textContent = `${xRange} · ${yRange}`;
+        if (els.paramEqSummary) {
+          els.paramEqSummary.textContent = `单位长度 ${u}px · 画幅 ${Math.round(ax.maxX - ax.minX)}×${Math.round(ax.maxY - ax.minY)}`;
+        }
+      };
+
+      if (els.paramCardTitle) els.paramCardTitle.textContent = '坐标系 · 尺寸与刻度';
+      formatAxesHeaderSummary(shape);
+
+      // 单位长度滑块 + 数值框
+      const row = document.createElement('div');
+      row.className = 'wb-param-row';
+      const head = document.createElement('div');
+      head.className = 'wb-param-row-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'wb-param-label';
+      lbl.textContent = '单位长度 (px)';
+      const numInput = document.createElement('input');
+      numInput.type = 'text';
+      numInput.className = 'wb-param-num-input';
+      numInput.value = String(unitPx);
+      numInput.setAttribute('aria-label', '单位长度像素');
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.className = 'wb-param-range';
+      range.min = '14';
+      range.max = '68';
+      range.step = '1';
+      range.value = String(Math.max(14, Math.min(68, unitPx)));
+
+      range.addEventListener('input', () => {
+        const val = Number(range.value);
+        numInput.value = String(val);
+        const liveNext = engine.updateAxesProperties(entry.shapeScreen, { unitPx: val });
+        state.paramCard.livePreviewShape = liveNext;
+        formatAxesHeaderSummary(liveNext);
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      });
+      range.addEventListener('change', () => {
+        const val = Number(range.value);
+        const nextAxes = engine.updateAxesProperties(entry.shapeScreen, { unitPx: val });
+        commitShapeParamUpdate(entry, nextAxes);
+      });
+      const commitUnitText = () => {
+        const val = engine.parsePositiveParamExpr(numInput.value);
+        if (!Number.isFinite(val)) {
+          numInput.classList.add('is-invalid');
+          return;
+        }
+        numInput.classList.remove('is-invalid');
+        const nextAxes = engine.updateAxesProperties(entry.shapeScreen, { unitPx: Math.max(14, Math.min(72, Math.round(val))) });
+        commitShapeParamUpdate(entry, nextAxes);
+      };
+      numInput.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter') {
+          evt.preventDefault();
+          commitUnitText();
+        }
+      });
+      numInput.addEventListener('blur', commitUnitText);
+
+      head.appendChild(lbl);
+      head.appendChild(numInput);
+      row.appendChild(head);
+      row.appendChild(range);
+      controls.appendChild(row);
+
+      addSegmentedRow('每格步长', [
+        {
+          label: '1',
+          active: shape.scaleMode !== 'pi' && yStep === 1,
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { stepValue: 1, scaleMode: 'numeric' })),
+        },
+        {
+          label: '2',
+          active: shape.scaleMode !== 'pi' && yStep === 2,
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { stepValue: 2, scaleMode: 'numeric' })),
+        },
+        {
+          label: '5',
+          active: shape.scaleMode !== 'pi' && yStep === 5,
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { stepValue: 5, scaleMode: 'numeric' })),
+        },
+        {
+          label: 'π/2',
+          active: shape.scaleMode === 'pi',
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { scaleMode: 'pi' })),
+        },
+      ]);
+
+      addSegmentedRow('画幅尺寸', [
+        {
+          label: '缩小 -20%',
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { sizeFactor: 0.8 }), { toastText: '已缩小坐标系画幅（Ctrl+Z 可撤销）' }),
+        },
+        {
+          label: '放大 +25%',
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { sizeFactor: 1.25 }), { toastText: '已放大坐标系画幅（Ctrl+Z 可撤销）' }),
+        },
+      ]);
+
+      const isFirstQuadrant = (shape.origin.x - shape.minX) <= Math.max(52, (shape.maxX - shape.minX) * 0.2)
+        && (shape.maxY - shape.origin.y) <= Math.max(52, (shape.maxY - shape.minY) * 0.2);
+      addSegmentedRow('象限布局', [
+        {
+          label: '四象限',
+          active: !isFirstQuadrant,
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { quadrantMode: 'all' }), { toastText: '已切换为标准四象限' }),
+        },
+        {
+          label: '仅第一象限',
+          active: isFirstQuadrant,
+          onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { quadrantMode: 'first' }), { toastText: '已切换为第一象限为主' }),
+        },
+      ]);
+
+      const actions = document.createElement('div');
+      actions.className = 'wb-param-actions';
+      actions.appendChild(makeChip(shape.showSubGrid ? '网格线 ✓' : '网格线', {
+        active: Boolean(shape.showSubGrid),
+        onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { showSubGrid: !entry.shapeScreen.showSubGrid })),
+      }));
+      actions.appendChild(makeChip(shape.showNumbers !== false ? '数字刻度 ✓' : '数字刻度', {
+        active: shape.showNumbers !== false,
+        onClick: () => commitShapeParamUpdate(entry, engine.updateAxesProperties(entry.shapeScreen, { showNumbers: entry.shapeScreen.showNumbers === false })),
+      }));
+      actions.appendChild(makeChip('公式画图', {
+        onClick: () => {
+          closeShapeParamCard();
+          if (typeof openMathPanel === 'function') openMathPanel(entry, { tab: 'ink' });
+        },
+      }));
+      controls.appendChild(actions);
+
+      const hint = document.createElement('div');
+      hint.className = 'wb-param-hint';
+      hint.textContent = `当前约铺开 ${Math.max(1, Math.round((bounds.xMax - bounds.xMin) / Math.max(0.1, yStep)))}×${Math.max(1, Math.round((bounds.yMax - bounds.yMin) / Math.max(0.1, yStep)))} 格 · 也可直接拖左上/右下角句柄拉伸画幅`;
+      controls.appendChild(hint);
+      return;
+    }
+
+    // 圆锥曲线模式（双曲线 / 抛物线 / 圆 / 椭圆）
+    const liveAxesEntries = typeof getLiveAxesEntries === 'function' ? getLiveAxesEntries() : [];
+    const liveAxesShapes = liveAxesEntries.map((axE) => (
+      previewAxesShape && state.paramHandleDrag?.entry === axE ? previewAxesShape : axE.shapeScreen
+    ));
+    const hostInfo = engine.findHostAxesForShape(shape, liveAxesShapes);
+    const hostAxes = hostInfo?.axes || null;
+    const eqInfo = engine.extractConicEquationInfo(shape, hostAxes);
+    if (!eqInfo) {
+      closeShapeParamCard();
+      return;
+    }
+
+    const titleMap = {
+      hyperbola: '双曲线参数',
+      parabola: '抛物线参数',
+      circle: '圆参数',
+      ellipse: '椭圆参数',
+    };
+    if (els.paramCardTitle) els.paramCardTitle.textContent = titleMap[shape.kind] || '图形参数';
+    if (els.paramCardBadge) {
+      if (hostInfo?.isOriginAligned) {
+        els.paramCardBadge.textContent = '已对齐原点';
+        els.paramCardBadge.classList.add('is-linked');
+      } else if (hostAxes) {
+        els.paramCardBadge.textContent = '已关联坐标系';
+        els.paramCardBadge.classList.add('is-linked');
+      } else {
+        els.paramCardBadge.textContent = '自由比例';
+        els.paramCardBadge.classList.remove('is-linked');
+      }
+    }
+
+    const updateEqHeader = (infoObj) => {
+      if (!infoObj) return;
+      if (els.paramEqBox) els.paramEqBox.hidden = false;
+      renderRawLatexIntoElement(els.paramEqLatex, infoObj.latex, infoObj.plainText);
+      if (els.paramEqSummary) els.paramEqSummary.textContent = infoObj.summary;
+    };
+    updateEqHeader(eqInfo);
+
+    const addParamSliderRow = ({ label, key, value, min, max, step }) => {
+      const row = document.createElement('div');
+      row.className = 'wb-param-row';
+      const head = document.createElement('div');
+      head.className = 'wb-param-row-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'wb-param-label';
+      lbl.textContent = label;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'wb-param-num-input';
+      input.value = String(value);
+      input.setAttribute('aria-label', label);
+
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.className = 'wb-param-range';
+      range.min = String(min);
+      range.max = String(max);
+      range.step = String(step);
+      range.value = String(Math.max(min, Math.min(max, Number(value) || min)));
+
+      range.addEventListener('input', () => {
+        const num = Number(range.value);
+        input.value = String(num);
+        input.classList.remove('is-invalid');
+        const liveNext = engine.applyConicParameters(entry.shapeScreen, { [key]: num }, hostAxes);
+        state.paramCard.livePreviewShape = liveNext;
+        const liveInfo = engine.extractConicEquationInfo(liveNext, hostAxes);
+        updateEqHeader(liveInfo);
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      });
+      range.addEventListener('change', () => {
+        const num = Number(range.value);
+        const nextShape = engine.applyConicParameters(entry.shapeScreen, { [key]: num }, hostAxes);
+        commitShapeParamUpdate(entry, nextShape);
+      });
+
+      const commitText = () => {
+        const parsedVal = engine.parsePositiveParamExpr(input.value);
+        if (!Number.isFinite(parsedVal)) {
+          input.classList.add('is-invalid');
+          return;
+        }
+        input.classList.remove('is-invalid');
+        const nextShape = engine.applyConicParameters(entry.shapeScreen, { [key]: parsedVal }, hostAxes);
+        commitShapeParamUpdate(entry, nextShape);
+      };
+      input.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter') {
+          evt.preventDefault();
+          commitText();
+        }
+      });
+      input.addEventListener('blur', commitText);
+
+      head.appendChild(lbl);
+      head.appendChild(input);
+      row.appendChild(head);
+      row.appendChild(range);
+      controls.appendChild(row);
+    };
+
+    const p = eqInfo.params;
+    if (shape.kind === 'hyperbola') {
+      addParamSliderRow({ label: '实半轴 a', key: 'a', value: p.a, min: 0.4, max: 8, step: 0.1 });
+      addParamSliderRow({ label: '虚半轴 b', key: 'b', value: p.b, min: 0.4, max: 8, step: 0.1 });
+      addParamSliderRow({ label: '臂长', key: 'tMax', value: p.tMax, min: 0.6, max: 1.9, step: 0.05 });
+      addSegmentedRow('焦点所在轴', [
+        {
+          label: '焦点在 x 轴',
+          active: p.orientation === 'x',
+          onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { orientation: 'x' }, hostAxes)),
+        },
+        {
+          label: '焦点在 y 轴',
+          active: p.orientation === 'y',
+          onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { orientation: 'y' }, hostAxes)),
+        },
+      ]);
+    } else if (shape.kind === 'parabola') {
+      addParamSliderRow({ label: '焦准距 p', key: 'p', value: p.p, min: 0.2, max: 8, step: 0.1 });
+      addParamSliderRow({ label: '臂长', key: 'uMaxUnits', value: p.uMaxUnits, min: 0.8, max: 10, step: 0.2 });
+      addSegmentedRow('开口方向', [
+        { label: '向上', active: p.direction === 'up', onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { direction: 'up' }, hostAxes)) },
+        { label: '向下', active: p.direction === 'down', onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { direction: 'down' }, hostAxes)) },
+        { label: '向右', active: p.direction === 'right', onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { direction: 'right' }, hostAxes)) },
+        { label: '向左', active: p.direction === 'left', onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { direction: 'left' }, hostAxes)) },
+      ]);
+    } else if (shape.kind === 'circle') {
+      addParamSliderRow({ label: '半径 r', key: 'r', value: p.r, min: 0.4, max: 10, step: 0.1 });
+    } else if (shape.kind === 'ellipse') {
+      addParamSliderRow({ label: '横半轴 rx', key: 'rx', value: p.rx, min: 0.4, max: 10, step: 0.1 });
+      addParamSliderRow({ label: '纵半轴 ry', key: 'ry', value: p.ry, min: 0.4, max: 10, step: 0.1 });
+    }
+
+    // 关联坐标系时允许直接输入中心 / 顶点坐标 (h, k)
+    if (hostAxes) {
+      const coordWrap = document.createElement('div');
+      coordWrap.className = 'wb-param-row';
+      const coordLabel = document.createElement('span');
+      coordLabel.className = 'wb-param-label';
+      coordLabel.textContent = shape.kind === 'parabola' ? '顶点坐标 (h, k)' : '中心坐标 (h, k)';
+      const grid = document.createElement('div');
+      grid.className = 'wb-param-coord-grid';
+
+      const buildCoordCell = (axisName, fieldKey, curVal) => {
+        const cell = document.createElement('label');
+        cell.className = 'wb-param-coord-cell';
+        const tag = document.createElement('span');
+        tag.textContent = axisName;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'wb-param-num-input';
+        inp.value = String(curVal);
+        const commitCoord = () => {
+          const v = engine.parsePositiveParamExpr(inp.value, { allowZero: true, allowNegative: true });
+          if (!Number.isFinite(v)) {
+            inp.classList.add('is-invalid');
+            return;
+          }
+          inp.classList.remove('is-invalid');
+          const nextSh = engine.applyConicParameters(entry.shapeScreen, { [fieldKey]: v }, hostAxes);
+          commitShapeParamUpdate(entry, nextSh);
+        };
+        inp.addEventListener('keydown', (evt) => {
+          if (evt.key === 'Enter') {
+            evt.preventDefault();
+            commitCoord();
+          }
+        });
+        inp.addEventListener('blur', commitCoord);
+        cell.appendChild(tag);
+        cell.appendChild(inp);
+        return cell;
+      };
+
+      grid.appendChild(buildCoordCell('h =', 'h', p.h));
+      grid.appendChild(buildCoordCell('k =', 'k', p.k));
+      coordWrap.appendChild(coordLabel);
+      coordWrap.appendChild(grid);
+      controls.appendChild(coordWrap);
+    }
+
+    // 快捷动作芯片
+    const actions = document.createElement('div');
+    actions.className = 'wb-param-actions';
+    if (shape.kind === 'hyperbola') {
+      actions.appendChild(makeChip('等轴 a=b', {
+        active: Math.abs(p.a - p.b) <= 0.05,
+        onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { b: p.a }, hostAxes), { toastText: '已设为等轴双曲线（a = b）' }),
+      }));
+      actions.appendChild(makeChip(p.showAsymptotes ? '渐近线 ✓' : '渐近线', {
+        active: p.showAsymptotes,
+        onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showAsymptotes: !p.showAsymptotes }, hostAxes)),
+      }));
+      actions.appendChild(makeChip(p.showFoci ? '焦点 ✓' : '焦点', {
+        active: p.showFoci,
+        onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showFoci: !p.showFoci }, hostAxes)),
+      }));
+    } else if (shape.kind === 'parabola') {
+      actions.appendChild(makeChip(p.showFocusDirectrix ? '焦点准线 ✓' : '焦点准线', {
+        active: p.showFocusDirectrix,
+        onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showFocusDirectrix: !p.showFocusDirectrix }, hostAxes)),
+      }));
+    }
+
+    actions.appendChild(makeChip('参数取整', {
+      onClick: () => commitShapeParamUpdate(entry, engine.snapConicParametersToClean(entry.shapeScreen, hostAxes), { toastText: '已将参数规整为整/半整刻度（Ctrl+Z 可撤销）' }),
+    }));
+    if (hostAxes && !hostInfo?.isOriginAligned) {
+      actions.appendChild(makeChip('居中原点', {
+        onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { h: 0, k: 0 }, hostAxes), { toastText: '已对齐至坐标系原点 (0, 0)' }),
+      }));
+    }
+    actions.appendChild(makeChip(p.showEquation ? '贴出方程 ✓' : '贴出方程', {
+      active: p.showEquation,
+      onClick: () => commitShapeParamUpdate(entry, engine.applyConicParameters(entry.shapeScreen, { showEquation: !p.showEquation }, hostAxes)),
+    }));
+    controls.appendChild(actions);
+
+    const hint = document.createElement('div');
+    hint.className = 'wb-param-hint';
+    hint.textContent = '支持输入 √3、sqrt(2)、3/2 等表达式 · Ctrl+Z 可撤销';
+    controls.appendChild(hint);
+  }
+
+  function bindShapeParamCardEvents() {
+    if (!els.paramCard) return;
+    els.paramCard.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+    els.paramCard.addEventListener('contextmenu', (evt) => evt.stopPropagation());
+    els.paramCard.addEventListener('wheel', (evt) => evt.stopPropagation(), { passive: true });
+
+    if (els.paramCardCloseBtn) {
+      els.paramCardCloseBtn.addEventListener('click', () => closeShapeParamCard());
+    }
+
+    const header = els.paramCard.querySelector('.wb-param-header');
+    if (header) {
+      let cardDrag = null;
+      header.addEventListener('pointerdown', (evt) => {
+        if (evt.button !== 0 || evt.target.closest('button')) return;
+        evt.preventDefault();
+        const stageRect = els.canvasStage?.getBoundingClientRect();
+        const cardRect = els.paramCard.getBoundingClientRect();
+        if (!stageRect) return;
+        cardDrag = {
+          pointerId: evt.pointerId,
+          offsetX: evt.clientX - cardRect.left,
+          offsetY: evt.clientY - cardRect.top,
+          stageRect,
+        };
+        try { header.setPointerCapture(evt.pointerId); } catch (_) {}
+      });
+      header.addEventListener('pointermove', (evt) => {
+        if (!cardDrag || evt.pointerId !== cardDrag.pointerId) return;
+        const sr = cardDrag.stageRect;
+        const w = els.paramCard.offsetWidth || 296;
+        const h = els.paramCard.offsetHeight || 280;
+        const left = Math.max(8, Math.min(sr.width - w - 8, evt.clientX - sr.left - cardDrag.offsetX));
+        const top = Math.max(56, Math.min(sr.height - Math.min(h, 140) - 8, evt.clientY - sr.top - cardDrag.offsetY));
+        els.paramCard.style.left = `${Math.round(left)}px`;
+        els.paramCard.style.top = `${Math.round(top)}px`;
+        els.paramCard.style.right = 'auto';
+      });
+      const endCardDrag = (evt) => {
+        if (!cardDrag || evt.pointerId !== cardDrag.pointerId) return;
+        cardDrag = null;
+        try { header.releasePointerCapture(evt.pointerId); } catch (_) {}
+      };
+      header.addEventListener('pointerup', endCardDrag);
+      header.addEventListener('pointercancel', endCardDrag);
     }
   }
 
@@ -7366,28 +8017,31 @@
             const yStride = unitScreen >= 26 ? 1 : (unitScreen >= 17 ? 2 : 5);
             const numFont = '500 10.5px ui-sans-serif, system-ui, sans-serif';
             const xUnitVal = engineA.getAxesXUnitValue(sh);
+            const yUnitVal = typeof engineA.getAxesYUnitValue === 'function' ? engineA.getAxesYUnitValue(sh) : 1;
 
             for (let k = 1; sh.origin.x + k * unitPx < sh.maxX - head * 1.4; k += 1) {
               if (k % xStride !== 0) continue;
               const sp = toStageSh({ x: sh.origin.x + k * unitPx, y: sh.origin.y });
-              const lbl = meA ? meA.formatCoordNumber(k * xUnitVal, isPi ? 'pi' : 'numeric') : String(k);
+              const lbl = meA ? meA.formatCoordNumber(k * xUnitVal, isPi ? 'pi' : 'numeric') : String(k * xUnitVal);
               drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
             }
             for (let k = 1; sh.origin.x - k * unitPx > sh.minX + 10; k += 1) {
               if (k % xStride !== 0) continue;
               const sp = toStageSh({ x: sh.origin.x - k * unitPx, y: sh.origin.y });
-              const lbl = meA ? meA.formatCoordNumber(-k * xUnitVal, isPi ? 'pi' : 'numeric') : String(-k);
+              const lbl = meA ? meA.formatCoordNumber(-k * xUnitVal, isPi ? 'pi' : 'numeric') : String(-k * xUnitVal);
               drawHaloTextA(lbl, sp.x, sp.y + 13, { font: numFont, color: '#475569' });
             }
             for (let k = 1; sh.origin.y - k * unitPx > sh.minY + head * 1.4; k += 1) {
               if (k % yStride !== 0) continue;
               const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y - k * unitPx });
-              drawHaloTextA(String(k), sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
+              const lbl = meA ? meA.formatCoordNumber(k * yUnitVal, 'numeric') : String(k * yUnitVal);
+              drawHaloTextA(lbl, sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
             }
             for (let k = 1; sh.origin.y + k * unitPx < sh.maxY - 10; k += 1) {
               if (k % yStride !== 0) continue;
               const sp = toStageSh({ x: sh.origin.x, y: sh.origin.y + k * unitPx });
-              drawHaloTextA(String(-k), sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
+              const lbl = meA ? meA.formatCoordNumber(-k * yUnitVal, 'numeric') : String(-k * yUnitVal);
+              drawHaloTextA(lbl, sp.x - 10, sp.y, { font: numFont, align: 'right', color: '#475569' });
             }
           }
 
@@ -7609,6 +8263,110 @@
           drawBadgeA(dstS.x, dstS.y, `移至 ${formatAxesCoordPair(inter.targetSnap.gx, inter.targetSnap.gy, shI)}（Ctrl 自由微调）`);
         }
         ctx.restore();
+      }
+
+      // 5e. 参数浮卡滑块拖动实时预览 + 开启「贴出方程」的圆锥曲线画布方程标签
+      if (state.paramCard?.open && state.paramCard.livePreviewShape) {
+        const previewSh = state.paramCard.livePreviewShape;
+        const prevSubs = engineA.buildShapeSubpaths({ ...previewSh, dashed: false, dashedBackHalf: false }, { mathEngine: meA });
+        if (prevSubs.length) {
+          ctx.save();
+          ctx.strokeStyle = '#157a5e';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([6, 4]);
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (let si = 0; si < prevSubs.length; si += 1) {
+            const pts = prevSubs[si]?.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+            ctx.beginPath();
+            const p0 = toStageA(pts[0]);
+            ctx.moveTo(p0.x, p0.y);
+            for (let j = 1; j < pts.length; j += 1) {
+              const pj = toStageA(pts[j]);
+              ctx.lineTo(pj.x, pj.y);
+            }
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      if (typeof engineA.extractConicEquationInfo === 'function' && typeof engineA.findHostAxesForShape === 'function') {
+        const liveElemsEq = new Set(state.editor.image?.getAllElements?.() || []);
+        const effectiveAxesShapes = liveAxes.map((axE) => {
+          if (state.paramHandleDrag?.active && state.paramHandleDrag.entry === axE && state.paramHandleDrag.previewShape) {
+            return state.paramHandleDrag.previewShape;
+          }
+          if (state.paramCard?.open && state.paramCard.entry === axE && state.paramCard.livePreviewShape) {
+            return state.paramCard.livePreviewShape;
+          }
+          return axE.shapeScreen;
+        });
+        for (const cEntry of state.snappedShapeMap.values()) {
+          if (!cEntry?.element || !liveElemsEq.has(cEntry.element)) continue;
+          const baseSh = cEntry.shapeScreen;
+          if (!baseSh || !baseSh.showEquation || !['hyperbola', 'parabola', 'circle', 'ellipse'].includes(baseSh.kind)) continue;
+          let effSh = baseSh;
+          if (state.paramHandleDrag?.active && state.paramHandleDrag.entry === cEntry && state.paramHandleDrag.previewShape) {
+            effSh = state.paramHandleDrag.previewShape;
+          } else if (state.paramCard?.open && state.paramCard.entry === cEntry && state.paramCard.livePreviewShape) {
+            effSh = state.paramCard.livePreviewShape;
+          }
+          const dragShift = (state.shapeDrag?.active && state.shapeDrag.moved && state.shapeDrag.entry === cEntry)
+            ? { dx: state.shapeDrag.dxCanvas || 0, dy: state.shapeDrag.dyCanvas || 0 }
+            : { dx: 0, dy: 0 };
+          let evalSh = effSh;
+          if (dragShift.dx || dragShift.dy) {
+            evalSh = engineA.cloneShape(effSh);
+            translateShapeGeometry(evalSh, dragShift.dx, dragShift.dy);
+          }
+          const hostRes = engineA.findHostAxesForShape(evalSh, effectiveAxesShapes);
+          const infoEq = engineA.extractConicEquationInfo(evalSh, hostRes?.axes || null);
+          if (!infoEq?.plainText) continue;
+
+          let anchorC = null;
+          if (evalSh.kind === 'hyperbola') {
+            const tm = Number(evalSh.tMax) || 1.2;
+            const vertical = Math.abs(Math.sin(Number(evalSh.rotation) || 0)) > Math.abs(Math.cos(Number(evalSh.rotation) || 0));
+            const topOffset = vertical ? evalSh.a * Math.cosh(tm) : evalSh.b * Math.sinh(tm);
+            const rightOffset = vertical ? evalSh.b * Math.sinh(tm) * 0.5 : evalSh.a * Math.cosh(tm) * 0.35;
+            anchorC = { x: evalSh.cx + rightOffset, y: evalSh.cy - topOffset - 10 };
+          } else if (evalSh.kind === 'parabola' && evalSh.vertex) {
+            const pL = engineA.parabolaPointAt(evalSh, -(evalSh.uMax || 60));
+            const pR = engineA.parabolaPointAt(evalSh, evalSh.uMax || 60);
+            const minY = Math.min(evalSh.vertex.y, pL.y, pR.y);
+            const maxX = Math.max(evalSh.vertex.x, pL.x, pR.x);
+            const minX = Math.min(evalSh.vertex.x, pL.x, pR.x);
+            anchorC = { x: minX + (maxX - minX) * 0.72, y: minY - 10 };
+          } else if (evalSh.kind === 'circle') {
+            const rr = Number(evalSh.r) || Number(evalSh.rx) || 40;
+            anchorC = { x: evalSh.cx + rr * 0.65, y: evalSh.cy - rr * 0.85 - 8 };
+          } else if (evalSh.kind === 'ellipse') {
+            anchorC = { x: evalSh.cx + (Number(evalSh.rx) || 50) * 0.65, y: evalSh.cy - (Number(evalSh.ry) || 35) * 0.88 - 8 };
+          }
+          if (!anchorC) continue;
+          const sp = toStageA(anchorC);
+          ctx.save();
+          ctx.font = '600 12px "Cambria Math", "Times New Roman", serif';
+          const tw = ctx.measureText(infoEq.plainText).width + 16;
+          const th = 22;
+          const bx = Math.max(8, Math.min(w - tw - 8, sp.x - tw / 2));
+          const by = Math.max(8, Math.min(h - th - 8, sp.y - th));
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.93)';
+          ctx.strokeStyle = 'rgba(21, 122, 94, 0.42)';
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(bx, by, tw, th, 7);
+          else ctx.rect(bx, by, tw, th);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#0f172a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(infoEq.plainText, bx + tw / 2, by + th / 2 + 0.5);
+          ctx.restore();
+        }
       }
 
       // 框选白板公式选框预览
@@ -14633,7 +15391,6 @@
       refreshPluginState: () => refreshCompanionApiStatus(),
       reloadCompanionPlugin: () => handleCompanionHotInstalled(),
       recordArchiveUserMessage: (payload, opts) => archiveRuntime.client?.record('user_message', payload, opts),
-      saveCodexTurnToArchive: (board, turn, text) => saveCodexTurnToArchive(board, turn, text),
       getJournalEvents: (board) => journalEvents(board),
       on: onCompanionEvent,
       off: offCompanionEvent,
@@ -14814,19 +15571,6 @@
     return journalDB;
   }
 
-  async function addJournalEvent(board, role, text, turn = null) {
-    const entry = { topic: journalKey(board), board: board.id, at: new Date().toISOString(), role, text, turn };
-    const db = await openJournalDB();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('events', 'readwrite');
-      tx.oncomplete = resolve;
-      tx.onabort = () => reject(tx.error);
-      const req = tx.objectStore('events').add(entry);
-      req.onsuccess = () => { entry.key = req.result; };
-    });
-    return entry;
-  }
-
   async function journalEvents(board) {
     const db = await openJournalDB();
     return new Promise((resolve, reject) => {
@@ -14859,19 +15603,6 @@
     if (response.ok && data.ok !== false) return true;
     if (data.error === '笔记编号已存在') return false;
     throw new Error(data.error || '无法写入思考档案');
-  }
-
-  async function saveCodexTurnToArchive(board, turn, text) {
-    try {
-      const row = await addJournalEvent(board, 'Codex 详解', text, turn);
-      if (state.board?.id === board.id) {
-        const legacyBtn = $('wbLegacyBtn');
-        if (legacyBtn) legacyBtn.hidden = false;
-      }
-      await copyLocalText(board, row);
-    } catch (err) {
-      showToast('Codex 记录未完整保存，请备份本页回答。' + (err?.message || ''), 'error', 5000);
-    }
   }
 
   async function loadLocalHistory(board) {
@@ -15478,6 +16209,9 @@
     }
     if (typeof bindMathPanelEvents === 'function') {
       bindMathPanelEvents();
+    }
+    if (typeof bindShapeParamCardEvents === 'function') {
+      bindShapeParamCardEvents();
     }
     if (els.axesPrompt) {
       els.axesPrompt.addEventListener('pointerdown', (evt) => evt.stopPropagation());
@@ -16390,6 +17124,7 @@
         if (typeof cancelAxesFormulaSnip === 'function') cancelAxesFormulaSnip();
         if (typeof cancelAxesInteraction === 'function') cancelAxesInteraction();
         if (typeof closeMathPanel === 'function') closeMathPanel();
+        if (typeof closeShapeParamCard === 'function') closeShapeParamCard();
         closeAidsMenu();
         emitCompanionEvent('escape', {});
         if (!els.exportMenu.hidden) {
@@ -16759,6 +17494,14 @@
     els.mathPointListWrap = $('wbMathPointListWrap');
     els.mathPointList = $('wbMathPointList');
     els.mathClearPointsBtn = $('wbMathClearPointsBtn');
+    els.paramCard = $('wbShapeParamCard');
+    els.paramCardTitle = $('wbParamCardTitle');
+    els.paramCardBadge = $('wbParamCardBadge');
+    els.paramCardCloseBtn = $('wbParamCardCloseBtn');
+    els.paramEqBox = $('wbParamEqBox');
+    els.paramEqLatex = $('wbParamEqLatex');
+    els.paramEqSummary = $('wbParamEqSummary');
+    els.paramControls = $('wbParamControls');
     els.lassoBar = $('wbLassoBar');
     els.lassoExtSlot = $('wbLassoExtSlot');
     els.cardFigHandle = $('wbCardFigHandle');
