@@ -2635,6 +2635,10 @@ def _clean_recognized_formula(raw: str) -> str:
     text = str(raw or "").strip()
     if not text:
         return ""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I)
+    text = re.sub(r"<think>.*\Z", "", text, flags=re.S | re.I).strip()
+    if not text:
+        return ""
     text = re.sub(r"^```(?:latex|tex|math|text)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"```\s*$", "", text, flags=re.IGNORECASE).strip()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -2646,8 +2650,141 @@ def _clean_recognized_formula(raw: str) -> str:
     return text
 
 
+def _saved_vision_keys(provider: str) -> list[str]:
+    """按需从本机 DPAPI 凭据存储读取指定看图读题服务商的密钥池，绝不写入进程环境变量。"""
+    from . import credential_settings
+
+    try:
+        values = credential_settings.store.load_credentials()
+        accounts = credential_settings.store.credential_pool(values, provider)
+        valid = [
+            k.strip() for k in accounts if isinstance(k, str) and k.strip() and not any(c.isspace() for c in k.strip())
+        ]
+        if valid:
+            return valid
+    except (credential_settings.CredentialStoreError, credential_settings.CredentialValidationError, OSError):
+        pass
+    try:
+        single = credential_settings.reveal_saved_key(provider, 0)
+        if isinstance(single, str) and single.strip() and not any(c.isspace() for c in single.strip()):
+            return [single.strip()]
+    except (credential_settings.CredentialStoreError, credential_settings.CredentialValidationError, OSError):
+        pass
+    return []
+
+
+def _configured_formula_vision_engines() -> list[Any]:
+    """按主程序内置「看图读题」视觉模型优先级收集可用引擎列表（绝不依赖付费伴学插件）。"""
+    from . import preferences, provider_catalog, readers
+
+    try:
+        configuration = preferences.load_configuration()
+    except preferences.PreferenceError:
+        configuration = None
+
+    engines: list[Any] = []
+    seen_providers: set[str] = set()
+
+    if not readers.assistant_mode():
+        primary = readers.primary_engine(configuration) if configuration is not None else readers.primary_engine()
+        if primary is None:
+            return []
+        engines.append(primary)
+        primary_provider = getattr(primary, "provider", None)
+        if isinstance(primary_provider, str) and primary_provider:
+            seen_providers.add(primary_provider)
+
+    for provider in provider_catalog.PRIMARY_ORDER:
+        if provider in seen_providers:
+            continue
+        if readers.configured(provider):
+            engines.append(readers.Engine(provider, readers.provider_model(provider, configuration)))
+            seen_providers.add(provider)
+    return engines
+
+
+def _call_vision_formula_ocr(engine: Any, prompt: str, image_data_url: str) -> str:
+    """调用单个内置看图读题模型识别公式。
+
+    桌面端 Web 进程（runserver）出于安全隔离不持有明文 API 环境变量，因此优先复用
+    ``reader_test`` 同款机制按需解密本地 DPAPI 凭据并发起请求；源码开发模式（环境变量直传）
+    及单元测试则平滑回退到 ``readers.chat``。
+    """
+    import requests
+
+    from . import provider_catalog, reader_test, readers
+
+    if isinstance(engine, readers.Engine) and engine.provider in reader_test.SERVICE_URLS:
+        keys = _saved_vision_keys(engine.provider)
+        if keys:
+            messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                }
+            ]
+            # 与看图读题连接测试保持一致：给思考不可关闭的多模态模型留足 1024 tokens，避免思维链截断正文。
+            url, payload, optional = readers._request(engine, messages, 1024)
+            variants = [payload]
+            if optional:
+                variants.append({k: v for k, v in payload.items() if k not in optional})
+            base_headers = {"Content-Type": "application/json", **provider_catalog.request_headers(url)}
+            last_exc: Exception | None = None
+            for key in keys:
+                headers = {"Authorization": f"Bearer {key}", **base_headers}
+                response = None
+                try:
+                    for index, body_payload in enumerate(variants):
+                        response = requests.post(
+                            url, json=body_payload, timeout=(10, 45), allow_redirects=False, headers=headers
+                        )
+                        if response.status_code == 400 and index < len(variants) - 1:
+                            continue
+                        break
+                except requests.Timeout as exc:
+                    last_exc = readers.ReaderUnavailable(f"{engine.vendor} 识图超时，请稍后重试")
+                    last_exc.__cause__ = exc
+                    continue
+                except requests.RequestException as exc:
+                    last_exc = readers.ReaderUnavailable(f"无法连接 {engine.vendor} 识图接口，请检查网络")
+                    last_exc.__cause__ = exc
+                    continue
+
+                if response is None:
+                    last_exc = readers.ReaderUnavailable(f"{engine.vendor} 未返回有效响应")
+                    continue
+                if response.status_code == 429:
+                    last_exc = readers.ReaderQuotaExhausted(f"{engine.vendor} 请求过于频繁或额度不足，请稍后重试")
+                    continue
+                if response.status_code in (401, 403):
+                    last_exc = readers.ReaderUnavailable(
+                        f"{engine.vendor} 密钥无效或无权限，请在「偏好设置 → API 配置」核对"
+                    )
+                    continue
+                if response.status_code >= 400:
+                    last_exc = readers.ReaderError(f"{engine.vendor} 识图服务返回错误（HTTP {response.status_code}）")
+                    continue
+                try:
+                    body = response.json()
+                    text, _ = reader_test._extract_response_text(body)
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    last_exc = readers.ReaderError(f"{engine.vendor} 返回格式异常，请稍后重试")
+                    last_exc.__cause__ = exc
+                    continue
+                return text
+
+            if last_exc is not None:
+                raise last_exc
+
+    with readers.without_speculative_duplicates():
+        return readers.chat(engine, prompt, [image_data_url], max_tokens=1024)
+
+
 def recognize_formula_from_image(image_data_url: str) -> dict[str, Any]:
-    """调用题有据已配置的读题视觉模型识别白板手写/框选公式（无需外部 Codex 桥接）。"""
+    """调用题有据内置已配置的看图读题视觉模型识别白板手写/框选公式（无需外部 Codex 桥接或付费伴学插件）。"""
     from . import imaging, readers
 
     raw = str(image_data_url or "").strip()
@@ -2679,22 +2816,31 @@ def recognize_formula_from_image(image_data_url: str) -> dict[str, Any]:
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise WhiteboardError("无法解码公式图片，请重新手写或框选", 400) from exc
 
-    engine = readers.primary_engine()
-    if engine is None or readers.assistant_mode():
+    engines = _configured_formula_vision_engines()
+    if not engines:
         raise WhiteboardError(
             "本机尚未配置可用的看图识字 API：请在「偏好设置 → API 配置」填写读题视觉模型密钥，或直接在下方键盘输入公式。",
             409,
         )
-    try:
-        with readers.without_speculative_duplicates():
-            raw_reply = readers.chat(engine, _FORMULA_OCR_PROMPT, [clean_data_url], max_tokens=200)
-    except readers.ReaderQuotaExhausted as exc:
-        raise WhiteboardError(str(exc) or "看图识字服务额度已用尽，可直接在下方键盘输入公式", 429) from exc
-    except readers.ReaderError as exc:
-        raise WhiteboardError(str(exc) or "公式识别服务暂时不可用，可直接在下方键盘输入公式", 502) from exc
 
-    formula = _clean_recognized_formula(raw_reply)
-    return {"ok": True, "formula": formula}
+    last_quota_exc: Exception | None = None
+    last_reader_exc: Exception | None = None
+    for engine in engines:
+        try:
+            raw_reply = _call_vision_formula_ocr(engine, _FORMULA_OCR_PROMPT, clean_data_url)
+            formula = _clean_recognized_formula(raw_reply)
+            return {"ok": True, "formula": formula}
+        except readers.ReaderQuotaExhausted as exc:
+            last_quota_exc = exc
+        except readers.ReaderError as exc:
+            last_reader_exc = exc
+
+    if last_quota_exc is not None and last_reader_exc is None:
+        raise WhiteboardError(
+            str(last_quota_exc) or "看图识字服务额度已用尽，可直接在下方键盘输入公式", 429
+        ) from last_quota_exc
+    err = last_reader_exc or last_quota_exc
+    raise WhiteboardError(str(err) or "公式识别服务暂时不可用，可直接在下方键盘输入公式", 502) from err
 
 
 @csrf_exempt

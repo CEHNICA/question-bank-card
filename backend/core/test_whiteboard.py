@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1038,6 +1039,7 @@ class WhiteboardTests(TestCase):
         with (
             patch("core.readers.primary_engine", return_value=fake_engine),
             patch("core.readers.assistant_mode", return_value=False),
+            patch("core.readers.configured", return_value=False),
             patch("core.readers.chat", return_value="```latex\n$y = x^2 - 2x$\n```") as m_chat,
         ):
             r_ok = self.client.post(
@@ -1050,3 +1052,85 @@ class WhiteboardTests(TestCase):
             self.assertTrue(r_ok.json()["ok"])
             self.assertEqual(r_ok.json()["formula"], "y = x^2 - 2x")
             self.assertEqual(m_chat.call_count, 1)
+
+    def test_recognize_formula_reads_saved_vision_credentials_in_secret_free_web_process(self):
+        """桌面 Web 进程环境变量不含明文 API Key（只有 QB_*_CONFIGURED=1），应按需读取本地加密凭据并支持备选看图渠道回落。"""
+        from core import readers
+
+        sample_img = _sample_png_data_url(120, 60)
+        minimax_engine = readers.Engine("minimax", "MiniMax-M3.1-Flash-Preview")
+        zhipu_engine = readers.Engine("zhipu", "glm-4.6v")
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        seen_calls: list[tuple[str, str]] = []
+
+        def fake_post(url, *, json, timeout, allow_redirects, headers):
+            seen_calls.append((url, headers["Authorization"]))
+            if "minimax" in url:
+                return _FakeResp(
+                    200, {"choices": [{"message": {"content": "<think>手写是 x 的平方</think>\n$y = x^2$"}}]}
+                )
+            return _FakeResp(200, {"choices": [{"message": {"content": "y = \\sin(x)"}}]})
+
+        clean_env = {k: v for k, v in os.environ.items() if "API_KEY" not in k and "ACCOUNTS" not in k}
+        clean_env["QB_MINIMAX_CONFIGURED"] = "1"
+        with (
+            patch.dict(os.environ, clean_env, clear=True),
+            patch("core.preferences.load_configuration", return_value=None),
+            patch("core.readers.primary_engine", return_value=minimax_engine),
+            patch("core.readers.assistant_mode", return_value=False),
+            patch("core.readers.configured", side_effect=lambda p: p == "minimax"),
+            patch("core.library_whiteboard._saved_vision_keys", return_value=["dpapi-minimax-secret"]),
+            patch("requests.post", side_effect=fake_post),
+        ):
+            r_ok = self.client.post(
+                "/api/whiteboards/recognize-formula",
+                data=json.dumps({"image_data_url": sample_img}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertTrue(r_ok.json()["ok"])
+            self.assertEqual(r_ok.json()["formula"], "y = x^2")
+            self.assertEqual(len(seen_calls), 1)
+            self.assertEqual(seen_calls[0][1], "Bearer dpapi-minimax-secret")
+            self.assertNotIn("MINIMAX_API_KEY", os.environ)
+
+        # 主看图渠道失败时自动回落到第二个已配置的看图读题渠道（绝不依赖伴学插件）
+        def fail_minimax_then_zhipu(url, *, json, timeout, allow_redirects, headers):
+            if "minimax" in url:
+                return _FakeResp(429, {"error": "rate limit"})
+            return _FakeResp(200, {"choices": [{"message": {"content": "y = \\sin(x)"}}]})
+
+        with (
+            patch.dict(os.environ, clean_env, clear=True),
+            patch("core.preferences.load_configuration", return_value=None),
+            patch("core.readers.primary_engine", return_value=minimax_engine),
+            patch("core.readers.assistant_mode", return_value=False),
+            patch("core.readers.configured", side_effect=lambda p: p in {"minimax", "zhipu"}),
+            patch(
+                "core.readers.provider_model",
+                side_effect=lambda p, _c=None: zhipu_engine.model if p == "zhipu" else minimax_engine.model,
+            ),
+            patch(
+                "core.library_whiteboard._saved_vision_keys",
+                side_effect=lambda p: ["k-mini"] if p == "minimax" else ["k-zhipu"],
+            ),
+            patch("requests.post", side_effect=fail_minimax_then_zhipu),
+        ):
+            r_fb = self.client.post(
+                "/api/whiteboards/recognize-formula",
+                data=json.dumps({"image_data_url": sample_img}),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_fb.status_code, 200)
+            self.assertTrue(r_fb.json()["ok"])
+            self.assertEqual(r_fb.json()["formula"], "y = \\sin(x)")

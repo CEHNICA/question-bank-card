@@ -6855,6 +6855,31 @@
       showActiveSnapRing(null);
     };
 
+    // 双曲线/叉号等两笔合体停顿预览期间，先把第一支从干墨水层临时隐藏，避免预览或微调时双影重叠；
+    // 若手势取消或在真正原子提交前，由 restoreConsumedPreview 无损复原。
+    const detachConsumedPreview = (elem) => {
+      if (!elem || !tool.editor?.image || typeof tool.editor.image.removeElementDirectly !== 'function') return false;
+      const live = tool.editor.image.getAllElements?.() || [];
+      if (!live.includes(elem)) return false;
+      const removed = tool.editor.image.removeElementDirectly(elem);
+      if (removed) {
+        if (typeof tool.editor.queueRerender === 'function') tool.editor.queueRerender();
+        return true;
+      }
+      return false;
+    };
+    const restoreConsumedPreview = (cur) => {
+      const elem = cur?.hiddenPrevElement;
+      if (!elem) return;
+      cur.hiddenPrevElement = null;
+      if (!tool.editor?.image || typeof tool.editor.image.addComponentDirectly !== 'function') return;
+      const live = tool.editor.image.getAllElements?.() || [];
+      if (!live.includes(elem)) {
+        tool.editor.image.addComponentDirectly(elem);
+        if (typeof tool.editor.queueRerender === 'function') tool.editor.queueRerender();
+      }
+    };
+
     const buildStrokeForScreenShape = (shapeScreen, cfg, color, widthCanvas, vp) => {
       const jd = window.jsdraw;
       const engine = window.WhiteboardInkEngine;
@@ -6937,7 +6962,13 @@
         && typeof engine.recognizeMultiStroke === 'function'
       ) {
         if (liveElems.includes(prevFree.element)) {
-          const multiMatch = engine.recognizeMultiStroke([prevFree.screenPts, session.rawScreenPts], { contextAxes });
+          const prevPtsScreen = Array.isArray(prevFree.canvasPts) && prevFree.canvasPts.length >= 2
+            ? prevFree.canvasPts.map((p) => {
+                const sp = vp.canvasToScreen(jd.Vec2.of(p.x, p.y));
+                return { x: sp.x, y: sp.y };
+              })
+            : prevFree.screenPts;
+          const multiMatch = engine.recognizeMultiStroke([prevPtsScreen, session.rawScreenPts], { contextAxes });
           if (multiMatch && (multiMatch.kind === 'cross' || multiMatch.kind === 'hyperbola')) {
             // 叉号保持 4.5s 紧时间窗，双曲线放宽至 6.5s 便于左右两支从容落笔
             if (multiMatch.kind === 'hyperbola' || Date.now() - (prevFree.createdAt || 0) <= 4500) {
@@ -7015,6 +7046,9 @@
       session.baseShape = engine.cloneShape(recognized);
       session.currentShape = recognized;
       session.holdAnchorPt = { ...session.lastScreenPt };
+      if (consumedPrevElement && detachConsumedPreview(consumedPrevElement)) {
+        session.hiddenPrevElement = consumedPrevElement;
+      }
       tool.autocorrectedShape = stroke;
       tool.lastAutocorrectedShape = stroke;
       tool.previewStroke();
@@ -7067,6 +7101,7 @@
     tool.onPointerDown = function (evt) {
       hideSnapPill();
       clearSessionTimers();
+      restoreConsumedPreview(session);
 
       const cfg = state.penConfigs[penIndex];
       const engine = window.WhiteboardInkEngine;
@@ -7292,6 +7327,7 @@
       const vp = tool.editor?.viewport;
 
       if (!curSession || !evt?.current || evt.current.id !== curSession.pointerId) {
+        restoreConsumedPreview(curSession);
         session = null;
         return origUp(evt);
       }
@@ -7333,13 +7369,52 @@
         }
       }
 
-      const beforeElems = tool.editor?.image?.getAllElements?.() || [];
-      const ret = origUp(evt);
-      session = null;
+      const consumedPrev = curSession.multiStrokeConsumedElement || null;
+      const canAtomicReplace = Boolean(
+        curSession.snapped
+        && consumedPrev
+        && finalSnappedStroke
+        && tool.editor
+        && jd?.Erase
+        && jd?.uniteCommands
+        && jd?.EditorImage?.addComponent
+      );
 
-      // 刚提交的笔迹元素
-      const afterElems = tool.editor?.image?.getAllElements?.() || [];
-      const newlyAdded = finalSnappedStroke || (afterElems.length > beforeElems.length ? afterElems[afterElems.length - 1] : null);
+      let ret;
+      let newlyAdded = null;
+      let alreadyErasedConsumed = false;
+      if (canAtomicReplace) {
+        // 先无损复原预览阶段临时隐藏的旧笔迹，再用单条 uniteCommands 原子完成「擦除旧支 + 添加合成图形」，
+        // 避免两条独立撤销记录导致按一次 Ctrl+Z 把旧左支重新弹回画布。
+        restoreConsumedPreview(curSession);
+        const liveBeforeAtomic = tool.editor.image?.getAllElements?.() || [];
+        const hasPrevLive = liveBeforeAtomic.includes(consumedPrev);
+        session = null;
+        resetPressureSmoothing();
+        origCleanup();
+        const atomicCmd = hasPrevLive
+          ? jd.uniteCommands([
+              new jd.Erase([consumedPrev]),
+              jd.EditorImage.addComponent(finalSnappedStroke, false),
+            ])
+          : jd.EditorImage.addComponent(finalSnappedStroke, false);
+        tool.editor.dispatch(atomicCmd);
+        alreadyErasedConsumed = true;
+        newlyAdded = finalSnappedStroke;
+        ret = false;
+      } else {
+        restoreConsumedPreview(curSession);
+        const beforeElems = tool.editor?.image?.getAllElements?.() || [];
+        ret = origUp(evt);
+        session = null;
+
+        // 刚提交的笔迹元素：按前后集合差集精确捕获，避免画布存在高 zIndex 元素时取末位抓错旧对象
+        const afterElems = tool.editor?.image?.getAllElements?.() || [];
+        const beforeSet = new Set(beforeElems);
+        newlyAdded = finalSnappedStroke
+          || afterElems.find((el) => !beforeSet.has(el))
+          || (afterElems.length > beforeElems.length ? afterElems[afterElems.length - 1] : null);
+      }
 
       // A. 若为智能规整图形 / 直尺线 / Shift 直线：静默记录几何锚点与右键微调元数据（不自动弹浮条打断后续书写）
       if ((curSession.snapped || curSession.rulerMode || curSession.shiftLine) && curSession.currentShape && newlyAdded && vp && jd) {
@@ -7350,7 +7425,6 @@
         }
         if (shapeCanvas) {
           const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
-          const consumedPrev = curSession.multiStrokeConsumedElement || null;
           state.lastFreehandStroke = null;
           const entry = registerSnappedShape({
             element: newlyAdded,
@@ -7362,9 +7436,11 @@
             dashLen: Math.max(9, (cfg?.thickness || 3) * 3.1) / scale,
             gapLen: Math.max(6, (cfg?.thickness || 3) * 2.2) / scale,
           });
-          if (consumedPrev && tool.editor && jd.Erase) {
-            const liveElems = tool.editor.image?.getAllElements?.() || [];
-            if (liveElems.includes(consumedPrev)) tool.editor.dispatch(new jd.Erase([consumedPrev]));
+          if (consumedPrev) {
+            if (!alreadyErasedConsumed && tool.editor && jd.Erase) {
+              const liveElems = tool.editor.image?.getAllElements?.() || [];
+              if (liveElems.includes(consumedPrev)) tool.editor.dispatch(new jd.Erase([consumedPrev]));
+            }
             const prevId = consumedPrev.getId?.();
             if (prevId) {
               state.shapeAnchorMap.delete(prevId);
@@ -7397,9 +7473,16 @@
 
       // B. 若为正常自由书写且开启了「划拉擦除」：检查是否触发 OneNote 涂抹擦除
       if (newlyAdded && curSession.rawScreenPts.length >= 2) {
+        const canvasPts = vp && jd
+          ? curSession.rawScreenPts.map((p) => {
+              const cv = vp.screenToCanvas(jd.Vec2.of(p.x, p.y));
+              return { x: cv.x, y: cv.y };
+            })
+          : null;
         state.lastFreehandStroke = {
           element: newlyAdded,
           screenPts: curSession.rawScreenPts.slice(),
+          canvasPts,
           createdAt: Date.now(),
         };
       }
@@ -7412,6 +7495,7 @@
     tool.postGestureCleanup = function () {
       clearSessionTimers();
       resetPressureSmoothing();
+      restoreConsumedPreview(session);
       session = null;
       return origCleanup();
     };
