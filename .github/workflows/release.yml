@@ -178,22 +178,8 @@ jobs:
       - name: Assemble the public assets
         run: python packaging/make_release_essentials.py ${{ steps.version.outputs.version }}
 
-      - name: Upload and verify the release before publishing
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $notes = "docs/releases/release-notes-v$version.md"
-          if (-not (Test-Path $notes)) { $notes = "docs/release-notes-v$version.md" }
-          if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
-          $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
-          $commit = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0) { throw '无法读取当前 Git 提交。' }
-          . ./packaging/release-github.ps1
-          Publish-GitHubRelease -Repository $env:GITHUB_REPOSITORY -Version $version -Commit ($commit.Trim()) `
-            -Title $title -NotesFile $notes -AssetDirectory "packaging/dist/releases/$version-public"
-
+      # 先传 123 云盘直链再公开 GitHub Release，彻底消除发版后十几分钟内官网切到新版却 404 回落慢速 R2 的空窗期；
+      # 保留 continue-on-error，123 异常绝不阻断正式发布。
       - name: Sync release binaries to 123pan direct-link space
         env:
           PAN123_WEBDAV_USER: ${{ secrets.PAN123_WEBDAV_USER }}
@@ -212,6 +198,22 @@ jobs:
             --retries 3 `
             --skip-if-unconfigured
 
+      - name: Upload and verify the release before publishing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $notes = "docs/releases/release-notes-v$version.md"
+          if (-not (Test-Path $notes)) { $notes = "docs/release-notes-v$version.md" }
+          if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
+          $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw '无法读取当前 Git 提交。' }
+          . ./packaging/release-github.ps1
+          Publish-GitHubRelease -Repository $env:GITHUB_REPOSITORY -Version $version -Commit ($commit.Trim()) `
+            -Title $title -NotesFile $notes -AssetDirectory "packaging/dist/releases/$version-public"
+
       - name: Warm website release mirror
         shell: pwsh
         continue-on-error: true
@@ -226,6 +228,15 @@ jobs:
                 Write-Host "已预热 $path"
               } catch {
                 Write-Host "预热 $path 跳过: $($_.Exception.Message)"
+              }
+            }
+            # 仅做不跟随 302 的 HEAD 探活，0 流量写入 R2 全球 123 就绪标记，避免全球边缘节点首次跨洋探测。
+            foreach ($cnPath in @('/download/installer?source=cn', '/download/skill?source=cn')) {
+              try {
+                $statusLine = (& curl.exe -sS -I -m 15 "https://tiyouju.com$cnPath" | Select-String -Pattern '^(HTTP/|X-TiYouJu-Cache:)' | ForEach-Object { $_.Line.Trim() }) -join ' | '
+                Write-Host "已预热 123 探活 $cnPath -> $statusLine"
+              } catch {
+                Write-Host "123 探活预热 $cnPath 跳过: $($_.Exception.Message)"
               }
             }
           } catch {

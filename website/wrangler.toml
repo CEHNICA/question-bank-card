@@ -23,8 +23,9 @@ PAN123_DIR = "tiyouju-releases"
 # versioned: /<uid>/<dir>/v3.3.2/TiYouJu-Setup-3.3.2.exe
 PAN123_LAYOUT = "flat"
 PAN123_AUTH_TTL_SECONDS = "600"
-# 设为 "1" 时所有地区默认优先走 123 直链；留 "0" 则仅中国大陆 IP 自动走 123，其余走免费 R2（仍可点 ?source=cn 手动切换）。
-PAN123_DEFAULT_ALL = "0"
+# 设为 "1" 时所有地区默认优先走 123 高速直链（避免国内用户开代理/TUN 出口被判成海外而落入慢速 R2）；
+# 老版本应用内更新（User-Agent: tiyouju-update 且未带 ?source=cn）仍自动留守同源 R2，海外用户也可点 ?source=r2 手动切回。
+PAN123_DEFAULT_ALL = "1"
 # 设为 "0"（推荐）时 Worker 会先 HEAD 校验 123 云盘是否已同步该版本（缓存 5 分钟），未同步自动回落 R2。
 PAN123_SKIP_PROBE = "0"
 

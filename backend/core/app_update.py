@@ -31,20 +31,27 @@ from django.views.decorators.csrf import csrf_exempt
 from .version import APP_VERSION
 
 OFFICIAL_HOSTS = frozenset({"tiyouju.com", "www.tiyouju.com"})
+# 仅允许安装包二进制流经官网 302 跳转到受信任的官方加速直链域名；
+# 版本清单（LATEST_URL）与校验码（CHECKSUM_URL）仍严格锁定在 OFFICIAL_HOSTS，
+# 且安装包落盘后必须通过官网 SHA-256 校验才允许安装。
+INSTALLER_CDN_HOSTS = frozenset({"1831911687.cdn.123clouddisk.cn"})
+INSTALLER_ALLOWED_HOSTS = OFFICIAL_HOSTS | INSTALLER_CDN_HOSTS
 OFFICIAL_RELEASE_HOSTS = frozenset({"tiyouju.com", "www.tiyouju.com", "github.com"})
 LATEST_URL = "https://tiyouju.com/api/latest-release"
-# 显式 ?source=r2：应用内更新严格校验最终落地域名为 tiyouju.com，并通过同源 R2 分片加速；
-# 避免在国内被 302 重定向到 123 云盘外链域名。
-INSTALLER_URL = "https://tiyouju.com/download/installer?source=r2"
+# 应用内更新优先走官网国内高速直链（302 到 123 云盘直链 CDN，支持多线程分片）；
+# 若直链不可用、超时或校验异常，自动无感回落到官网同源 R2 备用线路。
+INSTALLER_URL = "https://tiyouju.com/download/installer?source=cn"
+INSTALLER_FALLBACK_URL = "https://tiyouju.com/download/installer?source=r2"
 CHECKSUM_URL = "https://tiyouju.com/download/SHA256SUMS.txt"
 MAX_INSTALLER_BYTES = 800 * 1024 * 1024
 _DOWNLOAD_WORKERS = 6
 _DOWNLOAD_CHUNK_BYTES = 2 * 1024 * 1024
-_READ_BLOCK_BYTES = 64 * 1024
+_READ_BLOCK_BYTES = 128 * 1024
 # 官网 51MB 安装包分成 26 个 2MB 分片并发下载。以前单片只重试 3 次、退避不到 1 秒，
 # 家庭网络或代理偶发抖动就会让 80% 多的进度整包报废（用户实测 87.8% 失败）。
-# 给每个分片更充足的指数退避重试；仍失败才整包报错，不影响进度条取消语义。
+# 兜底源给每个分片更充足的指数退避重试；存在备用线路的高速源用较短重试次数以便快速回退。
 _CHUNK_MAX_RETRIES = 9
+_FAST_CHUNK_MAX_RETRIES = 3
 _CHUNK_RETRY_BASE_SECONDS = 0.6
 _CHUNK_RETRY_MAX_SECONDS = 8.0
 _INSTALL_LOCK = threading.Lock()
@@ -92,6 +99,10 @@ class DownloadCancelled(UpdateError):
     """用户取消，不作为下载失败显示。"""
 
 
+class _UntrustedRedirectError(UpdateError):
+    """重定向落到白名单之外的非官方域名，立即中止且禁止回退重试。"""
+
+
 def _check_download_cancelled() -> None:
     if _CANCEL_DOWNLOAD.is_set():
         raise DownloadCancelled("下载已取消，未启动安装。")
@@ -129,16 +140,25 @@ def version_key(text: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-def _official_response(url: str, timeout: float, headers: dict[str, str] | None = None):
+def _official_response(
+    url: str, timeout: float, headers: dict[str, str] | None = None, *, allowed_hosts: frozenset[str] = OFFICIAL_HOSTS
+):
+    initial = urllib.parse.urlparse(url)
+    if initial.scheme != "https" or (initial.hostname or "").lower() not in allowed_hosts:
+        if allowed_hosts == OFFICIAL_HOSTS:
+            raise _UntrustedRedirectError("更新地址不是 tiyouju.com。")
+        raise _UntrustedRedirectError("更新地址不是受信任的官方下载源。")
     req_headers = {"User-Agent": "tiyouju-update", "Accept": "*/*"}
     if headers:
         req_headers.update(headers)
     request = urllib.request.Request(url, headers=req_headers)
     response = urllib.request.urlopen(request, timeout=timeout)
     final = urllib.parse.urlparse(response.geturl())
-    if final.scheme != "https" or (final.hostname or "").lower() not in OFFICIAL_HOSTS:
+    if final.scheme != "https" or (final.hostname or "").lower() not in allowed_hosts:
         response.close()
-        raise UpdateError("更新地址不是 tiyouju.com。")
+        if allowed_hosts == OFFICIAL_HOSTS:
+            raise _UntrustedRedirectError("更新地址不是 tiyouju.com。")
+        raise _UntrustedRedirectError("更新地址不是受信任的官方下载源。")
     return response
 
 
@@ -352,10 +372,20 @@ def _header_value(headers, name: str) -> str:
     return str(value or "").strip()
 
 
-def _download_installer(part_path: Path, expected_checksum: str) -> None:
+def _download_installer_once(
+    source_url: str, part_path: Path, expected_checksum: str, *, has_fallback: bool, state: dict[str, str]
+) -> None:
     _check_download_cancelled()
-    part_path.parent.mkdir(parents=True, exist_ok=True)
-    with _official_response(INSTALLER_URL, 30, headers={"Range": f"bytes=0-{_DOWNLOAD_CHUNK_BYTES - 1}"}) as first_resp:
+    with _official_response(
+        source_url, 30, headers={"Range": f"bytes=0-{_DOWNLOAD_CHUNK_BYTES - 1}"}, allowed_hosts=INSTALLER_ALLOWED_HOSTS
+    ) as first_resp:
+        resolved_url = str(first_resp.geturl() or source_url)
+        resolved_host = (urllib.parse.urlparse(resolved_url).hostname or "").lower()
+        state["resolved_host"] = resolved_host
+        is_cdn = resolved_host in INSTALLER_CDN_HOSTS
+        # 若后续仍有官方 R2 兜底，高速直链失败时快速回落；已落到同源 R2 或已是兜底源则保留完整重试预算。
+        chunk_retries = _FAST_CHUNK_MAX_RETRIES if (is_cdn and has_fallback) else _CHUNK_MAX_RETRIES
+
         first_headers = getattr(first_resp, "headers", None)
         status = getattr(first_resp, "status", 200)
         content_range = _header_value(first_headers, "Content-Range")
@@ -368,13 +398,15 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
                 raise UpdateError("安装包比预期大，已停止。")
             _set_progress(
                 status="downloading",
-                stage_label="正在从官网多线程加速下载安装包…",
+                stage_label="正在通过国内高速通道多线程下载安装包…" if is_cdn else "正在从官网多线程加速下载安装包…",
                 bytes_downloaded=0,
                 bytes_total=total,
             )
             with part_path.open("wb") as init_handle:
                 init_handle.truncate(total)
             write_lock = threading.Lock()
+            url_lock = threading.Lock()
+            active_chunk_url = [resolved_url]
 
             def _consume_range(resp, start_offset: int, expected_len: int, handle) -> None:
                 written = 0
@@ -401,21 +433,39 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
             def _fetch_chunk(start: int, end: int, handle) -> None:
                 expected_len = end - start + 1
                 last_exc: Exception | None = None
-                for attempt in range(_CHUNK_MAX_RETRIES):
+                for attempt in range(chunk_retries):
                     _check_download_cancelled()
+                    with url_lock:
+                        chunk_url = active_chunk_url[0]
                     try:
                         with _official_response(
-                            INSTALLER_URL, 30, headers={"Range": f"bytes={start}-{end}"}
+                            chunk_url,
+                            30,
+                            headers={"Range": f"bytes={start}-{end}"},
+                            allowed_hosts=INSTALLER_ALLOWED_HOSTS,
                         ) as chunk_resp:
                             if getattr(chunk_resp, "status", 200) != 206:
                                 raise OSError("服务器未按分段返回数据")
+                            fresh_url = str(chunk_resp.geturl() or chunk_url)
+                            if fresh_url != chunk_url:
+                                with url_lock:
+                                    active_chunk_url[0] = fresh_url
                             _consume_range(chunk_resp, start, expected_len, handle)
                             return
                     except UpdateError:
                         raise
+                    except urllib.error.HTTPError as exc:
+                        last_exc = exc
+                        # 签名直链（auth_key）在超慢网络下可能过期返回 401/403/410，重新经官网 302 刷新签名。
+                        if exc.code in (401, 403, 410) and chunk_url != source_url:
+                            with url_lock:
+                                active_chunk_url[0] = source_url
+                        if attempt + 1 < chunk_retries:
+                            delay = min(_CHUNK_RETRY_MAX_SECONDS, _CHUNK_RETRY_BASE_SECONDS * (2**attempt))
+                            _CANCEL_DOWNLOAD.wait(delay)
                     except Exception as exc:
                         last_exc = exc
-                        if attempt + 1 < _CHUNK_MAX_RETRIES:
+                        if attempt + 1 < chunk_retries:
                             delay = min(_CHUNK_RETRY_MAX_SECONDS, _CHUNK_RETRY_BASE_SECONDS * (2**attempt))
                             _CANCEL_DOWNLOAD.wait(delay)
                 raise UpdateError("从官网下载安装包超时或中断，请检查网络后重试。") from last_exc
@@ -450,7 +500,10 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
             if total > MAX_INSTALLER_BYTES:
                 raise UpdateError("安装包比预期大，已停止。")
             _set_progress(
-                status="downloading", stage_label="正在从官网下载安装包…", bytes_downloaded=0, bytes_total=total
+                status="downloading",
+                stage_label="正在通过国内高速通道下载安装包…" if is_cdn else "正在从官网下载安装包…",
+                bytes_downloaded=0,
+                bytes_total=total,
             )
             size = 0
             with part_path.open("wb") as handle:
@@ -471,6 +524,45 @@ def _download_installer(part_path: Path, expected_checksum: str) -> None:
     if _file_sha256(part_path) != expected_checksum:
         part_path.unlink(missing_ok=True)
         raise UpdateError("安装包校验没通过，没有安装。")
+
+
+def _download_installer(part_path: Path, expected_checksum: str) -> None:
+    _check_download_cancelled()
+    part_path.parent.mkdir(parents=True, exist_ok=True)
+    has_fallback = bool(INSTALLER_FALLBACK_URL and INSTALLER_FALLBACK_URL != INSTALLER_URL)
+    first_state = {"resolved_host": ""}
+    try:
+        _download_installer_once(
+            INSTALLER_URL, part_path, expected_checksum, has_fallback=has_fallback, state=first_state
+        )
+        return
+    except (DownloadCancelled, _UntrustedRedirectError):
+        raise
+    except Exception as first_exc:
+        # 若首轮已直接命中官网同源 R2（例如 123 尚未同步时 Worker 服务端已无感回落），
+        # 说明已经使用完整重试预算拉取过 R2，无需重复下载同一个源。
+        if not has_fallback or first_state["resolved_host"] in OFFICIAL_HOSTS:
+            if isinstance(first_exc, UpdateError):
+                raise
+            raise UpdateError("从官网下载安装包超时或中断，请检查网络后重试。") from first_exc
+        part_path.unlink(missing_ok=True)
+        _check_download_cancelled()
+        _set_progress(
+            status="downloading",
+            stage_label="国内高速通道暂不可用，正在自动切换官网备用线路…",
+            bytes_downloaded=0,
+            bytes_total=0,
+        )
+
+    fallback_state = {"resolved_host": ""}
+    try:
+        _download_installer_once(
+            INSTALLER_FALLBACK_URL, part_path, expected_checksum, has_fallback=False, state=fallback_state
+        )
+    except (DownloadCancelled, UpdateError):
+        raise
+    except Exception as fallback_exc:
+        raise UpdateError("从官网下载安装包超时或中断，请检查网络后重试。") from fallback_exc
 
 
 def _file_sha256(path: Path) -> str:

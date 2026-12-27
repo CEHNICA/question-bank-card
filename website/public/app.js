@@ -448,7 +448,7 @@
           cardMeta.append("当前已同步 ");
           const strongTag = document.createElement("strong");
           strongTag.textContent = release.tag;
-          cardMeta.append(strongTag, `（${sizeNote}国内自动优先 123 云盘直链，未同步时自动回落 R2） · `);
+          cardMeta.append(strongTag, `（${sizeNote}默认优先 123 云盘高速直链，未同步时自动回落 R2） · `);
           const cnLink = document.createElement("a");
           cnLink.className = "inline-link";
           cnLink.href = "/download/installer?source=cn";
