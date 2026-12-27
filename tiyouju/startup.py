@@ -359,6 +359,7 @@ SKILL_TOPICS = {
     "export": "references/paper-export.md",
     "connect": "references/assistant-operations.md",
     "intake": "references/intake-review.md",
+    "multiquestion": "references/doubao-multiquestion.md",
     "library": "references/library-operations.md",
     "question": "references/question-workflow.md",
     "figures": "references/figure-restoration.md",
