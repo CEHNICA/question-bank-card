@@ -2621,16 +2621,17 @@ body {
   position: absolute;
   top: 0;
   left: 0;
-  border: 1.5px dashed rgba(31, 41, 51, 0.5);
+  border: 1.5px dashed rgba(31, 41, 51, 0.42);
   border-radius: 6px;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);
   pointer-events: none;
   user-select: none;
-  z-index: 20;
+  z-index: 22;
   transition: opacity 0.12s ease;
 }
 .wb-image-frame.is-subtle {
-  border-color: rgba(31, 41, 51, 0.28);
+  border-color: transparent;
+  box-shadow: none;
 }
 .wb-image-frame.is-armed-move {
   border-style: solid;
@@ -4505,6 +4506,35 @@ body {
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--wb-muted);
+}
+
+/* =========================== 白板画布无框题卡（与离屏测量一致） =========================== */
+.qb-card.is-wb-frameless {
+  background: transparent;
+  border: none;
+  border-left: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+.qb-card.is-wb-frameless .qb-card-head {
+  background: transparent;
+  border-bottom: none;
+  padding: 0 0 0.35em 0;
+}
+.qb-card.is-wb-frameless .qb-card-body {
+  padding: 0.2em 0 0.45em 0;
+}
+.qb-card.is-wb-frameless .qb-figure {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+.qb-card.is-wb-frameless .qb-fig-anchor {
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
 
 

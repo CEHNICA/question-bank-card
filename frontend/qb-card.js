@@ -267,7 +267,7 @@
     const renderMath = typeof opts.renderMath === "function" ? opts.renderMath : defaultRenderMath;
     const layoutMode = isImageOnly
       ? "column"
-      : (opts.layoutMode === "row" && stemMedia.length > 0 && !independentFigures ? "row" : "column");
+      : (opts.layoutMode === "row" && stemMedia.length > 0 ? "row" : "column");
     const figureWidthsMm = opts.figureWidthsMm || null;
 
     const host = doc.createElement("div");

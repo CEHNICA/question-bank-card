@@ -306,3 +306,82 @@ test("#97: slot-aware media extraction, option figure placement, 5 independent a
   assert.equal(farDrop.x, 300);
   assert.equal(farDrop.y, 200);
 });
+
+test("白板题卡无框化、防双图重影与宽屏居中排版回归校验", () => {
+  const doc = createMiniDocument();
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  const wbCss = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.css"), "utf8");
+
+  // 1. independentFigures + row 排版允许题干与独立配图左右舒展排布
+  const q = {
+    id: "q-wb-frameless-1",
+    number: 1,
+    question_type: "solution",
+    question_type_label: "解答题",
+    content: {
+      stem: "已知平行四边形 $ABCD$，求证四点共面。",
+      figures: [{ id: "f1", slot: "stem", url: "/fig/f1.png", width_mm: 68 }],
+    },
+  };
+  const rowBuilt = QBCard.buildDom(q, {
+    document: doc,
+    widthPx: 1080,
+    layoutMode: "row",
+    figureWidth: 280,
+    independentFigures: true,
+  });
+  assert.equal(rowBuilt.independentFigures, true);
+  assert.ok(rowBuilt.card.querySelector(".qb-card-body").className.includes("is-row"), "宽屏独立配图应保持左右排布");
+  assert.equal(rowBuilt.card.querySelectorAll(".qb-fig-anchor").length, 1);
+
+  // 2. 白板无框样式仅作用于 .is-wb-frameless，且去除外框、图框与虚线占位框；同时悬停独立图不显示虚线外框
+  assert.ok(wbJs.includes(".qb-card.is-wb-frameless{background:transparent!important;border:none!important;border-left:none!important"), "QB_TYPESET_CARD_CSS 应去除白板题卡外框与绿竖条");
+  assert.ok(wbJs.includes(".qb-card.is-wb-frameless .qb-fig-anchor{border:none!important;border-radius:0!important;background:transparent!important;}"), "白板题卡独立图占位锚点不应绘制虚线框");
+  assert.match(wbCss, /\.wb-image-frame\.is-subtle\s*\{[\s\S]*?border-color:\s*transparent;/, "独立配图悬停时只展示四角句柄，不再显示虚线框");
+
+  // 3. 题卡标签支持 ind=1|fl=1 往返，且宽屏排版宽度舒展并居中
+  const ctx = {
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Infinity,
+  };
+  vm.runInNewContext(
+    [
+      "const CARD_LABEL_PREFIX = 'tiyouju-question-card';",
+      "const CARD_FIGURE_WIDTH_MIN = 140;",
+      "const CARD_FIGURE_WIDTH_MAX = 780;",
+      "const CARD_FIGURE_WIDTH_DEFAULT = 280;",
+      "const CARD_FIGURE_ROW_MAX = 340;",
+      "const CARD_IMAGE_ONLY_WIDTH_MIN = 220;",
+      "const CARD_IMAGE_ONLY_WIDTH_MAX = 960;",
+      "const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;",
+      functionSource(wbJs, "formatQuestionCardLabel"),
+      functionSource(wbJs, "parseQuestionCardLabel"),
+      functionSource(wbJs, "computeQuestionCardLayout"),
+    ].join("\n"),
+    ctx,
+  );
+
+  const lbl = ctx.formatQuestionCardLabel({ figureWidth: 280, cardWidth: 1120, layoutMode: "row", independent: true, frameless: true });
+  const parsed = ctx.parseQuestionCardLabel(lbl);
+  assert.equal(parsed.isCard, true);
+  assert.equal(parsed.independent, true);
+  assert.equal(parsed.frameless, true);
+  assert.equal(parsed.cardWidth, 1120);
+
+  const wideLayout = ctx.computeQuestionCardLayout(1440, { hasDiagrams: true, isImageOnly: false, figureWidthPref: 280 });
+  assert.ok(wideLayout.cardWidth >= 1040, `1440px 宽屏题卡应舒展铺开，实际 ${wideLayout.cardWidth}px`);
+  assert.equal(wideLayout.layoutMode, "row");
+
+  // 4. 防双图重影契约：存在独立配图时隐藏旧卡角标、缩放直接作用于独立配图、且贴入/载入后自动居中视野
+  const syncOverlaySrc = functionSource(wbJs, "syncCardFigureOverlay");
+  assert.ok(syncOverlaySrc.includes("getLiveQuestionFigureElements().length > 0"), "存在独立配图时必须隐藏旧 #wbCardFigHandle 避免冲突出双图");
+  const resizeSrc = functionSource(wbJs, "resizeQuestionCardFigure");
+  assert.ok(resizeSrc.includes("const liveIndepFigs = getLiveQuestionFigureElements()"), "resizeQuestionCardFigure 必须优先缩放现有独立配图而非烘焙重复图");
+  assert.ok(wbJs.includes("async function healQuestionCardLayoutOnBoard("), "应包含旧版带框/双图画板自动无损自愈逻辑");
+  const placeSrc = functionSource(wbJs, "placeQuestionCardOnCanvas");
+  assert.ok(placeSrc.includes("reframeBoardForStage({ mode: 'initial' })"), "贴入题目后应立即居中适应整个可见画板");
+});

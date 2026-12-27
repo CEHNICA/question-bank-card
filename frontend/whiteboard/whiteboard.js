@@ -531,6 +531,12 @@
     '.qb-table-wrap{display:block;max-width:100%;margin:.45em 0 .55em;}',
     '.qb-table{border-collapse:collapse;margin:0 auto;white-space:normal;line-height:1.55;font-size:0.88em;}',
     '.qb-table td,.qb-table th{min-width:2.2em;height:1.9em;padding:.2em .6em;border:1px solid #161b22;text-align:center;vertical-align:middle;font-weight:400;}',
+    // 白板画布无框题卡：去除外框、绿竖条、顶栏底色与图框/虚线占位框，让题目直接自然落在白板纸面上
+    '.qb-card.is-wb-frameless{background:transparent!important;border:none!important;border-left:none!important;border-radius:0!important;box-shadow:none!important;overflow:visible!important;}',
+    '.qb-card.is-wb-frameless .qb-card-head{background:transparent!important;border-bottom:none!important;padding:0 0 0.35em 0!important;}',
+    '.qb-card.is-wb-frameless .qb-card-body{padding:0.2em 0 0.45em 0!important;}',
+    '.qb-card.is-wb-frameless .qb-figure{border:none!important;border-radius:0!important;background:transparent!important;padding:0!important;}',
+    '.qb-card.is-wb-frameless .qb-fig-anchor{border:none!important;border-radius:0!important;background:transparent!important;}',
   ].join('');
 
   function renderMathText(container, rawText) {
@@ -9843,19 +9849,22 @@
     return { x, y, w, h, cropped: true };
   }
 
-  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row' } = {}) {
+  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row', independent = false, frameless = false } = {}) {
     const fw = Math.max(0, Math.round(Number(figureWidth) || 0));
     const cw = Math.max(0, Math.round(Number(cardWidth) || 0));
     const ly = layoutMode === 'column' ? 'column' : 'row';
-    return `${CARD_LABEL_PREFIX}|fw=${fw}|cw=${cw}|ly=${ly}`;
+    let label = `${CARD_LABEL_PREFIX}|fw=${fw}|cw=${cw}|ly=${ly}`;
+    if (independent) label += '|ind=1';
+    if (frameless) label += '|fl=1';
+    return label;
   }
 
   function parseQuestionCardLabel(rawLabel) {
     const text = String(rawLabel || '').trim();
     if (!text.startsWith(CARD_LABEL_PREFIX)) {
-      return { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
+      return { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false };
     }
-    const meta = { isCard: true, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
+    const meta = { isCard: true, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null, independent: false, frameless: false };
     text.split('|').slice(1).forEach((part) => {
       const idx = part.indexOf('=');
       if (idx <= 0) return;
@@ -9869,6 +9878,10 @@
         if (Number.isFinite(n) && n > 0) meta.cardWidth = n;
       } else if (k === 'ly' && (v === 'row' || v === 'column')) {
         meta.layoutMode = v;
+      } else if (k === 'ind') {
+        meta.independent = v === '1' || v === 'true';
+      } else if (k === 'fl') {
+        meta.frameless = v === '1' || v === 'true';
       }
     });
     return meta;
@@ -10016,6 +10029,20 @@
     if (!el) return false;
     if (state.questionCardElement && el === state.questionCardElement) return true;
     return isCanvasImageComponent(el);
+  }
+
+  function getLiveQuestionFigureElements(elementsOverride = null) {
+    const elements = Array.isArray(elementsOverride)
+      ? elementsOverride
+      : (state.editor && state.editor.image && typeof state.editor.image.getAllElements === 'function'
+          ? state.editor.image.getAllElements()
+          : []);
+    if (!elements.length) return [];
+    return elements.filter((el) => {
+      if (!el || !isCanvasImageComponent(el) || isActualQuestionCardElement(el)) return false;
+      const alt = typeof el.getAltText === 'function' ? String(el.getAltText() || '').trim() : '';
+      return alt.startsWith(CARD_FIGURE_LABEL_PREFIX);
+    });
   }
 
   function elementToScreenRect(el, vp) {
@@ -12790,7 +12817,7 @@
     const sw = Math.max(360, Number(stageW) || 1000);
     const minCardW = Math.min(460, Math.max(280, sw - 48));
     if (!hasDiagrams) {
-      const cardWidth = Math.round(Math.max(minCardW, Math.min(700, sw - 88)));
+      const cardWidth = Math.round(Math.max(minCardW, Math.min(1080, sw - 96)));
       return { cardWidth, figureWidth: 0, layoutMode: 'row', isImageOnly: false };
     }
     if (isImageOnly) {
@@ -12809,13 +12836,13 @@
         isImageOnly: true,
       };
     }
-    const maxStageCardW = Math.max(minCardW, Math.min(920, sw - 64));
+    const maxStageCardW = Math.max(minCardW, Math.min(1160, sw - 88));
     const maxFigW = Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(CARD_FIGURE_WIDTH_MAX, maxStageCardW - 44));
     const rawPref = Number(figureWidthPref);
     const figureWidth = Math.round(
       Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(maxFigW, rawPref > 0 ? rawPref : CARD_FIGURE_WIDTH_DEFAULT)),
     );
-    const desiredRowCardW = Math.max(minCardW, Math.min(Math.max(760, figureWidth + 452), maxStageCardW));
+    const desiredRowCardW = Math.max(minCardW, Math.min(Math.max(760, figureWidth + 452, sw - 120), maxStageCardW));
     const remainingTextW = desiredRowCardW - 32 - 16 - (figureWidth + 12);
     const canUseRow = figureWidth <= CARD_FIGURE_ROW_MAX && remainingTextW >= 290;
     const useRow = forceLayoutMode === 'row' ? remainingTextW >= 220 : (forceLayoutMode === 'column' ? false : canUseRow);
@@ -12827,7 +12854,7 @@
         isImageOnly: false,
       };
     }
-    const colCardW = Math.round(Math.max(minCardW, Math.min(Math.max(760, figureWidth + 52), maxStageCardW)));
+    const colCardW = Math.round(Math.max(minCardW, Math.min(Math.max(760, figureWidth + 52, sw - 120), maxStageCardW)));
     const clampedFigW = Math.round(Math.min(figureWidth, Math.max(CARD_FIGURE_WIDTH_MIN, colCardW - 44)));
     return {
       cardWidth: colCardW,
@@ -12857,7 +12884,7 @@
 
   function buildQuestionCardDomTree(question, maxCssWidth, validMedia, options = {}) {
     if (window.QBCard && typeof window.QBCard.buildDom === 'function') {
-      return window.QBCard.buildDom(question, {
+      const built = window.QBCard.buildDom(question, {
         widthPx: maxCssWidth,
         media: validMedia,
         layoutMode: options.layoutMode,
@@ -12867,12 +12894,16 @@
         xhtml: true,
         renderMath: renderMathText,
       });
+      if (built?.card && options.frameless !== false) {
+        built.card.classList.add('is-wb-frameless');
+      }
+      return built;
     }
     const content = (question && question.content) || {};
     const host = document.createElement('div');
     host.style.cssText = `position:fixed;left:-99999px;top:0;width:${maxCssWidth}px;pointer-events:none;z-index:-1;`;
     const card = document.createElement('div');
-    card.className = 'qb-card qb-question';
+    card.className = options.frameless !== false ? 'qb-card qb-question is-wb-frameless' : 'qb-card qb-question';
     card.textContent = String(content.stem || '题目');
     host.appendChild(card);
     return { host, card, independentFigures: false, isSourceImageMode: false };
@@ -12913,7 +12944,10 @@
       layoutMode = layout.layoutMode;
     }
 
-    const qid = `${String(q.id || '')}|${targetWidth}|${figureWidth}|${layoutMode}|${isLegacyCard ? '1' : '0'}`;
+    const hasLiveIndependentFigs = getLiveQuestionFigureElements().length > 0;
+    const useIndependentForRegions = Boolean(labelMeta.independent || hasLiveIndependentFigs);
+    const useFramelessForRegions = labelMeta.isCard ? Boolean(labelMeta.frameless) : true;
+    const qid = `${String(q.id || '')}|${targetWidth}|${figureWidth}|${layoutMode}|${isLegacyCard ? '1' : '0'}|${useIndependentForRegions ? '1' : '0'}|${useFramelessForRegions ? '1' : '0'}`;
     if (!force && state.questionCardRegions.length > 0 && state.questionCardRegionsQuestionId === qid) {
       return state.questionCardRegions;
     }
@@ -12926,6 +12960,8 @@
     const { host, card } = buildQuestionCardDomTree(q, targetWidth, placeholders, {
       figureWidth,
       layoutMode,
+      independentFigures: useIndependentForRegions,
+      frameless: useFramelessForRegions,
       legacy: isLegacyCard,
     });
     document.body.appendChild(host);
@@ -12976,7 +13012,7 @@
         ),
       ]);
       const cardW = maxCssWidth;
-      const cardH = Math.max(84, Math.ceil(card.getBoundingClientRect().height));
+      const cardH = Math.max(84, Math.ceil(card.getBoundingClientRect().height) + 6);
       const regions = extractCardRegionsFromDom(card, cardW, cardH);
       const figureAnchors = built.independentFigures
         ? regions
@@ -13299,6 +13335,7 @@
         figureWidth: layout.figureWidth,
         layoutMode: layout.layoutMode,
         independentFigures: !isSourceImage && mediaList.length > 0,
+        frameless: true,
       });
       if (!rendered || !rendered.dataUrl) return false;
       if (auto && (token !== state.autoPlaceToken || !state.editor || state.editor.image.getAllElements().length > 0)) {
@@ -13315,8 +13352,13 @@
         return false;
       }
 
-      img.setAttribute('aria-label', formatQuestionCardLabel(layout));
-      img.setAttribute('alt', formatQuestionCardLabel(layout));
+      const cardLabel = formatQuestionCardLabel({
+        ...layout,
+        independent: Boolean(rendered.independentFigures),
+        frameless: true,
+      });
+      img.setAttribute('aria-label', cardLabel);
+      img.setAttribute('alt', cardLabel);
 
       const jd = window.jsdraw;
       const vp = state.editor.viewport;
@@ -13387,6 +13429,8 @@
         } finally {
           state.suppressCommandEvents = false;
         }
+        reframeBoardForStage({ mode: 'initial' });
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
         if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
         if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
@@ -13405,10 +13449,12 @@
         } finally {
           state.suppressStrokeTelemetry = false;
         }
+        reframeBoardForStage({ mode: 'initial' });
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
         if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
         if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
-        showToast('已将题卡贴入当前视野顶部，可用钢笔批注或拖动配图右下角调大小', 'success');
+        showToast('已将题目居中贴入画板，悬停配图拖四角可自由缩小/放大，右键可拖动位置', 'success');
       }
       return true;
     } catch (err) {
@@ -13428,6 +13474,39 @@
     if (!oldCard) {
       return placeQuestionCardOnCanvas({ auto: false, figureWidthOverride: targetFigureWidth });
     }
+    const liveIndepFigs = getLiveQuestionFigureElements();
+    if (liveIndepFigs.length > 0) {
+      // 画布上已存在独立配图时，直接等比缩放独立配图，绝不向题卡内烘焙第二张重复图片
+      const desiredW = Math.max(60, Math.min(CARD_FIGURE_WIDTH_MAX, Math.round(Number(targetFigureWidth) || CARD_FIGURE_WIDTH_DEFAULT)));
+      const stemFigs = liveIndepFigs.filter((el) => {
+        const meta = typeof el.getAltText === 'function' ? parseQuestionFigureLabel(el.getAltText()) : { slot: 'stem' };
+        return !meta.slot || meta.slot === 'stem';
+      });
+      const targets = stemFigs.length > 0 ? stemFigs : liveIndepFigs;
+      let resizedAny = false;
+      targets.forEach((el) => {
+        const box = safeElementBBox(el);
+        if (!box || box.w <= 0) return;
+        const factor = desiredW / box.w;
+        if (Math.abs(factor - 1) > 0.015) {
+          if (scaleCanvasImageElement(el, factor)) resizedAny = true;
+        }
+      });
+      if (persist) {
+        state.cardFigureWidth = desiredW;
+        writePref(STORAGE_KEYS.cardFigureWidth, desiredW);
+      }
+      const oldMetaCheck = typeof oldCard.getAltText === 'function' ? parseQuestionCardLabel(oldCard.getAltText()) : { isCard: false };
+      if (!oldMetaCheck.independent || !oldMetaCheck.frameless) {
+        void healQuestionCardLayoutOnBoard({ silent: true, preserveStrokes: true });
+      }
+      syncPhotoOverlays();
+      syncPopoverFigureSizeUI();
+      if (!silent) {
+        showToast(resizedAny ? `配图已调整为 ${desiredW}px（Ctrl+Z 可还原）` : `当前配图已是 ${desiredW}px`, 'info', 1600);
+      }
+      return true;
+    }
     if (state.cardResizing) {
       state.pendingCardFigureWidth = { targetFigureWidth, persist, silent };
       return false;
@@ -13443,6 +13522,7 @@
     const oldMeta = typeof oldCard.getAltText === 'function' ? parseQuestionCardLabel(oldCard.getAltText()) : { isCard: false };
     if (
       oldMeta.isCard &&
+      oldMeta.frameless &&
       Number(oldMeta.figureWidth) === layout.figureWidth &&
       Number(oldMeta.cardWidth) === layout.cardWidth &&
       oldMeta.layoutMode === layout.layoutMode
@@ -13463,6 +13543,8 @@
       const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
         figureWidth: layout.figureWidth,
         layoutMode: layout.layoutMode,
+        independentFigures: false,
+        frameless: true,
       });
       if (!rendered || !rendered.dataUrl) return false;
       const liveElems = editor.image.getAllElements?.() || [];
@@ -13474,7 +13556,7 @@
         el.onerror = () => reject(new Error('题卡图像重绘失败'));
         el.src = rendered.dataUrl;
       });
-      const cardLabel = formatQuestionCardLabel(layout);
+      const cardLabel = formatQuestionCardLabel({ ...layout, independent: false, frameless: true });
       img.setAttribute('aria-label', cardLabel);
       img.setAttribute('alt', cardLabel);
 
@@ -13529,6 +13611,183 @@
           silent: queued.silent,
         });
       }
+    }
+  }
+
+  /**
+   * 自动修复旧版带框题卡或曾因旧缩放入口产生的卡内重复配图：
+   * - 无手写笔迹时：静默升级为全画板居中、无框 + 单一独立配图，清理重复图；
+   * - 已有手写笔迹时：严格保护文字原位置与宽度，仅当检测到卡内重复图且已存在独立配图时剔除卡内重复图。
+   */
+  async function healQuestionCardLayoutOnBoard({ silent = true, preserveStrokes = true } = {}) {
+    const q = state.board && state.board.question;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!q || !editor?.image || !editor?.viewport || !jd || state.cardResizing || isCurrentBoardReadOnly()) return false;
+    const oldCard = findLiveQuestionCardElement();
+    if (!oldCard) return false;
+    const allElems = editor.image.getAllElements?.() || [];
+    const oldMeta = typeof oldCard.getAltText === 'function' ? parseQuestionCardLabel(oldCard.getAltText()) : { isCard: false };
+    const mediaList = extractVisibleQuestionMedia(q);
+    const isImageOnly = isImageOnlyQuestion(q, mediaList);
+    const isSourceImage = String(q.content?.body_mode || '').toLowerCase() === 'source_image' || isImageOnly;
+    const liveIndepFigs = getLiveQuestionFigureElements(allElems);
+    const hasStrokes = collectActiveStrokeElements().length > 0;
+
+    // 找出历史“贴出大图”留下的题目配图副本（alt 命中配图标签但非独立前缀）
+    const mediaLabels = new Set(['题目配图', '插入题目配图', ...mediaList.map((m) => String(m.label || '').trim()).filter(Boolean)]);
+    const detachedCopies = allElems.filter((el) => {
+      if (!el || !isCanvasImageComponent(el) || isActualQuestionCardElement(el) || liveIndepFigs.includes(el)) return false;
+      const alt = typeof el.getAltText === 'function' ? String(el.getAltText() || '').trim() : '';
+      return mediaLabels.has(alt) || /^配图\s*\d+$/.test(alt);
+    });
+
+    const hasBakedDup = !isSourceImage && mediaList.length > 0 && !oldMeta.independent && (liveIndepFigs.length > 0 || detachedCopies.length > 0);
+    const needsFramelessUpgrade = !hasStrokes && (!oldMeta.frameless || (!isSourceImage && mediaList.length > 0 && !oldMeta.independent));
+    if (!hasBakedDup && !needsFramelessUpgrade) return false;
+
+    const oldBox = safeElementBBox(oldCard);
+    if (!oldBox || oldBox.w <= 0 || oldBox.h <= 0) return false;
+    const oldZ = typeof oldCard.getZIndex === 'function' ? oldCard.getZIndex() : 0;
+    const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+    const vp = editor.viewport;
+    const vpScale = typeof vp.getScaleFactor === 'function' ? Math.max(0.1, vp.getScaleFactor() || 1) : 1;
+
+    state.cardResizing = true;
+    try {
+      const wantIndependent = !isSourceImage && mediaList.length > 0;
+      const layout = hasStrokes && preserveStrokes && oldMeta.cardWidth
+        ? {
+            cardWidth: oldMeta.cardWidth,
+            figureWidth: Number(oldMeta.figureWidth) || CARD_FIGURE_WIDTH_DEFAULT,
+            layoutMode: oldMeta.layoutMode || 'row',
+            isImageOnly,
+          }
+        : computeQuestionCardLayout(stageW, {
+            hasDiagrams: mediaList.length > 0,
+            isImageOnly,
+            figureWidthPref: isImageOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : state.cardFigureWidth,
+          });
+      const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
+        figureWidth: layout.figureWidth,
+        layoutMode: layout.layoutMode,
+        independentFigures: wantIndependent,
+        frameless: true,
+      });
+      if (!rendered?.dataUrl) return false;
+      const curElems = editor.image.getAllElements?.() || [];
+      if (!curElems.includes(oldCard)) return false;
+
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('题卡刷新失败'));
+        el.src = rendered.dataUrl;
+      });
+      const nextLabel = formatQuestionCardLabel({
+        ...layout,
+        independent: Boolean(rendered.independentFigures),
+        frameless: true,
+      });
+      img.setAttribute('aria-label', nextLabel);
+      img.setAttribute('alt', nextLabel);
+
+      let targetX = oldBox.x;
+      let targetY = oldBox.y;
+      let newCanvasW = rendered.logicalWidth / vpScale;
+      if (hasStrokes && preserveStrokes) {
+        const oldNatW = Number(oldCard?.image?.image?.width || 0);
+        const oldLogicalW = oldMeta.cardWidth || (oldNatW >= 400 ? oldNatW / 2 : oldBox.w);
+        const canvasPerCss = Math.max(0.25, Math.min(4, oldBox.w / Math.max(1, oldLogicalW)));
+        newCanvasW = rendered.logicalWidth * canvasPerCss;
+      } else {
+        const leftScreen = Math.max(24, Math.round((stageW - rendered.logicalWidth) / 2));
+        const topLeftWorld = vp.screenToCanvas(jd.Vec2.of(leftScreen, 64));
+        targetX = topLeftWorld.x;
+        targetY = topLeftWorld.y;
+      }
+      const imgScale = newCanvasW / Math.max(1, img.naturalWidth || img.width);
+      const transform = jd.Mat33.translation(jd.Vec2.of(targetX, targetY)).rightMul(jd.Mat33.scaling2D(imgScale));
+      const newCard = await jd.ImageComponent.fromImage(img, transform);
+      const newCardWorldH = (rendered.logicalHeight * newCanvasW) / Math.max(1, rendered.logicalWidth);
+
+      const toErase = [oldCard];
+      const toAdd = [newCard];
+      if (!hasStrokes && wantIndependent && Array.isArray(rendered.figureAnchors) && rendered.figureAnchors.length > 0) {
+        // 无手写笔迹的损坏/旧版画板：清理所有旧重复配图，按新无框排版锚点放回唯一清晰的独立配图
+        liveIndepFigs.forEach((el) => { if (curElems.includes(el)) toErase.push(el); });
+        detachedCopies.forEach((el) => { if (curElems.includes(el)) toErase.push(el); });
+        const figComps = await Promise.all(
+          rendered.figureAnchors.map(async (anchor) => {
+            const media = anchor.media;
+            if (!media?.dataUrl) return null;
+            try {
+              const figImg = await new Promise((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = () => reject(new Error('配图加载失败'));
+                el.src = media.dataUrl;
+              });
+              const figLabel = formatQuestionFigureLabel({
+                figId: media.figId,
+                slot: media.slot,
+                figIndex: media.figIndex,
+                widthMm: anchor.widthMm || media.widthMm || (window.QBCard ? window.QBCard.pxToMm(anchor.rw * rendered.logicalWidth) : 40),
+                ax: anchor.rx,
+                ay: anchor.ry,
+              });
+              figImg.setAttribute('aria-label', figLabel);
+              figImg.setAttribute('alt', figLabel);
+              const figWorldX = targetX + anchor.rx * newCanvasW;
+              const figWorldY = targetY + anchor.ry * newCardWorldH;
+              const figWorldW = Math.max(12 / vpScale, anchor.rw * newCanvasW);
+              const figScale = figWorldW / Math.max(1, figImg.naturalWidth || figImg.width);
+              const figTransform = jd.Mat33.translation(jd.Vec2.of(figWorldX, figWorldY)).rightMul(jd.Mat33.scaling2D(figScale));
+              return await jd.ImageComponent.fromImage(figImg, figTransform);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        figComps.filter(Boolean).forEach((fc) => toAdd.push(fc));
+      } else if (hasStrokes && liveIndepFigs.length === 0 && detachedCopies.length > 0) {
+        // 已有笔迹但卡内图与贴出图并存时，只清卡内重复，不删用户已定位的图
+      }
+
+      const cmds = [
+        new jd.Erase(toErase),
+        ...toAdd.map((el) => jd.EditorImage.addComponent(el, false)),
+      ];
+      if (typeof newCard.setZIndex === 'function') {
+        cmds.push(newCard.setZIndex(oldZ));
+      } else {
+        newCard.zIndex = oldZ;
+      }
+      state.questionCardElement = newCard;
+      state.questionCardRegions = Array.isArray(rendered.regions) ? rendered.regions : [];
+      state.questionCardRegionsQuestionId = `${String(q.id || '')}|${layout.cardWidth}|${layout.figureWidth}|${layout.layoutMode}|0|${wantIndependent ? '1' : '0'}|1`;
+      state.activeCardLayout = { ...layout, legacy: false };
+      state.suppressCommandEvents = true;
+      state.suppressStrokeTelemetry = true;
+      try {
+        editor.dispatchNoAnnounce(jd.uniteCommands(cmds), false);
+      } finally {
+        state.suppressCommandEvents = false;
+        state.suppressStrokeTelemetry = false;
+      }
+      if (!hasStrokes) {
+        reframeBoardForStage({ mode: 'initial' });
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
+      }
+      syncPhotoOverlays();
+      syncPopoverFigureSizeUI();
+      scheduleAutoSave();
+      if (!silent) showToast('已去除题卡边框并修复重复配图', 'success', 1800);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      state.cardResizing = false;
     }
   }
 
@@ -13745,7 +14004,8 @@
       state.activeTool === 'select' ||
       state.cardFigDrag?.active ||
       state.imageDrag?.active ||
-      state.shapeDrag?.active
+      state.shapeDrag?.active ||
+      getLiveQuestionFigureElements().length > 0
     ) {
       els.cardFigHandle.hidden = true;
       if (els.cardFigBar) els.cardFigBar.hidden = true;
@@ -13934,6 +14194,16 @@
   }
 
   function detachCardFigureToCanvas(figureIdx = 0) {
+    const liveIndep = getLiveQuestionFigureElements();
+    if (liveIndep.length > 0) {
+      const targetEl = liveIndep[Math.min(Math.max(0, Number(figureIdx) || 0), liveIndep.length - 1)];
+      hideCardFigBar();
+      if (targetEl && typeof selectCanvasImage === 'function') {
+        selectCanvasImage(targetEl, { showPill: true, subtle: false, armedMove: false });
+        showToast('配图已可自由拖四角缩小/放大，右键可拖动位置', 'info', 2000);
+      }
+      return;
+    }
     const q = state.board && state.board.question;
     if (!q) return;
     const media = extractVisibleQuestionMedia(q);
@@ -15138,6 +15408,7 @@
         if (hydratedViaJson) {
           wbPerf.setHydrateMode('json');
           reframeBoardForStage({ mode: 'initial' });
+          requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
         }
       }
       if (!hydratedViaJson && boardData.svg && boardData.svg.trim()) {
@@ -15147,6 +15418,7 @@
         restoreParametricShapesFromSvg(boardData.svg, editor);
         // loadFrom 默认会把导出矩形居中缩放，恢复 1:1 顶部对齐视野并在当前可用舞台内自适应居中，避免被右侧伴学栏遮挡
         reframeBoardForStage({ mode: 'initial' });
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
       } else if (!hydratedViaJson) {
         wbPerf.setHydrateMode('empty');
       }
@@ -15172,6 +15444,7 @@
       const scheduleRegions = () => {
         if (state.board && state.board.id === regionBoardId) {
           void ensureQuestionCardRegions({ force: true });
+          void healQuestionCardLayoutOnBoard({ silent: true, preserveStrokes: true });
         }
       };
       scheduleIdleTask(scheduleRegions, { timeout: 600 });
@@ -16587,7 +16860,7 @@
           selectCanvasImage(hitImg, { showPill: true, subtle: false, armedMove: false });
           return;
         }
-        const hitCardFig = findCardFigureAtStagePoint(anchorScreen);
+        const hitCardFig = getLiveQuestionFigureElements().length === 0 ? findCardFigureAtStagePoint(anchorScreen) : null;
         if (hitCardFig) {
           evt.stopPropagation();
           closeToolPopover();
