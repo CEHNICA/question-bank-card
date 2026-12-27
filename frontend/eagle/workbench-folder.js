@@ -955,8 +955,539 @@
       const activeNodeId = 'userfolder:' + primary.id;
       if (typeof applyFolderNode === 'function') applyFolderNode(activeNodeId);
       if (typeof renderFolderTree === 'function') renderFolderTree();
-      showToast(`已合并 ${selectedRoots.length} 个文件夹为「${mergedName}」（共 ${primary.questionIds.length} 题，Ctrl+Z 撤销）`, 'success');
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      showToast(`已合并 ${selectedRoots.length} 个文件夹为「${mergedName}」（共 ${primary.questionIds.length} 题，Ctrl+Z 撤销）`, 'success', {
+        label: '撤销',
+        run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+      });
       return primary;
+    }
+
+    /**
+     * 解析统一文件夹树节点引用（支持 userfolder:<id>、裸自建夹 ID、paper:<id>、book:<id>）
+     * @param {string} rawRef 节点标识
+     * @returns {{ kind: 'userfolder'|'paper'|'book', id: string, nodeId: string, treeId: string }|null}
+     */
+    function parseUnifiedFolderNodeRef(rawRef) {
+      const s = String(rawRef || '').trim();
+      if (!s) return null;
+      if (s.startsWith('paper:')) {
+        const id = s.slice('paper:'.length).trim();
+        return id ? { kind: 'paper', id, nodeId: 'paper:' + id, treeId: 'paper:' + id } : null;
+      }
+      if (s.startsWith('book:')) {
+        const id = s.slice('book:'.length).trim();
+        return id ? { kind: 'book', id, nodeId: 'book:' + id, treeId: 'book:' + id } : null;
+      }
+      const cleanUf = s.startsWith('userfolder:') ? s.slice('userfolder:'.length).trim() : s;
+      if (!cleanUf || cleanUf === 'section:folders' || cleanUf === 'group:papers' || cleanUf === 'group:books' || cleanUf === '__root__' || cleanUf === '__default__') {
+        return null;
+      }
+      return { kind: 'userfolder', id: cleanUf, nodeId: 'userfolder:' + cleanUf, treeId: cleanUf };
+    }
+
+    /**
+     * 获取统一文件夹节点的展示名称（供合并弹窗与提示使用）
+     * @param {{ kind: string, id: string }} ref 解析后的节点引用
+     * @param {Array} [userFolders] 可选已加载自建文件夹列表
+     * @returns {string} 展示名称
+     */
+    function getUnifiedFolderNodeLabel(ref, userFolders) {
+      if (!ref) return '';
+      if (ref.kind === 'userfolder') {
+        const list = Array.isArray(userFolders) ? userFolders : readUserFolders();
+        const found = list.find(x => String(x.id) === String(ref.id));
+        return found ? String(found.name || '') : ref.id;
+      }
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      const doc = docs.find(p => String(p.id) === String(ref.id));
+      if (!doc) return ref.id;
+      if (ref.kind === 'book' && typeof parseTextbookTitle === 'function') {
+        return parseTextbookTitle(doc.name || doc.filename).label;
+      }
+      return String(doc.name || doc.filename || ref.id);
+    }
+
+    /**
+     * 收集资料文件夹（试卷/教材）直属有效题目 ID（含手动新增 added、排除移出 removed，不含挂载子夹）
+     * @param {string} docId 资料 ID
+     * @param {Object} [preloadedOverrides] 可选已加载 overrides
+     * @returns {string[]} 去重题目 ID 数组
+     */
+    function collectDirectDocFolderQuestionIds(docId, preloadedOverrides) {
+      const key = String(docId || '').trim();
+      if (!key) return [];
+      const overrides = preloadedOverrides
+        || (typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {});
+      const ov = overrides[key];
+      const removedSet = new Set(ov && Array.isArray(ov.removed) ? ov.removed.map(String) : []);
+      const qSet = new Set();
+      const qs = typeof questionsData !== 'undefined' && Array.isArray(questionsData) ? questionsData : [];
+      for (let i = 0; i < qs.length; i++) {
+        const q = qs[i];
+        if (!q || !q.id) continue;
+        const qid = String(q.id);
+        if (String(q.documentId || '') === key && !removedSet.has(qid)) {
+          qSet.add(qid);
+        }
+      }
+      if (ov && Array.isArray(ov.added)) {
+        ov.added.forEach(qid => {
+          const s = String(qid || '').trim();
+          if (s) qSet.add(s);
+        });
+      }
+      return Array.from(qSet);
+    }
+
+    /**
+     * 合并资料文件夹前，确保其已入库题目均已载入前端列表，避免只加载首屏时遗漏题目
+     * @param {string[]} docIds 参与合并的资料 ID 列表
+     * @returns {Promise<{ ok: boolean, failedName: string }>}
+     */
+    async function ensureDocsLoadedForFolderMerge(docIds) {
+      const uniqueDocs = Array.from(new Set((docIds || []).map(String).filter(Boolean)));
+      if (!uniqueDocs.length) return { ok: true, failedName: '' };
+      if (typeof ensureDocumentQuestionsLoaded !== 'function' || typeof fetch !== 'function') {
+        return { ok: true, failedName: '' };
+      }
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      const qs = typeof questionsData !== 'undefined' && Array.isArray(questionsData) ? questionsData : [];
+      for (const docId of uniqueDocs) {
+        const paper = docs.find(p => String(p.id) === docId);
+        const want = (paper && Number(paper.published)) || 0;
+        if (!paper || want <= 0) continue;
+        let have = 0;
+        for (let i = 0; i < qs.length; i++) {
+          if (String(qs[i].documentId || '') === docId) have += 1;
+        }
+        if (have < want) {
+          const res = await ensureDocumentQuestionsLoaded(docId, paper, want, { silentSentinel: true });
+          if (res && res.ok === false) {
+            return { ok: false, failedName: paper.name || docId };
+          }
+        }
+      }
+      return { ok: true, failedName: '' };
+    }
+
+    /**
+     * 安全隐藏已合并的旧资料文件夹入口（仅设置 folder_hidden=true，绝不删除原题与原卷）
+     * @param {string[]} docIds 需要隐藏的资料 ID 列表
+     * @returns {Promise<{ hiddenIds: string[], failed: string[] }>}
+     */
+    async function hideMergedDocFolders(docIds) {
+      const uniqueIds = Array.from(new Set((docIds || []).map(String).filter(Boolean)));
+      const hiddenIds = [];
+      const failed = [];
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      for (const docId of uniqueIds) {
+        const paper = docs.find(p => String(p.id) === docId);
+        if (paper && paper.folderHidden) continue;
+        try {
+          if (typeof eagleApiPost === 'function') {
+            await eagleApiPost(
+              `/api/papers/${encodeURIComponent(docId)}/archive`,
+              { folder_hidden: true },
+              '隐藏旧资料文件夹失败'
+            );
+          }
+          if (paper) {
+            paper.folderHidden = true;
+            paper.entryArchived = true;
+          }
+          hiddenIds.push(docId);
+        } catch (err) {
+          failed.push((paper ? paper.name : docId) + (err && err.message ? `（${err.message}）` : ''));
+        }
+      }
+      return { hiddenIds, failed };
+    }
+
+    /**
+     * 撤销合并时恢复此前被安全隐藏的资料文件夹入口
+     * @param {string[]} docIds 待恢复的资料 ID 列表
+     */
+    async function restoreMergedDocFolders(docIds) {
+      const uniqueIds = Array.from(new Set((docIds || []).map(String).filter(Boolean)));
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      for (const docId of uniqueIds) {
+        if (typeof eagleApiPost === 'function') {
+          await eagleApiPost(
+            `/api/papers/${encodeURIComponent(docId)}/restore`,
+            {},
+            '恢复资料文件夹失败'
+          );
+        }
+        const paper = docs.find(p => String(p.id) === docId);
+        if (paper) {
+          paper.folderHidden = false;
+          paper.entryArchived = false;
+        }
+      }
+    }
+
+    /**
+     * 将选中的多个文件夹（支持自建夹、试卷夹、教材夹及混合多选）合并到一起
+     * - 纯自建文件夹沿用同步合并；
+     * - 含试卷/教材文件夹时保留原题与原卷，把题目去重合并入目标自建夹，并安全隐藏已并入的旧资料夹，支持 Ctrl+Z 一键撤销。
+     * @param {string[]} rawNodeIds 选中的树节点 ID 列表
+     * @returns {Promise<Object|null>} 合并后的目标文件夹对象
+     */
+    async function mergeSelectedFolderNodes(rawNodeIds) {
+      if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      const refs = [];
+      const seenNodeIds = new Set();
+      (Array.isArray(rawNodeIds) ? rawNodeIds : []).forEach(raw => {
+        const parsed = parseUnifiedFolderNodeRef(raw);
+        if (parsed && !seenNodeIds.has(parsed.nodeId)) {
+          seenNodeIds.add(parsed.nodeId);
+          refs.push(parsed);
+        }
+      });
+      if (refs.length < 2) {
+        showToast('请先选中至少 2 个要合并的文件夹', 'info');
+        return null;
+      }
+
+      // 纯自建文件夹：走既有的同步合并路径，保持完全一致的体验与测试契约
+      if (refs.every(r => r.kind === 'userfolder')) {
+        return mergeSelectedUserFolders(refs.map(r => r.nodeId));
+      }
+
+      const list = readUserFolders();
+      const overrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
+      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+
+      // 过滤有效节点，并去掉被其它已选节点包含的子孙节点（避免重复合入或破坏父子关系）
+      const validRefs = refs.filter(r => {
+        if (r.kind === 'userfolder') return list.some(f => String(f.id) === r.id);
+        return docs.some(p => String(p.id) === r.id && !p.folderHidden);
+      });
+      const rootRefs = validRefs.filter(r => !validRefs.some(other => (
+        other.nodeId !== r.nodeId
+        && typeof isFolderDescendantOrSelf === 'function'
+        && isFolderDescendantOrSelf(list, other.treeId, r.treeId)
+      )));
+      if (rootRefs.length < 2) {
+        showToast('请先选中至少 2 个互不包含的文件夹', 'info');
+        return null;
+      }
+
+      const docRootRefs = rootRefs.filter(r => r.kind === 'paper' || r.kind === 'book');
+      const loadCheck = await ensureDocsLoadedForFolderMerge(docRootRefs.map(r => r.id));
+      if (!loadCheck.ok) {
+        showToast(`「${loadCheck.failedName}」的题目未载入完成，已取消合并以防漏题`, 'error');
+        return null;
+      }
+
+      const firstUfRef = rootRefs.find(r => r.kind === 'userfolder') || null;
+      const defaultName = getUnifiedFolderNodeLabel(firstUfRef || rootRefs[0], list) || '合并文件夹';
+      const nextNameRaw = typeof window !== 'undefined' && typeof window.prompt === 'function'
+        ? window.prompt('合并后的文件夹名称（原题与原卷保留，题目自动去重，Ctrl+Z 可撤销）：', defaultName)
+        : defaultName;
+      if (nextNameRaw === null) return null;
+      const mergedName = String(nextNameRaw || '').trim() || defaultName;
+
+      const beforeSnap = typeof snapshotFolderWorkspace === 'function' ? snapshotFolderWorkspace() : null;
+      const qSet = new Set();
+
+      let primary = null;
+      const sourceUfIds = new Set();
+      const sourceDocNodeIds = new Set();
+      const sourceDocIds = [];
+
+      if (firstUfRef) {
+        primary = list.find(x => String(x.id) === firstUfRef.id);
+        if (!primary) return null;
+        (Array.isArray(primary.questionIds) ? primary.questionIds : []).forEach(qid => {
+          const s = String(qid || '').trim();
+          if (s) qSet.add(s);
+        });
+      } else {
+        const nextOrder = typeof nextSiblingSortOrder === 'function' ? nextSiblingSortOrder(list, null, null) : list.length * 10;
+        primary = {
+          id: 'uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          name: mergedName,
+          parentId: null,
+          questionIds: [],
+          createdAt: Date.now(),
+          sortOrder: nextOrder
+        };
+        list.push(primary);
+      }
+
+      rootRefs.forEach(r => {
+        if (r.kind === 'userfolder') {
+          if (r.id === primary.id) return;
+          sourceUfIds.add(r.id);
+          const uf = list.find(x => String(x.id) === r.id);
+          if (uf && Array.isArray(uf.questionIds)) {
+            uf.questionIds.forEach(qid => {
+              const s = String(qid || '').trim();
+              if (s) qSet.add(s);
+            });
+          }
+        } else {
+          sourceDocNodeIds.add(r.nodeId);
+          sourceDocNodeIds.add((r.kind === 'book' ? 'paper:' : 'book:') + r.id);
+          sourceDocIds.push(r.id);
+          collectDirectDocFolderQuestionIds(r.id, overrides).forEach(qid => qSet.add(qid));
+        }
+      });
+
+      primary.name = mergedName;
+      primary.questionIds = Array.from(qSet);
+
+      // 被合并的源文件夹下的直接子夹改挂到 primary 下
+      const nextList = list.filter(item => !sourceUfIds.has(String(item.id)));
+      nextList.forEach(item => {
+        const pid = item.parentId ? String(item.parentId) : '';
+        if (pid && (sourceUfIds.has(pid) || sourceDocNodeIds.has(pid))) {
+          item.parentId = (typeof canPlaceFolderUnderParent === 'function' && !canPlaceFolderUnderParent(nextList, item.id, primary.id, false))
+            ? null
+            : primary.id;
+        }
+      });
+
+      // 挂靠在源文件夹下的资料改挂到 primary；同时清理被合并资料自身的 placement
+      let pChanged = false;
+      Object.keys(placements).forEach(docId => {
+        if (sourceDocIds.includes(docId)) {
+          delete placements[docId];
+          pChanged = true;
+          return;
+        }
+        const pid = placements[docId] && placements[docId].parentId ? String(placements[docId].parentId) : '';
+        if (pid && (sourceUfIds.has(pid) || sourceDocNodeIds.has(pid))) {
+          placements[docId].parentId = primary.id;
+          pChanged = true;
+        }
+      });
+
+      const { hiddenIds, failed: hideFailed } = await hideMergedDocFolders(sourceDocIds);
+      writeUserFolders(nextList);
+      if (pChanged && typeof writeDocPlacements === 'function') writeDocPlacements(placements);
+
+      const undoLabel = `合并 ${rootRefs.length} 个文件夹为「${mergedName}」`;
+      if (typeof commitFolderUndo === 'function' && beforeSnap) {
+        if (hiddenIds.length > 0) {
+          commitFolderUndo({
+            label: undoLabel,
+            undo: async () => {
+              await restoreMergedDocFolders(hiddenIds);
+              if (typeof restoreFolderWorkspace === 'function') restoreFolderWorkspace(beforeSnap);
+            }
+          }, true);
+        } else {
+          commitFolderUndo({ label: undoLabel, before: beforeSnap, at: Date.now() }, true);
+        }
+      }
+
+      if (typeof folderTreeState !== 'undefined' && folderTreeState.expanded) {
+        folderTreeState.expanded.add('section:folders');
+        folderTreeState.expanded.add('userfolder:' + primary.id);
+      }
+      if (typeof writeExpandedFolderNodes === 'function') writeExpandedFolderNodes();
+      if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection({ rerender: false });
+      const activeNodeId = 'userfolder:' + primary.id;
+      if (typeof applyFolderNode === 'function') applyFolderNode(activeNodeId);
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+
+      const totalCount = typeof collectUserFolderQuestionIds === 'function'
+        ? collectUserFolderQuestionIds(primary.id, nextList).size
+        : primary.questionIds.length;
+      if (hideFailed.length) {
+        showToast(
+          `已将题目合并为「${mergedName}」（共 ${totalCount} 题）；以下旧资料夹暂未收起：${hideFailed[0]}`,
+          'warning'
+        );
+      } else {
+        showToast(`已合并 ${rootRefs.length} 个文件夹为「${mergedName}」（共 ${totalCount} 题，原题与原卷保留，Ctrl+Z 撤销）`, 'success', {
+          label: '撤销',
+          run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+        });
+      }
+      return primary;
+    }
+
+    /**
+     * 将单个文件夹（自建夹、试卷夹或教材夹）的全部题目与子夹合并到指定目标文件夹
+     * @param {string} rawSourceNodeId 源文件夹节点 ID
+     * @param {string} rawTargetNodeId 目标文件夹节点 ID
+     * @returns {Promise<boolean>} 是否合并成功
+     */
+    async function mergeFolderNodeIntoTarget(rawSourceNodeId, rawTargetNodeId) {
+      if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      const src = parseUnifiedFolderNodeRef(rawSourceNodeId);
+      const dst = parseUnifiedFolderNodeRef(rawTargetNodeId);
+      if (!src || !dst) return false;
+      if (src.nodeId === dst.nodeId || (src.kind !== 'userfolder' && dst.kind !== 'userfolder' && src.id === dst.id)) {
+        showToast('不能将文件夹合并到它自己', 'warning');
+        return false;
+      }
+
+      // 情况 1：自建夹 → 自建夹，复用成熟的并集逻辑
+      if (src.kind === 'userfolder' && dst.kind === 'userfolder') {
+        return Boolean(unionUserFoldersByDrag(src.id, dst.id));
+      }
+
+      const list = readUserFolders();
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      if (typeof isFolderDescendantOrSelf === 'function' && isFolderDescendantOrSelf(list, src.treeId, dst.treeId)) {
+        showToast('不能把上级文件夹合并进自己的子文件夹', 'warning');
+        return false;
+      }
+
+      const maxDepth = typeof MAX_FOLDER_DEPTH !== 'undefined' ? MAX_FOLDER_DEPTH : 8;
+      if (typeof getFolderParentDepth === 'function' && typeof getFolderSubtreeHeight === 'function') {
+        const dstDepth = getFolderParentDepth(dst.treeId, list, false);
+        const srcChildHeight = Math.max(0, getFolderSubtreeHeight(list, src.treeId, false) - 1);
+        if (dstDepth + srcChildHeight > maxDepth) {
+          showToast(`合并后文件夹总层级将超过 ${maxDepth} 层上限`, 'warning');
+          return false;
+        }
+      }
+
+      if (src.kind === 'paper' || src.kind === 'book') {
+        const loadCheck = await ensureDocsLoadedForFolderMerge([src.id]);
+        if (!loadCheck.ok) {
+          showToast(`「${loadCheck.failedName}」的题目未载入完成，已取消合并以防漏题`, 'error');
+          return false;
+        }
+      }
+
+      const overrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
+      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      const srcLabel = getUnifiedFolderNodeLabel(src, list);
+      const dstLabel = getUnifiedFolderNodeLabel(dst, list);
+      const beforeSnap = typeof snapshotFolderWorkspace === 'function' ? snapshotFolderWorkspace() : null;
+
+      // 收集源文件夹直属题 ID（挂载子夹会被整体改挂到目标文件夹，无需重复复制子夹题目）
+      let srcDirectQids = [];
+      let srcUfObj = null;
+      if (src.kind === 'userfolder') {
+        srcUfObj = list.find(x => String(x.id) === src.id);
+        if (!srcUfObj) return false;
+        srcDirectQids = Array.isArray(srcUfObj.questionIds) ? srcUfObj.questionIds.map(String).filter(Boolean) : [];
+      } else {
+        if (!docs.some(p => String(p.id) === src.id && !p.folderHidden)) return false;
+        srcDirectQids = collectDirectDocFolderQuestionIds(src.id, overrides);
+      }
+
+      // 将直属题写入目标文件夹
+      let overridesChanged = false;
+      if (dst.kind === 'userfolder') {
+        const dstUf = list.find(x => String(x.id) === dst.id);
+        if (!dstUf) return false;
+        const qSet = new Set(Array.isArray(dstUf.questionIds) ? dstUf.questionIds.map(String) : []);
+        srcDirectQids.forEach(qid => { if (qid) qSet.add(qid); });
+        dstUf.questionIds = Array.from(qSet);
+      } else {
+        if (!docs.some(p => String(p.id) === dst.id && !p.folderHidden)) return false;
+        const dstKey = String(dst.id);
+        const curOv = overrides[dstKey] || { added: [], removed: [] };
+        const addedSet = new Set(curOv.added || []);
+        const removedSet = new Set(curOv.removed || []);
+        const qs = typeof questionsData !== 'undefined' && Array.isArray(questionsData) ? questionsData : [];
+        srcDirectQids.forEach(qid => {
+          const q = qs.find(x => String(x.id) === qid);
+          removedSet.delete(qid);
+          if (!q || String(q.documentId || '') !== dstKey) {
+            addedSet.add(qid);
+          }
+        });
+        const nextEntry = { added: Array.from(addedSet), removed: Array.from(removedSet) };
+        if (curOv.sections && Object.keys(curOv.sections).length) nextEntry.sections = { ...curOv.sections };
+        overrides[dstKey] = nextEntry;
+        overridesChanged = true;
+      }
+
+      // 迁移源文件夹的直接子夹与挂靠资料到目标文件夹
+      const srcParentAliases = src.kind === 'userfolder'
+        ? new Set([src.id])
+        : new Set([src.nodeId, (src.kind === 'book' ? 'paper:' : 'book:') + src.id]);
+      const nextParentKey = dst.kind === 'userfolder' ? dst.id : dst.nodeId;
+      const nextList = src.kind === 'userfolder'
+        ? list.filter(item => String(item.id) !== src.id)
+        : list;
+      nextList.forEach(item => {
+        const pid = item.parentId ? String(item.parentId) : '';
+        if (pid && srcParentAliases.has(pid)) {
+          item.parentId = nextParentKey;
+        }
+      });
+
+      let placementsChanged = false;
+      Object.keys(placements).forEach(docId => {
+        if (src.kind !== 'userfolder' && docId === src.id) {
+          delete placements[docId];
+          placementsChanged = true;
+          return;
+        }
+        const pid = placements[docId] && placements[docId].parentId ? String(placements[docId].parentId) : '';
+        if (pid && srcParentAliases.has(pid)) {
+          placements[docId].parentId = nextParentKey;
+          placementsChanged = true;
+        }
+      });
+
+      let hiddenIds = [];
+      let hideFailed = [];
+      if (src.kind !== 'userfolder') {
+        const hideRes = await hideMergedDocFolders([src.id]);
+        hiddenIds = hideRes.hiddenIds;
+        hideFailed = hideRes.failed;
+      }
+
+      writeUserFolders(nextList);
+      if (overridesChanged && typeof writeDocFolderOverrides === 'function') writeDocFolderOverrides(overrides);
+      if (placementsChanged && typeof writeDocPlacements === 'function') writeDocPlacements(placements);
+
+      const undoLabel = `合并文件夹「${srcLabel}」到「${dstLabel}」`;
+      if (typeof commitFolderUndo === 'function' && beforeSnap) {
+        if (hiddenIds.length > 0) {
+          commitFolderUndo({
+            label: undoLabel,
+            undo: async () => {
+              await restoreMergedDocFolders(hiddenIds);
+              if (typeof restoreFolderWorkspace === 'function') restoreFolderWorkspace(beforeSnap);
+            }
+          }, true);
+        } else {
+          commitFolderUndo({ label: undoLabel, before: beforeSnap, at: Date.now() }, true);
+        }
+      }
+
+      if (typeof folderTreeState !== 'undefined' && folderTreeState.expanded) {
+        folderTreeState.expanded.delete(src.nodeId);
+        folderTreeState.expanded.add(dst.nodeId);
+        if (typeof folderTreeState.activeId === 'string' && folderTreeState.activeId === src.nodeId) {
+          folderTreeState.activeId = dst.nodeId;
+        }
+      }
+      if (typeof expandFolderAncestors === 'function') expandFolderAncestors(dst.nodeId);
+      if (typeof writeExpandedFolderNodes === 'function') writeExpandedFolderNodes();
+      if (typeof applyFolderNode === 'function') applyFolderNode(dst.nodeId);
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+
+      const totalCount = dst.kind === 'userfolder'
+        ? (typeof collectUserFolderQuestionIds === 'function' ? collectUserFolderQuestionIds(dst.id, nextList).size : 0)
+        : (typeof collectDocFolderQuestionIds === 'function' ? collectDocFolderQuestionIds(dst.id, overrides, nextList).size : 0);
+      if (hideFailed.length) {
+        showToast(`已将「${srcLabel}」的题目并入「${dstLabel}」（共 ${totalCount} 题）；旧资料夹暂未收起：${hideFailed[0]}`, 'warning');
+      } else {
+        showToast(`已合并「${srcLabel}」到「${dstLabel}」（共 ${totalCount} 题，Ctrl+Z 撤销）`, 'success', {
+          label: '撤销',
+          run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+        });
+      }
+      return true;
     }
 
     function normalizeUserFolderDropId(rawId) {
@@ -1016,12 +1547,22 @@
         folderTreeState.expanded.add('userfolder:' + targetId);
         if (typeof folderTreeState.activeId === 'string' && folderTreeState.activeId === 'userfolder:' + sourceId) {
           folderTreeState.activeId = 'userfolder:' + targetId;
+          if (typeof filterState !== 'undefined' && filterState && filterState.userFolderId === sourceId) {
+            filterState.userFolderId = targetId;
+          }
         }
       }
       if (typeof expandFolderAncestors === 'function') expandFolderAncestors('userfolder:' + targetId);
       if (typeof writeExpandedFolderNodes === 'function') writeExpandedFolderNodes();
       if (typeof renderFolderTree === 'function') renderFolderTree();
-      showToast(`已合并「${source.name}」到「${target.name}」（共 ${target.questionIds.length} 题，Ctrl+Z 撤销）`, 'success');
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      if (typeof applyFilters === 'function' && typeof filterState !== 'undefined' && filterState && (filterState.userFolderId === targetId || filterState.userFolderId === sourceId)) {
+        applyFilters({ preserveQuestionPosition: true });
+      }
+      showToast(`已合并「${source.name}」到「${target.name}」（共 ${target.questionIds.length} 题，Ctrl+Z 撤销）`, 'success', {
+        label: '撤销',
+        run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+      });
       return target;
     }
 

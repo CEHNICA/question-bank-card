@@ -274,6 +274,7 @@
         <span id="folderMultiSelectCount" class="fms-count">已选 0 项</span>
         <div class="fms-actions">
           <button type="button" onclick="openFolderPickerForMultiMove(getSelectedFolderNodeIds())" class="fms-btn" title="移动所选文件夹">移动</button>
+          <button id="folderMultiSelectMergeBtn" type="button" onclick="mergeSelectedFolderNodes(getSelectedFolderNodeIds())" class="fms-btn hidden" title="将所选文件夹的题目合并到一起">合并</button>
           <button type="button" onclick="confirmDeleteFolderNodes(getSelectedFolderNodeIds())" class="fms-btn is-danger" title="删除所选文件夹 (Delete)">删除</button>
           <button type="button" onclick="clearFolderMultiSelection()" class="fms-btn" title="取消多选 (Esc)">取消</button>
         </div>

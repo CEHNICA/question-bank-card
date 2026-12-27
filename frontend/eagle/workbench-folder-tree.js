@@ -147,9 +147,17 @@
       }
       const bar = document.getElementById('folderMultiSelectBar');
       const countEl = document.getElementById('folderMultiSelectCount');
-      const count = getSelectedFolderNodeIds().length;
+      const mergeBtn = document.getElementById('folderMultiSelectMergeBtn');
+      const selectedIds = getSelectedFolderNodeIds();
+      const count = selectedIds.length;
       if (bar) bar.classList.toggle('hidden', count < 2);
       if (countEl) countEl.textContent = `已选 ${count} 项`;
+      if (mergeBtn) {
+        const canMerge = count >= 2 && selectedIds.every(id => (
+          id.startsWith('userfolder:') || id.startsWith('paper:') || id.startsWith('book:')
+        ));
+        mergeBtn.classList.toggle('hidden', !canMerge);
+      }
     }
 
     function clearFolderMultiSelection({ rerender = false } = {}) {
@@ -2111,7 +2119,8 @@
         overrides[key] = nextEntry;
         writeDocFolderOverrides(overrides);
         if (typeof commitFolderUndo === 'function') commitFolderUndo(undoToken, true);
-        try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, tid); } catch (e) {}
+        if (typeof recordRecentFolderTarget === 'function') recordRecentFolderTarget(tid);
+        else try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, tid); } catch (e) {}
         renderFolderTree();
         renderRightInspector();
         if (
@@ -2162,7 +2171,8 @@
         }
         writeDocFolderOverrides(overrides);
         if (typeof commitFolderUndo === 'function') commitFolderUndo(undoToken, true);
-        try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, tid); } catch (e) {}
+        if (typeof recordRecentFolderTarget === 'function') recordRecentFolderTarget(tid);
+        else try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, tid); } catch (e) {}
         renderFolderTree();
         renderRightInspector();
         if (filterState.paperId === key || (filterState.folderPaperIds || []).includes(key) || filterState.smartFilter === 'uncategorized') {
@@ -2756,7 +2766,8 @@
       target.questionIds = Array.from(existing);
       writeUserFolders(list);
       commitFolderUndo(undoToken, true);
-      try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, String(folderId)); } catch (e) {}
+      if (typeof recordRecentFolderTarget === 'function') recordRecentFolderTarget(String(folderId));
+      else try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, String(folderId)); } catch (e) {}
       renderFolderTree();
       renderRightInspector();
       if (filterState.userFolderId) {
@@ -2765,7 +2776,15 @@
       } else if (filterState.smartFilter === 'uncategorized') {
         applyFilters();
       }
-      showToast(`已将 ${ids.length} 道试题放入「${target.name}」（新增 ${added} 题 · Ctrl+Z 撤销）`, 'success');
+      const hiddenByLeafSubfolder = ids.length === 1 && list.some(other => (
+        other.id !== folderId
+        && Array.isArray(other.questionIds)
+        && other.questionIds.some(x => String(x) === ids[0])
+        && typeof isFolderDescendantOrSelf === 'function'
+        && isFolderDescendantOrSelf(list, folderId, other.id)
+      ));
+      const suffixHint = hiddenByLeafSubfolder ? '（右栏仅展示更深层子文件夹）' : '';
+      showToast(`已将 ${ids.length} 道试题放入「${target.name}」（新增 ${added} 题${suffixHint} · Ctrl+Z 撤销）`, 'success');
       return added;
     }
 
@@ -4357,10 +4376,298 @@
       }
     }
 
-    // ================= 文件夹选择弹窗（题目归档 / 文件夹移动） =================
+    // ================= 文件夹选择弹窗（题目归档 / 文件夹移动 / 文件夹合并） =================
+    const EAGLE_RECENT_FOLDER_TARGETS_KEY = 'eagle_recent_folder_targets_v1';
     let folderPickerExpanded = new Set();
     let folderPickerSearch = '';
     const folderPickerNodeMeta = new Map();
+
+    /**
+     * 读取最近放题目标文件夹历史（按最近使用倒序，最多 30 条）
+     * @returns {Array<{ id: string, at: number, count: number }>}
+     */
+    function readRecentFolderTargets() {
+      const storageKey = typeof EAGLE_RECENT_FOLDER_TARGETS_KEY === 'string'
+        ? EAGLE_RECENT_FOLDER_TARGETS_KEY
+        : 'eagle_recent_folder_targets_v1';
+      let rows = [];
+      try {
+        const raw = localStorage.getItem(storageKey);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          rows = parsed
+            .filter(item => item && typeof item === 'object' && String(item.id || '').trim())
+            .map(item => ({
+              id: String(item.id).trim(),
+              at: Number(item.at) || 0,
+              count: Math.max(1, Number(item.count) || 1)
+            }));
+        }
+      } catch (e) { rows = []; }
+      if (!rows.length) {
+        try {
+          const lastKey = typeof EAGLE_LAST_FOLDER_KEY === 'string' ? EAGLE_LAST_FOLDER_KEY : 'eagle_last_used_folder_v1';
+          const legacyId = String(localStorage.getItem(lastKey) || '').trim();
+          if (legacyId) rows = [{ id: legacyId, at: Date.now() - 60000, count: 1 }];
+        } catch (e) {}
+      }
+      rows.sort((a, b) => (b.at || 0) - (a.at || 0));
+      return rows.slice(0, 30);
+    }
+
+    /**
+     * 记录一次放题目标文件夹（同时同步兼容旧的 EAGLE_LAST_FOLDER_KEY）
+     * @param {string} targetId 目标文件夹标识
+     */
+    function recordRecentFolderTarget(targetId) {
+      const cleanId = String(targetId || '').trim();
+      if (!cleanId) return;
+      const now = Date.now();
+      try {
+        const lastKey = typeof EAGLE_LAST_FOLDER_KEY === 'string' ? EAGLE_LAST_FOLDER_KEY : 'eagle_last_used_folder_v1';
+        localStorage.setItem(lastKey, cleanId);
+      } catch (e) {}
+      const list = readRecentFolderTargets();
+      const idx = list.findIndex(item => item.id === cleanId);
+      const prevCount = idx >= 0 ? (Number(list[idx].count) || 1) : 0;
+      if (idx >= 0) list.splice(idx, 1);
+      list.unshift({ id: cleanId, at: now, count: prevCount + 1 });
+      try {
+        const storageKey = typeof EAGLE_RECENT_FOLDER_TARGETS_KEY === 'string'
+          ? EAGLE_RECENT_FOLDER_TARGETS_KEY
+          : 'eagle_recent_folder_targets_v1';
+        localStorage.setItem(storageKey, JSON.stringify(list.slice(0, 30)));
+      } catch (e) {}
+    }
+
+    /**
+     * 纯本机多路信号预测「猜你想放」的置顶目标文件夹（0 模型消耗）
+     * 综合：最近放题历史（时间衰减+频次）、同卷其它题归档习惯、同正式标签题目共现、当前所在夹、刚新建文件夹。
+     * 仅预测真实文件夹（普通文件夹优先，兼容最近放过的资料夹），绝不含标签或智能文件夹。
+     * @param {string[]} qids 当前待放入题目 ID 列表
+     * @param {Array} userFolders 当前自建文件夹列表
+     * @param {Object|null} preloadedContext 预加载上下文
+     * @returns {Array<{ targetId: string, label: string, pathLabel: string, reason: string, count: number, alreadyInAll: boolean, isDocTarget: boolean, score: number }>}
+     */
+    function predictRecommendedFoldersForQuestions(qids, userFolders, preloadedContext) {
+      const ids = Array.from(new Set((qids || []).map(String))).filter(Boolean);
+      const folders = Array.isArray(userFolders) ? userFolders : [];
+      if (!ids.length) return [];
+
+      const now = Date.now();
+      const recentList = typeof readRecentFolderTargets === 'function' ? readRecentFolderTargets() : [];
+      const recentRankMap = new Map();
+      recentList.forEach((entry, rank) => {
+        recentRankMap.set(entry.id, { ...entry, rank });
+      });
+
+      const qsList = typeof questionsData !== 'undefined' && Array.isArray(questionsData) ? questionsData : [];
+      const qById = (preloadedContext && preloadedContext.questionById)
+        || new Map(qsList.map(q => [String(q.id), q]));
+      const selectedSet = new Set(ids);
+      const sourceDocIds = new Set();
+      const targetTagIds = new Set();
+      ids.forEach(qid => {
+        const q = qById.get(qid);
+        if (!q) return;
+        if (q.documentId) sourceDocIds.add(String(q.documentId));
+        if (Array.isArray(q.tags)) {
+          q.tags.forEach(t => {
+            if (t && !t.needsReview && t.id) targetTagIds.add(String(t.id));
+          });
+        }
+      });
+
+      // 统计同卷其它题 / 共享正式标签题目所在普通文件夹共现度
+      const sameDocPeerQids = new Set();
+      const tagOverlapWeightByQid = new Map();
+      if (sourceDocIds.size || targetTagIds.size) {
+        for (let i = 0; i < qsList.length; i++) {
+          const q = qsList[i];
+          if (!q || !q.id) continue;
+          const qidStr = String(q.id);
+          if (selectedSet.has(qidStr)) continue;
+          if (q.documentId && sourceDocIds.has(String(q.documentId))) {
+            sameDocPeerQids.add(qidStr);
+          }
+          if (targetTagIds.size && Array.isArray(q.tags) && q.tags.length) {
+            let shared = 0;
+            for (let ti = 0; ti < q.tags.length; ti++) {
+              const t = q.tags[ti];
+              if (t && !t.needsReview && t.id && targetTagIds.has(String(t.id))) shared += 1;
+            }
+            if (shared > 0) tagOverlapWeightByQid.set(qidStr, shared);
+          }
+        }
+      }
+
+      const activeUserFolderId = (typeof filterState !== 'undefined' && filterState && filterState.userFolderId)
+        ? String(filterState.userFolderId)
+        : '';
+      const activeTreeId = (typeof folderTreeState !== 'undefined' && folderTreeState && folderTreeState.activeId)
+        ? String(folderTreeState.activeId)
+        : '';
+
+      const byId = new Map(folders.map(f => [String(f.id), f]));
+      const isDetachedUserFolder = (item) => {
+        let cur = item;
+        const visited = new Set();
+        while (cur && !visited.has(cur.id)) {
+          visited.add(cur.id);
+          const pid = normalizePickerParentId(cur.parentId);
+          if (!pid) return false;
+          if (byId.has(pid)) {
+            cur = byId.get(pid);
+            continue;
+          }
+          if (pid.startsWith('paper:') || pid.startsWith('book:')) {
+            return !isActiveSystemFolderParentId(pid);
+          }
+          return false;
+        }
+        return false;
+      };
+
+      const candidates = [];
+
+      folders.forEach(item => {
+        if (!item || !item.id || !item.name || isDetachedUserFolder(item)) return;
+        const fid = String(item.id);
+        const directSet = item._qidSet instanceof Set
+          ? item._qidSet
+          : new Set((item.questionIds || []).map(String));
+        const alreadyInAll = ids.every(qid => directSet.has(qid));
+
+        let score = 0;
+        let bestSignal = { weight: 0, reason: '' };
+        const addSignal = (weight, reason) => {
+          if (weight <= 0) return;
+          score += weight;
+          if (weight > bestSignal.weight) bestSignal = { weight, reason };
+        };
+
+        // 1. 最近放题历史（时间衰减 + 近期频次）
+        const recent = recentRankMap.get(fid) || recentRankMap.get('userfolder:' + fid);
+        if (recent) {
+          const ageMs = Math.max(0, now - (recent.at || 0));
+          let recencyBonus = 18;
+          if (ageMs <= 10 * 60 * 1000) recencyBonus = 100;
+          else if (ageMs <= 2 * 60 * 60 * 1000) recencyBonus = 78;
+          else if (ageMs <= 24 * 60 * 60 * 1000) recencyBonus = 56;
+          else if (ageMs <= 7 * 24 * 60 * 60 * 1000) recencyBonus = 34;
+          const freqBonus = Math.min(24, (recent.count || 1) * 4);
+          const rankBonus = Math.max(0, 12 - recent.rank * 3);
+          addSignal(recencyBonus + freqBonus + rankBonus, '最近放入');
+        }
+
+        // 2. 同卷共现（当前题同试卷的其它题最常被收进哪个普通文件夹）
+        if (sameDocPeerQids.size && directSet.size) {
+          let peerHits = 0;
+          directSet.forEach(qid => { if (sameDocPeerQids.has(qid)) peerHits += 1; });
+          if (peerHits > 0) {
+            addSignal(Math.min(62, 26 + peerHits * 12), '同卷常用');
+          }
+        }
+
+        // 3. 同正式标签题目共现
+        if (tagOverlapWeightByQid.size && directSet.size) {
+          let tagOverlapScore = 0;
+          directSet.forEach(qid => {
+            const w = tagOverlapWeightByQid.get(qid);
+            if (w) tagOverlapScore += w;
+          });
+          if (tagOverlapScore > 0) {
+            addSignal(Math.min(52, 18 + tagOverlapScore * 8), '同类题常用');
+          }
+        }
+
+        // 4. 当前正在浏览的文件夹
+        if ((activeUserFolderId && activeUserFolderId === fid) || activeTreeId === ('userfolder:' + fid)) {
+          addSignal(42, '当前文件夹');
+        }
+
+        // 5. 刚新建的文件夹（24 小时内）
+        const createdMs = typeof folderCreatedAtMs === 'function' ? folderCreatedAtMs(item) : (Number(item.createdAt) || 0);
+        if (createdMs > 0) {
+          const createAge = Math.max(0, now - createdMs);
+          if (createAge <= 60 * 60 * 1000) addSignal(40, '刚创建');
+          else if (createAge <= 24 * 60 * 60 * 1000) addSignal(26, '刚创建');
+        }
+
+        // 冷启动微弱兜底：最近创建的普通夹靠前
+        if (score === 0) {
+          score = 1 + Math.min(5, createdMs > 0 ? (createdMs / 1e13) : 0);
+          bestSignal = { weight: 1, reason: '最近创建' };
+        }
+
+        const effectiveScore = alreadyInAll ? score * 0.22 : score;
+        const fullPath = typeof getUserFolderFullPath === 'function'
+          ? getUserFolderFullPath(fid, folders)
+          : '';
+        const pathLabel = (fullPath && fullPath !== ('文件夹 / ' + item.name) && fullPath !== item.name) ? fullPath : '';
+        const count = collectUserFolderQuestionIds(fid, folders, null, preloadedContext).size;
+
+        candidates.push({
+          targetId: fid,
+          label: item.name,
+          pathLabel,
+          reason: bestSignal.reason || '推荐',
+          count,
+          alreadyInAll,
+          isDocTarget: false,
+          score: effectiveScore,
+          recentAt: recent ? (recent.at || 0) : 0,
+          createdMs
+        });
+      });
+
+      // 若用户最近手动往某个试卷/教材文件夹（不含当前题本身已属来源卷）放过题，也纳入候选
+      const overrides = (preloadedContext && preloadedContext.overrides) || readDocFolderOverrides();
+      const docs = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      recentList.slice(0, 6).forEach((entry, rank) => {
+        if (!entry.id.startsWith('paper:') && !entry.id.startsWith('book:')) return;
+        const docId = entry.id.slice(entry.id.indexOf(':') + 1);
+        const doc = docs.find(p => String(p.id) === docId && !p.folderHidden && (p.published || 0) > 0);
+        if (!doc) return;
+        const alreadyInAll = ids.every(qid => {
+          const q = qById.get(qid);
+          return q ? isQuestionInDocFolder(q, doc.id, overrides) : false;
+        });
+        if (alreadyInAll) return;
+        const ageMs = Math.max(0, now - (entry.at || 0));
+        if (ageMs > 7 * 24 * 60 * 60 * 1000) return;
+        const recencyBonus = ageMs <= 10 * 60 * 1000 ? 82 : (ageMs <= 2 * 60 * 60 * 1000 ? 64 : 44);
+        const score = recencyBonus + Math.min(18, (entry.count || 1) * 3) + Math.max(0, 8 - rank * 2);
+        const isBook = (doc.materialType || 'exam') === 'book';
+        const label = isBook && typeof parseTextbookTitle === 'function'
+          ? parseTextbookTitle(doc.name || doc.filename).label
+          : doc.name;
+        const docSet = collectDocFolderQuestionIds(doc.id, overrides, folders, null, preloadedContext);
+        const ov = overrides[String(doc.id)] || { added: [], removed: [] };
+        const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
+        const count = Math.max(Math.max(0, Number(doc.published || 0) + delta), docSet.size);
+        candidates.push({
+          targetId: (isBook ? 'book:' : 'paper:') + doc.id,
+          label,
+          pathLabel: isBook ? '教材版本' : '试卷',
+          reason: '最近放入',
+          count,
+          alreadyInAll: false,
+          isDocTarget: true,
+          score,
+          recentAt: entry.at || 0,
+          createdMs: 0
+        });
+      });
+
+      candidates.sort((a, b) => (
+        (b.score - a.score)
+        || (b.recentAt - a.recentAt)
+        || (b.createdMs - a.createdMs)
+        || compareNaturalZhLabels(a.label, b.label)
+      ));
+      return candidates.slice(0, 4);
+    }
 
     function togglePickerNodeExpand(expandKey) {
       if (!expandKey) return;
@@ -4385,7 +4692,10 @@
           folderPickerExpanded.add(pid);
         }
       });
-      if (mode !== 'assign') return;
+      if (mode !== 'assign') {
+        folderPickerExpanded.add('section:docs');
+        return;
+      }
 
       const selectedSet = new Set((qids || []).map(String));
       const activeId = typeof folderTreeState !== 'undefined' ? String(folderTreeState.activeId || '') : '';
@@ -4398,6 +4708,16 @@
           }
         });
       });
+
+      // 大题库（试卷超过 12 份或教材小节超过 60 个）默认收起「试卷与教材文件夹」，
+      // 保持首屏聚焦「猜你想放」与「我的文件夹」（Eagle 风格），避免满屏碎片/小节喧宾夺主。
+      const examCount = (typeof papersData !== 'undefined' && Array.isArray(papersData))
+        ? papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book').length
+        : 0;
+      const expandDocsSectionByDefault = (examCount <= 12 && totalBookSections <= 60) || (list || []).length === 0;
+      if (expandDocsSectionByDefault) {
+        folderPickerExpanded.add('section:docs');
+      }
 
       const expandAllBookChaps = totalBookSections <= 60;
       (bookNodes || []).forEach(bn => {
@@ -4439,7 +4759,7 @@
       const subEl = document.getElementById('folderPickerSubtitle');
       const newBtn = document.getElementById('folderPickerNewBtn');
       if (titleEl) titleEl.innerText = '📁 放入文件夹';
-      if (subEl) subEl.innerText = `已选 ${ids.length} 道试题，请选择目标文件夹：`;
+      if (subEl) subEl.innerText = `已选 ${ids.length} 道试题，请选择目标文件夹（不含标签与智能文件夹）：`;
       if (newBtn) newBtn.classList.remove('hidden');
       renderFolderPickerTreeList();
       document.getElementById('folderPickerModal')?.classList.remove('hidden');
@@ -4473,17 +4793,77 @@
       document.getElementById('folderPickerModal')?.classList.remove('hidden');
     }
 
-    function buildPickerFolderRowsHtml(list, rootKey, baseDepth, excluded, isCustom, movedId = '', kw = '', preloadedContext = null) {
+    /**
+     * 打开「合并文件夹」目标选择弹窗（支持自建夹、试卷夹、教材夹任意合并到目标文件夹）
+     * @param {string} sourceNodeId 源文件夹树节点 ID（如 userfolder:<id> / paper:<id> / book:<id>）
+     */
+    function openFolderPickerForMerge(sourceNodeId) {
+      hideEagleContextMenu();
+      const raw = String(sourceNodeId || '').trim();
+      if (!raw) return;
+      const list = readUserFolders();
+      let srcName = raw;
+      if (raw.startsWith('paper:') || raw.startsWith('book:')) {
+        const docId = raw.slice(raw.indexOf(':') + 1);
+        const doc = (typeof papersData !== 'undefined' ? papersData : []).find(p => String(p.id) === docId);
+        srcName = doc
+          ? ((doc.materialType || 'exam') === 'book' ? parseTextbookTitle(doc.name || doc.filename).label : doc.name)
+          : docId;
+      } else {
+        const cleanUf = raw.startsWith('userfolder:') ? raw.slice('userfolder:'.length) : raw;
+        const src = list.find(x => String(x.id) === cleanUf);
+        srcName = src ? src.name : cleanUf;
+      }
+      folderPickerState = { mode: 'merge_folder', questionIds: [], sourceId: raw };
+      folderPickerSearch = '';
+      const searchEl = document.getElementById('folderPickerSearchInput');
+      if (searchEl) searchEl.value = '';
+      initFolderPickerExpandedState('merge_folder', list, false, [], []);
+      const titleEl = document.getElementById('folderPickerTitle');
+      const subEl = document.getElementById('folderPickerSubtitle');
+      const newBtn = document.getElementById('folderPickerNewBtn');
+      if (titleEl) titleEl.innerText = '🔀 合并文件夹';
+      if (subEl) subEl.innerText = `将「${srcName}」的全部题目与子夹合并到（原题保留，Ctrl+Z 可撤销）：`;
+      if (newBtn) newBtn.classList.add('hidden');
+      renderFolderPickerTreeList();
+      document.getElementById('folderPickerModal')?.classList.remove('hidden');
+    }
+
+    function buildPickerFolderRowsHtml(list, rootKey, baseDepth, excluded, isCustom, movedId = '', kw = '', preloadedContext = null, pickerOpts = null) {
       const byId = new Map((list || []).map(x => [x.id, x]));
       const byParent = new Map();
       (list || []).forEach(item => {
         const rawPid = normalizePickerParentId(item.parentId);
-        const pid = (rawPid && (byId.has(rawPid) || (!isCustom && isActiveSystemFolderParentId(rawPid))))
-          ? rawPid
-          : '__root__';
+        let pid = '__root__';
+        if (rawPid) {
+          if (byId.has(rawPid) || (!isCustom && isActiveSystemFolderParentId(rawPid))) {
+            pid = rawPid;
+          } else if (!isCustom && (rawPid.startsWith('paper:') || rawPid.startsWith('book:'))) {
+            // 原资料已归档/隐藏的游离自建夹不混进根目录，保持「我的文件夹」干净
+            pid = '__detached__';
+          }
+        }
         if (!byParent.has(pid)) byParent.set(pid, []);
         byParent.get(pid).push(item);
       });
+
+      const isAssignMode = Boolean(pickerOpts && pickerOpts.isAssign);
+      const isMergeMode = Boolean(pickerOpts && pickerOpts.isMerge);
+      const recentAtMap = (pickerOpts && pickerOpts.recentAtMap instanceof Map) ? pickerOpts.recentAtMap : null;
+      const targetQids = (pickerOpts && Array.isArray(pickerOpts.questionIds)) ? pickerOpts.questionIds : [];
+
+      const sortSiblings = (arr) => {
+        if (!isAssignMode || isCustom || !arr.length) return arr;
+        return arr.slice().sort((a, b) => {
+          const ar = recentAtMap ? (recentAtMap.get(String(a.id)) || 0) : 0;
+          const br = recentAtMap ? (recentAtMap.get(String(b.id)) || 0) : 0;
+          if (ar !== br) return br - ar;
+          const ac = typeof folderCreatedAtMs === 'function' ? folderCreatedAtMs(a) : (Number(a.createdAt) || 0);
+          const bc = typeof folderCreatedAtMs === 'function' ? folderCreatedAtMs(b) : (Number(b.createdAt) || 0);
+          if (ac !== bc) return bc - ac;
+          return compareNaturalZhLabels(a.name || '', b.name || '');
+        });
+      };
 
       const matchesSubtree = (item) => {
         if (!kw) return true;
@@ -4493,7 +4873,7 @@
 
       const out = [];
       const walk = (pid, depth) => {
-        const siblings = (byParent.get(pid) || []).filter(matchesSubtree);
+        const siblings = sortSiblings((byParent.get(pid) || []).filter(matchesSubtree));
         siblings.forEach(item => {
           const kids = (byParent.get(item.id) || []).filter(matchesSubtree);
           const hasKids = kids.length > 0;
@@ -4504,20 +4884,27 @@
             (excluded && excluded.has(item.id)) ||
             (!isCustom && typeof isFolderDescendantOrSelf === 'function' && movedIdsList.some(mid => isFolderDescendantOrSelf(list, mid, item.id)))
           );
-          const exceedsDepth = movedIdsList.some(mid => !isSelfOrChild && !canPlaceFolderUnderParent(list, mid, item.id, isCustom));
+          const exceedsDepth = !isMergeMode && movedIdsList.some(mid => !isSelfOrChild && !canPlaceFolderUnderParent(list, mid, item.id, isCustom));
           const pad = 8 + depth * 18;
           const icon = isCustom ? '🔖' : ((hasKids && isExpanded) ? '📂' : '📁');
           const count = isCustom
             ? countQuestionsForFilterSpec(item.filter)
             : collectUserFolderQuestionIds(item.id, list, null, preloadedContext).size;
+          const alreadyIn = Boolean(
+            isAssignMode && targetQids.length && Array.isArray(item.questionIds)
+            && targetQids.every(qid => item.questionIds.some(x => String(x) === String(qid)))
+          );
           const arrowHtml = hasKids
             ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(expandKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isExpanded ? '收起子文件夹' : '展开子文件夹'}">${isExpanded ? '▾' : '▸'}</button>`
             : `<span class="w-5 inline-block shrink-0"></span>`;
           if (isSelfOrChild || exceedsDepth) {
-            const reason = isSelfOrChild ? '当前目录' : `超过${MAX_FOLDER_DEPTH}层上限`;
+            const reason = isSelfOrChild ? (isMergeMode ? '源文件夹/子夹' : '当前目录') : `超过${MAX_FOLDER_DEPTH}层上限`;
             out.push(`<div class="w-full flex items-center gap-0.5 rounded-md text-xs text-slate-300 cursor-not-allowed select-none pr-2 py-1" style="padding-left:${pad}px">${arrowHtml}<span class="truncate flex-1">${icon} ${escapeHtml(item.name)}（${reason}）</span><span class="font-mono text-[11px] shrink-0 ml-2">${count}</span></div>`);
           } else {
-            out.push(`<div class="w-full flex items-center gap-0.5 rounded-md hover:bg-emerald-50 transition-colors" style="padding-left:${pad}px">${arrowHtml}<button type="button" onclick="selectFolderFromPicker('${escapeInlineJsArg(item.id)}')" class="flex-1 min-w-0 flex items-center justify-between px-1.5 py-1.5 rounded-md text-xs text-slate-700 hover:text-emerald-900 cursor-pointer text-left"><span class="truncate">${icon} ${escapeHtml(item.name)}</span><span class="font-mono text-[11px] text-slate-400 shrink-0 ml-2">${count}</span></button></div>`);
+            const inBadge = alreadyIn
+              ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70 shrink-0">✓ 已在</span>`
+              : '';
+            out.push(`<div class="w-full flex items-center gap-0.5 rounded-md hover:bg-emerald-50 transition-colors" style="padding-left:${pad}px">${arrowHtml}<button type="button" onclick="selectFolderFromPicker('${escapeInlineJsArg(item.id)}')" class="flex-1 min-w-0 flex items-center justify-between gap-2 px-1.5 py-1.5 rounded-md text-xs text-slate-700 hover:text-emerald-900 cursor-pointer text-left"><span class="truncate">${icon} ${escapeHtml(item.name)}</span><span class="inline-flex items-center gap-1.5 shrink-0">${inBadge}<span class="font-mono text-[11px] text-slate-400">${count}</span></span></button></div>`);
           }
           if (hasKids && isExpanded) {
             walk(item.id, depth + 1);
@@ -4533,13 +4920,15 @@
       if (!container || !folderPickerState) return;
       folderPickerNodeMeta.clear();
       const mode = folderPickerState.mode;
+      const isAssign = mode === 'assign';
+      const isMerge = mode === 'merge_folder';
       const isCustom = mode === 'move_custom' || mode === 'move_multi_custom';
       const isMoveDoc = mode === 'move_doc';
       const isMultiUnified = mode === 'move_multi_unified';
       const isMove = (mode === 'move_user' || mode === 'move_custom' || isMoveDoc || isMultiUnified || mode === 'move_multi_custom');
       const rawMovedIds = (mode === 'move_multi_unified' || mode === 'move_multi_custom')
         ? (folderPickerState.sourceIds || [])
-        : (isMove && folderPickerState.sourceId ? [folderPickerState.sourceId] : []);
+        : ((isMove || isMerge) && folderPickerState.sourceId ? [folderPickerState.sourceId] : []);
       const movedIdsForCheck = rawMovedIds.map(id => (id.startsWith('userfolder:') ? id.slice('userfolder:'.length) : id));
       const movedId = isMultiUnified || mode === 'move_multi_custom' ? movedIdsForCheck : (movedIdsForCheck[0] || '');
       const pickerPreload = (!isCustom && typeof buildFolderTreePreloadContext === 'function')
@@ -4549,7 +4938,7 @@
         ? readCustomSmartFolders()
         : ((pickerPreload && pickerPreload.foldersList) || readUserFolders());
       let excluded = null;
-      if (mode === 'move_user' || mode === 'move_custom' || mode === 'move_multi_custom' || isMultiUnified) {
+      if (mode === 'move_user' || mode === 'move_custom' || mode === 'move_multi_custom' || isMultiUnified || isMerge) {
         excluded = new Set();
         movedIdsForCheck.forEach(mid => {
           if (!mid.startsWith('paper:') && !mid.startsWith('book:')) {
@@ -4559,6 +4948,21 @@
         if (!excluded.size) excluded = null;
       }
       const kw = folderPickerSearch;
+
+      const recentAtMap = new Map();
+      if (isAssign && typeof readRecentFolderTargets === 'function') {
+        readRecentFolderTargets().forEach(entry => {
+          const clean = entry.id.startsWith('userfolder:') ? entry.id.slice('userfolder:'.length) : entry.id;
+          recentAtMap.set(clean, entry.at || 0);
+          recentAtMap.set(entry.id, entry.at || 0);
+        });
+      }
+      const pickerOpts = {
+        isAssign,
+        isMerge,
+        recentAtMap,
+        questionIds: isAssign ? (folderPickerState.questionIds || []) : []
+      };
 
       let html = '';
       if (isMoveDoc && !kw) {
@@ -4581,13 +4985,35 @@
         return;
       }
 
-      const rootUserHtml = buildPickerFolderRowsHtml(list, '__root__', 0, excluded, false, movedId, kw, pickerPreload);
-      html += rootUserHtml;
+      // 置顶智能预测推荐区（仅放入题目模式且未输入搜索词时展示）
+      if (isAssign && !kw && typeof predictRecommendedFoldersForQuestions === 'function') {
+        const recs = predictRecommendedFoldersForQuestions(folderPickerState.questionIds, list, pickerPreload);
+        if (recs.length) {
+          const recRows = recs.map(r => {
+            const pathHint = r.pathLabel
+              ? `<span class="block text-[10px] text-slate-400 truncate">${escapeHtml(r.pathLabel)}</span>`
+              : '';
+            const statusHtml = r.alreadyInAll
+              ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/70 shrink-0">✓ 已在</span>`
+              : `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70 shrink-0">${escapeHtml(r.reason)}</span>`;
+            return `<button type="button" data-picker-rec="1" onclick="selectFolderFromPicker('${escapeInlineJsArg(r.targetId)}')" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-emerald-200/70 bg-emerald-50/40 hover:bg-emerald-50 hover:border-emerald-400 text-xs text-slate-800 cursor-pointer text-left transition-colors"><span class="min-w-0 flex-1"><span class="truncate block font-medium">📁 ${escapeHtml(r.label)}</span>${pathHint}</span><span class="inline-flex items-center gap-1.5 shrink-0">${statusHtml}<span class="font-mono text-[11px] text-slate-400">${r.count}</span></span></button>`;
+          }).join('');
+          html += `<div id="folderPickerRecommendSection" class="mb-2 pb-2 border-b border-slate-200 space-y-1"><div class="px-1.5 text-[10px] font-bold text-emerald-700 tracking-wide">✨ 猜你想放</div>${recRows}</div>`;
+        }
+      }
+
+      const rootUserHtml = buildPickerFolderRowsHtml(list, '__root__', 0, excluded, false, movedId, kw, pickerPreload, pickerOpts);
+      if (rootUserHtml) {
+        if (isAssign || isMerge) {
+          html += `<div class="px-2 pb-0.5 text-[10px] font-bold text-slate-400">📁 我的文件夹</div>`;
+        }
+        html += rootUserHtml;
+      }
 
       const exams = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
       const books = papersData.filter(p => !p.folderHidden && (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
       const overrides = (pickerPreload && pickerPreload.overrides) || readDocFolderOverrides();
-      const bookTreeNodes = (!isMove && typeof buildTextbookTreeNodes === 'function')
+      const bookTreeNodes = (isAssign && typeof buildTextbookTreeNodes === 'function')
         ? buildTextbookTreeNodes(null, pickerPreload ? { includeAllBooks: true, _preloaded: pickerPreload } : { includeAllBooks: true })
         : [];
       const bookNodeByPaperId = new Map(bookTreeNodes.map(n => [String(n.paperId), n]));
@@ -4648,16 +5074,16 @@
       };
 
       const renderDocGroupHtml = (groupId, groupLabel, docs, prefix, formatLabel) => {
-        const groupSubfoldersHtml = buildPickerFolderRowsHtml(list, groupId, 1, excluded, false, movedId, kw, pickerPreload);
+        const groupSubfoldersHtml = buildPickerFolderRowsHtml(list, groupId, 1, excluded, false, movedId, kw, pickerPreload, pickerOpts);
         let docsHtml = '';
         docs.forEach(doc => {
           const targetKey = prefix + doc.id;
           const docLabel = formatLabel(doc);
           const docSelfMatch = !kw || String(docLabel || '').toLowerCase().includes(kw) || String(doc.name || '').toLowerCase().includes(kw);
-          const childUserHtml = buildPickerFolderRowsHtml(list, targetKey, 2, excluded, false, movedId, docSelfMatch ? '' : kw, pickerPreload);
+          const childUserHtml = buildPickerFolderRowsHtml(list, targetKey, 2, excluded, false, movedId, docSelfMatch ? '' : kw, pickerPreload, pickerOpts);
           const bookNode = prefix === 'book:' ? bookNodeByPaperId.get(String(doc.id)) : null;
           const chapNodes = bookNode ? (bookNode.children || []).filter(c => c.type === 'bookchapter') : [];
-          const bookChapsHtml = (!isMove && chapNodes.length) ? renderBookChapterRowsHtml(doc.id, chapNodes, 2) : '';
+          const bookChapsHtml = (isAssign && chapNodes.length) ? renderBookChapterRowsHtml(doc.id, chapNodes, 2) : '';
           if (kw && !docSelfMatch && !childUserHtml && !bookChapsHtml) return;
 
           const docSet = collectDocFolderQuestionIds(doc.id, overrides, list, null, pickerPreload);
@@ -4665,10 +5091,12 @@
           const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
           const docCount = Math.max(Math.max(0, Number(doc.published || 0) + delta), docSet.size);
           const isSelfOrChildDoc = Boolean(
-            isMove && typeof isFolderDescendantOrSelf === 'function' && movedIdsForCheck.some(mid => (mid.startsWith('paper:') || mid.startsWith('book:')) && isFolderDescendantOrSelf(list, mid, targetKey))
+            (isMove || isMerge) && typeof isFolderDescendantOrSelf === 'function' && movedIdsForCheck.some(mid => isFolderDescendantOrSelf(list, mid, targetKey))
           );
-          const docAllowed = !isMove || (!isSelfOrChildDoc && movedIdsForCheck.every(mid => canPlaceFolderUnderParent(list, mid, targetKey, false)));
-          const hasInnerFolders = Boolean(childUserHtml || chapNodes.length);
+          const docAllowed = isMerge
+            ? !isSelfOrChildDoc
+            : (!isMove || (!isSelfOrChildDoc && movedIdsForCheck.every(mid => canPlaceFolderUnderParent(list, mid, targetKey, false))));
+          const hasInnerFolders = Boolean(childUserHtml || (isAssign && chapNodes.length));
           const isDocExpanded = Boolean(kw) || folderPickerExpanded.has(targetKey);
           const docArrow = hasInnerFolders
             ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(targetKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isDocExpanded ? '收起内部文件夹' : '展开内部文件夹'}">${isDocExpanded ? '▾' : '▸'}</button>`
@@ -4676,9 +5104,19 @@
           const docIcon = (hasInnerFolders && isDocExpanded) ? '📂' : '📁';
 
           if (docAllowed) {
-            docsHtml += `<div class="w-full flex items-center gap-0.5 rounded-md hover:bg-emerald-50 transition-colors" style="padding-left:20px">${docArrow}<button type="button" onclick="selectFolderFromPicker('${escapeInlineJsArg(targetKey)}')" class="flex-1 min-w-0 flex items-center justify-between px-1.5 py-1.5 rounded-md text-xs text-slate-700 hover:text-emerald-900 cursor-pointer text-left"><span class="truncate">${docIcon} ${escapeHtml(docLabel)}</span><span class="font-mono text-[11px] text-slate-400 shrink-0 ml-2">${docCount}</span></button></div>`;
+            const docAlreadyIn = Boolean(
+              isAssign && pickerOpts.questionIds.length && typeof questionsData !== 'undefined'
+              && pickerOpts.questionIds.every(qid => {
+                const q = questionsData.find(x => String(x.id) === String(qid));
+                return q ? isQuestionInDocFolder(q, doc.id, overrides) : false;
+              })
+            );
+            const inBadge = docAlreadyIn
+              ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">✓ 已在</span>`
+              : '';
+            docsHtml += `<div class="w-full flex items-center gap-0.5 rounded-md hover:bg-emerald-50 transition-colors" style="padding-left:20px">${docArrow}<button type="button" onclick="selectFolderFromPicker('${escapeInlineJsArg(targetKey)}')" class="flex-1 min-w-0 flex items-center justify-between gap-2 px-1.5 py-1.5 rounded-md text-xs text-slate-700 hover:text-emerald-900 cursor-pointer text-left"><span class="truncate">${docIcon} ${escapeHtml(docLabel)}</span><span class="inline-flex items-center gap-1.5 shrink-0">${inBadge}<span class="font-mono text-[11px] text-slate-400">${docCount}</span></span></button></div>`;
           } else {
-            const docReason = isSelfOrChildDoc ? '当前目录' : `超过${MAX_FOLDER_DEPTH}层上限`;
+            const docReason = isSelfOrChildDoc ? (isMerge ? '源文件夹/子夹' : '当前目录') : `超过${MAX_FOLDER_DEPTH}层上限`;
             docsHtml += `<div class="w-full flex items-center gap-0.5 rounded-md text-xs text-slate-300 cursor-not-allowed select-none pr-2 py-1" style="padding-left:20px">${docArrow}<span class="truncate flex-1">${docIcon} ${escapeHtml(docLabel)}（${docReason}）</span><span class="font-mono text-[11px] shrink-0 ml-2">${docCount}</span></div>`;
           }
           if (isDocExpanded) {
@@ -4705,8 +5143,19 @@
       const booksHtml = renderDocGroupHtml('group:books', '教材版本', books, 'book:', b => parseTextbookTitle(b.name || b.filename).label);
 
       if (examsHtml || booksHtml) {
-        html += `<div class="mt-2 pt-2 border-t border-slate-200 text-[10px] font-bold text-slate-400 px-2 pb-1">${isMove ? '或移入以下资料文件夹' : '试卷与教材文件夹'}</div>`;
-        html += examsHtml + booksHtml;
+        const docsExpanded = Boolean(kw) || folderPickerExpanded.has('section:docs');
+        const docsTotal = exams.length + books.length;
+        const docsTitle = isMove
+          ? '或移入以下资料文件夹'
+          : (isMerge ? '合并到资料文件夹（试卷 / 教材）' : '试卷与教材文件夹');
+        if (isAssign && !kw) {
+          html += `<button type="button" id="folderPickerDocsToggle" onclick="togglePickerNodeExpand('section:docs')" class="w-full mt-2 pt-2 border-t border-slate-200 flex items-center justify-between px-2 pb-1 text-[10px] font-bold text-slate-500 hover:text-slate-700 cursor-pointer text-left"><span>${docsExpanded ? '▾' : '▸'} ${docsTitle}（${docsTotal} 份）</span><span class="font-normal text-slate-400">${docsExpanded ? '收起' : '点击展开或直接搜索'}</span></button>`;
+        } else {
+          html += `<div class="mt-2 pt-2 border-t border-slate-200 text-[10px] font-bold text-slate-400 px-2 pb-1">${docsTitle}</div>`;
+        }
+        if (docsExpanded) {
+          html += examsHtml + booksHtml;
+        }
       }
 
       if (!rootUserHtml && !examsHtml && !booksHtml && !isMove) {
@@ -4720,6 +5169,10 @@
       const st = folderPickerState;
       if (st.mode === 'assign') {
         addQuestionsToFolderTarget(st.questionIds, targetId);
+      } else if (st.mode === 'merge_folder') {
+        if (typeof mergeFolderNodeIntoTarget === 'function') {
+          void mergeFolderNodeIntoTarget(st.sourceId, targetId);
+        }
       } else if (st.mode === 'move_user') {
         moveUserFolder(st.sourceId, targetId || null);
       } else if (st.mode === 'move_custom') {
@@ -4738,7 +5191,8 @@
       const initialIds = (folderPickerState && folderPickerState.mode === 'assign') ? folderPickerState.questionIds : [];
       const created = createUserFolder(null, initialIds);
       if (created && folderPickerState && folderPickerState.mode === 'assign') {
-        try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, String(created.id)); } catch (e) {}
+        if (typeof recordRecentFolderTarget === 'function') recordRecentFolderTarget(String(created.id));
+        else try { localStorage.setItem(EAGLE_LAST_FOLDER_KEY, String(created.id)); } catch (e) {}
         renderRightInspector();
         showToast(`已创建文件夹「${created.name}」并放入 ${initialIds.length} 道试题`, 'success');
         closeFolderPickerModal();
