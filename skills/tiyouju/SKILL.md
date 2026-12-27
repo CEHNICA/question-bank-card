@@ -5,7 +5,7 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 
 ## 按任务读取
 
-用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，整卷快录用 `fast`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
+用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，整卷快录用 `fast`，豆包手机版「多题」截图用 `multiquestion`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
 
 ## 先匹配本机版本
 
@@ -25,6 +25,7 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 
 - 安装升级、助手接入、权限和命令选择见 [助手操作](references/assistant-operations.md)。安装收尾见 [安装设置](references/install-finish.md)。
 - 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。**收到试卷照片/PDF 先静默查 `status`，默认优先帮用户省软件里的看图 API 额度**：① **常规小卷（≤8 页）且当前助手（如豆包 / WorkBuddy）自身支持看图，或复杂教辅 / 0 软件密钥** → 默认优先由助手亲自看图直录：`upload --parse-mode manual`（若软件配了免费 MinerU 且获云授权，可传 `--parse-mode mineru --scan-only --wait` 只扫高精度块）→ `pages --grid`（+ 可选 `blocks`）亲自看图 → `cut --snap-blocks`（MCP `cut_questions(snap_blocks=true)`）一次落库题卡（跳过内置 OCR，0 软件看图 API 费，有版面块时纯本机对齐高精度题框与配图）；② **大卷（>8 页，防撑爆对话上下文）、纯文本客户端无法看图、或用户明确要求软件后台跑** → 改用 `tiyouju fast-intake <文件...> --allow-cloud --json`（MCP `fast_intake_paper(paths=[...], allow_cloud=true)`）调用软件已配好的看图模型整页直出，见 [快速录卷](references/fast-intake.md)。录卷工具先落待核对题卡，随后由助手核对并按需直接 `approve` / `publish` 入库（如实记录 AI 来源）。**已入库题的修改无需等人在旧页面点采纳**：助手可直接用 `edit-library`（MCP `edit_library_question`）改题面/选项/配图/答案解析并直接生成新版本生效，或用 `propose` 交提案后自己用 `workbench --accept/--reject` 直接发布生效；也支持撤回、回收站、恢复和永久删除（永久删除须确认）。现行 Eagle 界面没有「助手工作台」入口，提案在助手对话里用 `workbench` 处理；用户明确要求的清稿换图见配图清稿。云识读按该次资料的上传授权执行。
+- **收到豆包手机版「多题」截图（半透明亮色圆角框 + 圆形数字标）**：按 [豆包多题截图](references/doubao-multiquestion.md) 逐块处理——亮块只是候选块，先过滤技巧点拨/规律总结/解析等讲解块，优先用未标注原图，数字圆标遮挡处不要猜；不要直接当普通整页跑 `fast-intake` / 自动切题。`scripts/doubao_multiquestion_cards.py` 可检测亮块并输出裁剪与 0–1000 切题坐标。
 - 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表，或让豆包等 Agent 批量处理一个题库文件夹或一道题的配图并替换时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题；模板自带**摆正纠偏**（照片斜拍也能把数学图拉正，斜二测立体图保持原斜视画法）；批量用 `figures-export` 导出 → Agent 处理并放进 `清稿/` → `figure_compare.py` 出对照 → 默认先 `figures-apply` 预览，用户确认后才加 `--apply` 写回题库（单题也可继续用 `figures --replace-figure`）。
 - **豆包端到端成卷（拍照 → 清稿 → 入库 → 组卷 → 直接导出 PDF/Word，无需打开软件界面）：** 见 [豆包成卷流程](references/paper-export.md) 或直接 `tiyouju skill --topic export`。组卷后用 `tiyouju export --draft <草稿ID> --formats pdf docx --out <目录>`（MCP `export_paper`）直接导出；公式由服务端自动排版，`--formats split` 出题目卷+答案卷 ZIP，`--out` 可给目录或单个文件路径。不需要打开预览，也不要在回复里让用户「自己去软件点导出」。
 - 快速结构化试卷（整页直出：块引导单遍 + 规则后处理 + 黄卡局部放大重读，4 页 19 题约 2–4 分钟，返回带疑点的待核对题卡）：见 [快速录卷](references/fast-intake.md)，或直接 `tiyouju skill --topic fast`（MCP `skill_guide(topic="fast")`）。

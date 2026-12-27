@@ -57,6 +57,7 @@ GUIDE_FILES = (
     "SKILL.md",
     "references/assistant-operations.md",
     "references/intake-review.md",
+    "references/doubao-multiquestion.md",
     "references/fast-intake.md",
     "references/paper-export.md",
     "references/library-operations.md",

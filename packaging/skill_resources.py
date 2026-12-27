@@ -8,6 +8,7 @@ EXTRA_RESOURCES = (
     "scripts/book_structure_snapshot.py",
     "scripts/check_latex_stem.py",
     "scripts/cluster_candidates.py",
+    "scripts/doubao_multiquestion_cards.py",
     "scripts/dump_sentences.py",
     "scripts/extract_frames.py",
     "scripts/figure_compare.py",

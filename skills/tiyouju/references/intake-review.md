@@ -72,6 +72,8 @@ tiyouju publish latest
 
 ## 自主探查与直录切题（Agent-First）
 
+> **豆包手机版「多题」截图**（半透明亮色圆角框 + 圆形数字标）：不要当普通整页跑 `fast-intake` 或自动切题；按 [豆包多题截图](doubao-multiquestion.md) 先按亮块切分、过滤技巧点拨等讲解块、数字圆标遮挡处对照原图后再助手直录。配套脚本 `scripts/doubao_multiquestion_cards.py` 输出裁剪和 0–1000 归一化坐标。
+
 先运行 `tiyouju status --json` 判断当前环境适合哪种协作方式：
 - **扫描卷 / 拍照卷 / 多配图试卷且已配置 MinerU（并获用户明确云授权）**：优先使用 MinerU 自动整卷切题并抠出高清配图（`--parse-mode mineru` 或 `--scan-only`），再由当前助手校对公式、绑定配图与补充解析。
 - **未配置 MinerU（0 密钥模式）或电子文字卷**：文字 PDF/Word 由本机直接切题；需要助手直接切框录题时按下方网格看图直录，若遇多几何图扫描卷可提示用户在「API 配置」补填 MinerU 以提升抠图精度。
