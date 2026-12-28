@@ -806,19 +806,96 @@
 
 
     // ================= 统一编辑同步与 ID 迁移（由 LibraryUnifiedEditor 保存后触发） =================
+    function replaceQuestionIdInList(list, oldId, newId) {
+      const prev = Array.isArray(list) ? list.map(String) : [];
+      return Array.from(new Set(prev.map(id => id === oldId ? newId : id)));
+    }
+
+    function migrateQuestionIdInFolderData(folders, overrides, oldId, newId) {
+      let foldersChanged = false;
+      const nextFolders = (Array.isArray(folders) ? folders : []).map(folder => {
+        if (!folder || !Array.isArray(folder.questionIds)) return folder;
+        const prevIds = folder.questionIds.map(String);
+        const nextIds = replaceQuestionIdInList(prevIds, oldId, newId);
+        if (nextIds.length === prevIds.length && nextIds.every((id, index) => id === prevIds[index])) {
+          return folder;
+        }
+        foldersChanged = true;
+        return Object.assign({}, folder, { questionIds: nextIds });
+      });
+
+      let overridesChanged = false;
+      const nextOverrides = {};
+      const sourceOverrides = overrides && typeof overrides === 'object' ? overrides : {};
+      Object.keys(sourceOverrides).forEach(docId => {
+        const entry = sourceOverrides[docId];
+        if (!entry || typeof entry !== 'object') {
+          nextOverrides[docId] = entry;
+          return;
+        }
+        const nextEntry = Object.assign({}, entry);
+        ['added', 'removed'].forEach(field => {
+          if (!Array.isArray(entry[field])) return;
+          const prevIds = entry[field].map(String);
+          const nextIds = replaceQuestionIdInList(prevIds, oldId, newId);
+          if (nextIds.length === prevIds.length && nextIds.every((id, index) => id === prevIds[index])) return;
+          nextEntry[field] = nextIds;
+          overridesChanged = true;
+        });
+        if (entry.sections && typeof entry.sections === 'object'
+          && Object.prototype.hasOwnProperty.call(entry.sections, oldId)) {
+          const directKeys = new Set(Object.keys(entry.sections));
+          const nextSections = {};
+          Object.keys(entry.sections).forEach(key => {
+            const targetKey = key === oldId ? newId : key;
+            if (targetKey !== key && directKeys.has(targetKey)) return;
+            if (!Object.prototype.hasOwnProperty.call(nextSections, targetKey)) {
+              nextSections[targetKey] = entry.sections[key];
+            }
+          });
+          nextEntry.sections = nextSections;
+          overridesChanged = true;
+        }
+        nextOverrides[docId] = nextEntry;
+      });
+
+      return {
+        folders: foldersChanged ? nextFolders : folders,
+        overrides: overridesChanged ? nextOverrides : overrides,
+        foldersChanged,
+        overridesChanged
+      };
+    }
+
     function migrateQuestionIdAfterEdit(q, oldId, newId, newPub) {
       if (!q || !oldId || !newId || oldId === newId) return;
-      q.id = newId;
-      q.publicationId = newId;
+      const previousId = String(oldId);
+      const targetId = String(newId);
+      q.id = targetId;
+      q.publicationId = targetId;
       if (newPub && typeof newPub.version === 'number') q.version = newPub.version;
-      replaceSetQuestionId(basketQuestionIds, oldId, newId);
-      replaceSetQuestionId(favoritesSet, oldId, newId);
-      replaceSetQuestionId(selectedQuestionIds, oldId, newId);
-      replaceSetQuestionId(expandedAnalysisQuestionIds, oldId, newId);
-      if (currentActiveQuestionId === oldId) currentActiveQuestionId = newId;
-      eagleVirtualList.invalidateQuestion(oldId);
-      const oldCard = document.getElementById(`qcard_${oldId}`);
-      if (oldCard) oldCard.id = `qcard_${newId}`;
+      replaceSetQuestionId(basketQuestionIds, previousId, targetId);
+      replaceSetQuestionId(favoritesSet, previousId, targetId);
+      replaceSetQuestionId(selectedQuestionIds, previousId, targetId);
+      replaceSetQuestionId(expandedAnalysisQuestionIds, previousId, targetId);
+      if (typeof readUserFolders === 'function' && typeof readDocFolderOverrides === 'function'
+        && typeof writeUserFolders === 'function' && typeof writeDocFolderOverrides === 'function') {
+        const migrated = migrateQuestionIdInFolderData(
+          readUserFolders(),
+          readDocFolderOverrides(),
+          previousId,
+          targetId
+        );
+        if (migrated.foldersChanged) writeUserFolders(migrated.folders);
+        if (migrated.overridesChanged) writeDocFolderOverrides(migrated.overrides);
+        if ((migrated.foldersChanged || migrated.overridesChanged) && typeof renderFolderTree === 'function') {
+          renderFolderTree();
+        }
+      }
+      if (currentActiveQuestionId === oldId) currentActiveQuestionId = targetId;
+      eagleVirtualList.invalidateQuestion(previousId);
+      const oldCard = document.getElementById(`qcard_${previousId}`);
+      if (oldCard) oldCard.id = `qcard_${targetId}`;
     }
 
     function buildEagleCardContentHtml(q, rawStem, rawOptions, rawFigures, rawQuestionImages) {

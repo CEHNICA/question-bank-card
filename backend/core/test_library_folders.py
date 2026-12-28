@@ -15,7 +15,7 @@ from unittest import mock
 from django.test import LiveServerTestCase, override_settings
 from django.utils import timezone
 
-from . import library, library_folders, library_tag_groups
+from . import library, library_folders, library_question_editor, library_tag_groups
 from .models import LibraryTag, LibraryTagGroup, Paper, PublishedQuestion, Question
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -651,6 +651,77 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertEqual(folder["children"][0]["count"], 0)
         self.assertEqual(library_folders.folder_question_ids("uf_stale_root"), [str(self.q1.pk)])
         self.assertEqual(library_folders.folder_question_ids("uf_stale_child"), [])
+
+    def _edit_stem(self, publication: PublishedQuestion, stem: str) -> PublishedQuestion:
+        data = library_question_editor.editor_data(publication)
+        payload = {
+            key: data[key] for key in ("revision", "content_hash", "stem", "options", "question_type", "body_mode")
+        }
+        payload["stem"] = stem
+        updated, created, _revision = library_question_editor.save(publication, payload)
+        self.assertTrue(created)
+        return updated
+
+    def test_question_edit_carries_user_folder_and_doc_override_refs(self):
+        created = library_folders.mutate(
+            {"action": "create", "name": "二元一次方程组的解法", "question_ids": [str(self.q1.pk), str(self.q2.pk)]}
+        )
+        folder_id = next(f["id"] for f in created["user_folders"] if f["name"] == "二元一次方程组的解法")
+        state = library_folders._load_unlocked()
+        state["doc_overrides"][str(self.exam.pk)] = {
+            "added": [str(self.q1.pk)],
+            "removed": [str(self.q3.pk)],
+            "sections": {str(self.q1.pk): {"label": "一、选择题"}},
+        }
+        library_folders._save_unlocked(state)
+
+        updated = self._edit_stem(self.q1, "修改题干后仍应留在原文件夹中。")
+        self.assertNotEqual(str(updated.pk), str(self.q1.pk))
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.status, PublishedQuestion.Status.SUPERSEDED)
+
+        overview = library_folders.overview()
+        folder = next(f for f in overview["user_folders"] if f["id"] == folder_id)
+        self.assertEqual(folder["questionIds"], [str(updated.pk), str(self.q2.pk)])
+        node = next(f for f in overview["tree"]["user_folders"] if f["id"] == folder_id)
+        self.assertEqual(node["direct_count"], 2)
+        self.assertEqual(node["count"], 2)
+        self.assertEqual(set(library_folders.folder_question_ids(folder_id)), {str(updated.pk), str(self.q2.pk)})
+
+        override = overview["doc_overrides"][str(self.exam.pk)]
+        self.assertEqual(override["added"], [str(updated.pk)])
+        self.assertEqual(override["removed"], [str(self.q3.pk)])
+        self.assertEqual(override["sections"], {str(updated.pk): {"label": "一、选择题"}})
+
+    def test_overview_repairs_legacy_superseded_folder_refs(self):
+        updated = self._edit_stem(self.q1, "修复旧版本引用，让文件夹计数与列表一致。")
+        state = library_folders._load_unlocked()
+        revision = state["revision"]
+        state["user_folders"].append(
+            {
+                "id": "uf_legacy_edit_ref",
+                "name": "旧引用文件夹",
+                "parentId": None,
+                "questionIds": [str(self.q1.pk), str(self.q2.pk)],
+            }
+        )
+        state["doc_overrides"][str(self.exam.pk)] = {
+            "added": [str(self.q1.pk)],
+            "removed": [],
+            "sections": {str(self.q1.pk): {"label": "旧章节"}},
+        }
+        library_folders._save_unlocked(state)
+
+        overview = library_folders.overview()
+        self.assertEqual(overview["revision"], revision + 1)
+        folder = next(f for f in overview["user_folders"] if f["id"] == "uf_legacy_edit_ref")
+        self.assertEqual(folder["questionIds"], [str(updated.pk), str(self.q2.pk)])
+        node = next(f for f in overview["tree"]["user_folders"] if f["id"] == "uf_legacy_edit_ref")
+        self.assertEqual(node["direct_count"], 2)
+        self.assertEqual(node["count"], 2)
+        override = overview["doc_overrides"][str(self.exam.pk)]
+        self.assertEqual(override["added"], [str(updated.pk)])
+        self.assertEqual(override["sections"], {str(updated.pk): {"label": "旧章节"}})
 
     def test_folder_merge_intersect_cli_and_safe_doc_delete(self):
         # A: q1,q2 + 子夹 C(q3)；B: q2,q3；把教材挂到 A 下，模拟带挂载资料的并集

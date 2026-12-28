@@ -336,6 +336,124 @@ def _save_unlocked(state: dict) -> dict:
     return state
 
 
+def _question_refs_in_state(state: dict) -> set[str]:
+    refs: set[str] = set()
+    for folder in state.get("user_folders") or []:
+        refs.update(str(qid) for qid in (folder.get("questionIds") or []) if str(qid).strip())
+    for entry in (state.get("doc_overrides") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        refs.update(str(qid) for qid in (entry.get("added") or []) if str(qid).strip())
+        refs.update(str(qid) for qid in (entry.get("removed") or []) if str(qid).strip())
+        sections = entry.get("sections")
+        if isinstance(sections, dict):
+            refs.update(str(qid) for qid in sections if str(qid).strip())
+    return refs
+
+
+def _rewrite_question_refs(state: dict, mapping: dict[str, str]) -> bool:
+    if not mapping:
+        return False
+    changed = False
+    for folder in state.get("user_folders") or []:
+        ids = [str(qid) for qid in (folder.get("questionIds") or [])]
+        next_ids = list(dict.fromkeys(mapping.get(qid, qid) for qid in ids))
+        if next_ids != ids:
+            folder["questionIds"] = next_ids
+            changed = True
+    for entry in (state.get("doc_overrides") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for field in ("added", "removed"):
+            ids = [str(qid) for qid in (entry.get(field) or [])]
+            next_ids = list(dict.fromkeys(mapping.get(qid, qid) for qid in ids))
+            if next_ids != ids:
+                entry[field] = next_ids
+                changed = True
+        sections = entry.get("sections")
+        if not isinstance(sections, dict) or not sections:
+            continue
+        original_keys = [str(key) for key in sections]
+        direct_keys = {key for key in original_keys if key not in mapping}
+        next_sections: dict[str, object] = {}
+        for key, meta in sections.items():
+            source_key = str(key)
+            target_key = mapping.get(source_key, source_key)
+            if target_key != source_key and target_key in direct_keys:
+                continue
+            if target_key in next_sections:
+                continue
+            next_sections[target_key] = meta
+        if list(next_sections) != original_keys:
+            entry["sections"] = next_sections
+            changed = True
+    return changed
+
+
+def _repair_superseded_question_refs(state: dict) -> bool:
+    refs = _question_refs_in_state(state)
+    if not refs:
+        return False
+    aliases: dict[str, set[str]] = {}
+    for ref in refs:
+        try:
+            canonical = str(uuid.UUID(ref))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        aliases.setdefault(canonical, set()).add(ref)
+    if not aliases:
+        return False
+    current = {
+        str(pk)
+        for pk in PublishedQuestion.objects.filter(
+            pk__in=list(aliases), status=PublishedQuestion.Status.PUBLISHED
+        ).values_list("pk", flat=True)
+    }
+    stale = set(aliases) - current
+    if not stale:
+        return False
+    stale_rows = list(PublishedQuestion.objects.filter(pk__in=stale).values_list("pk", "question_id"))
+    question_ids = {str(question_id) for _pk, question_id in stale_rows if question_id is not None}
+    if not question_ids:
+        return False
+    current_by_question = {
+        str(question_id): str(pk)
+        for pk, question_id in PublishedQuestion.objects.filter(
+            question_id__in=question_ids, status=PublishedQuestion.Status.PUBLISHED
+        ).values_list("pk", "question_id")
+    }
+    mapping: dict[str, str] = {}
+    for pk, question_id in stale_rows:
+        target = current_by_question.get(str(question_id)) if question_id is not None else None
+        if not target or target == str(pk):
+            continue
+        for alias in aliases.get(str(pk), {str(pk)}):
+            mapping[alias] = target
+    if not mapping:
+        return False
+    return _rewrite_question_refs(state, mapping)
+
+
+def carry_publication_reference(old_ids, new_id) -> bool:
+    """Move folder and document-folder references from superseded versions to the live one."""
+    new_id = str(new_id or "").strip()
+    if not new_id:
+        return False
+    old_set = {str(old_id).strip() for old_id in (old_ids or []) if str(old_id).strip()}
+    old_set.discard(new_id)
+    if not old_set:
+        return False
+    mapping = dict.fromkeys(old_set, new_id)
+    with _LOCK:
+        state = _load_unlocked()
+        if not _rewrite_question_refs(state, mapping):
+            return False
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = timezone.now().isoformat()
+        _save_unlocked(state)
+    return True
+
+
 def _paper_type_map() -> dict[str, str]:
     return {str(pk): str(mt) for pk, mt in Paper.objects.values_list("pk", "material_type")}
 
@@ -1010,6 +1128,10 @@ def folder_question_ids(folder_id: str) -> list[str]:
 def overview(*, include_tree: bool = True) -> dict:
     with _LOCK:
         state = _load_unlocked()
+        if _repair_superseded_question_refs(state):
+            state["revision"] = int(state.get("revision") or 0) + 1
+            state["updated_at"] = timezone.now().isoformat()
+            _save_unlocked(state)
     data = {
         "ok": True,
         "revision": state["revision"],
@@ -2194,6 +2316,7 @@ def undo(operation_id: str | None = None) -> dict:
             state["sort_modes"] = _clean_sort_modes(before.get("sort_modes"))
             psort = before.get("paper_sort_mode")
             state["paper_sort_mode"] = psort if psort in VALID_SORT_MODES else DEFAULT_SORT_MODE
+            _repair_superseded_question_refs(state)
 
         before_sections = target.get("before_sections") or {}
         if before_sections:
