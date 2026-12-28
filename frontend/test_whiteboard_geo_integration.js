@@ -36,3 +36,63 @@ test('几何约束层遵守撤销服务规范：不自行监听 Ctrl+Z / Ctrl+Y'
   assert.ok(!/key\s*===\s*['"]y['"]/i.test(ui), '几何 UI 不得自行处理 Ctrl+Y');
   assert.ok(ui.includes('dispatchNoAnnounce') && ui.includes('ed.dispatch(cmd, true)'), '拖动预览走 dispatchNoAnnounce、提交走单次 dispatch 入历史栈');
 });
+
+test('所有前端 HTML 页面引用的本地静态资源均已在 urls.py 注册路由，_frontend 注册的磁盘文件均存在', () => {
+  const frontDir = path.join(__dirname, '..', 'frontend');
+  const urlsPy = fs.readFileSync(path.join(__dirname, '..', 'backend', 'qb_server', 'urls.py'), 'utf8');
+
+  // 精确解析 urls.py 里 path("...") 注册的路由字面量（支持 <path:asset> / <uuid:...> 等参数段）
+  const routes = [...urlsPy.matchAll(/path\(\s*["']([^"']+)["']/g)].map((m) => m[1]);
+  const routeRes = routes.map((r) => {
+    const pattern = r
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/<path:[^>]+>/g, '.+')
+      .replace(/<[^>]+>/g, '[^/]+');
+    return new RegExp('^' + pattern + '$');
+  });
+
+  const walkHtml = function* walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) yield* walk(full);
+      else if (entry.name.endsWith('.html') && !entry.name.startsWith('test_')) yield full;
+    }
+  };
+
+  const missing = [];
+  const whiteboardRefs = new Set();
+  let checked = 0;
+  for (const file of walkHtml(frontDir)) {
+    const html = fs.readFileSync(file, 'utf8');
+    const relFile = path.relative(frontDir, file).replace(/\\/g, '/');
+    // 兼容双引号 / 单引号属性；单/双引号之外的写法由 Django 级真实请求测试兜底
+    const re = /(?:src|href)\s*=\s*["'](\/[^"']*)["']/g;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const ref = m[1].split('?')[0].split('#')[0];
+      if (ref.startsWith('//') || ref.startsWith('/api/')) continue;
+      const base = ref.split('/').pop();
+      if (!base.includes('.')) continue; // 页面路由（/library、/whiteboard 等）
+      const rel = ref.replace(/^\/+|\/+$/g, '');
+      checked += 1;
+      if (relFile === 'whiteboard/index.html') whiteboardRefs.add(rel);
+      if (!routeRes.some((r) => r.test(rel))) missing.push(`${relFile} -> ${ref}`);
+    }
+  }
+  assert.ok(checked > 100, `至少应扫到上百条本地静态引用（实际 ${checked}）`);
+  assert.ok(
+    whiteboardRefs.has('whiteboard-geo-engine.js') && whiteboardRefs.has('whiteboard-geo-ui.js'),
+    '白板页须引用两个几何脚本，且它们必须被上面的扫描覆盖',
+  );
+  assert.deepEqual(
+    missing,
+    [],
+    '以下静态资源被 HTML 引用但 urls.py 未注册路由（真实服务会 404）或缺文件：\n' + missing.join('\n'),
+  );
+
+  // 每个 _frontend("相对磁盘路径", ...) 注册的文件都要在 frontend/ 下真实存在（防登记错文件名）
+  const frontendPaths = [...urlsPy.matchAll(/_frontend\(\s*["']([^"']+)["']/g)].map((m) => m[1]);
+  assert.ok(frontendPaths.length > 20);
+  const missingFiles = frontendPaths.filter((p) => !fs.existsSync(path.join(frontDir, p)));
+  assert.deepEqual(missingFiles, [], 'urls.py 的 _frontend 注册了磁盘上不存在的文件：' + missingFiles.join('、'));
+});

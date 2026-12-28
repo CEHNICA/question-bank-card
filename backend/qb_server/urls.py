@@ -228,6 +228,14 @@ urlpatterns = [
         views._frontend("whiteboard/whiteboard-ink-engine.js", "application/javascript; charset=utf-8"),
     ),
     path(
+        "whiteboard-geo-engine.js",
+        views._frontend("whiteboard/whiteboard-geo-engine.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "whiteboard-geo-ui.js",
+        views._frontend("whiteboard/whiteboard-geo-ui.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
         "whiteboard-math-engine.js",
         views._frontend("whiteboard/whiteboard-math-engine.js", "application/javascript; charset=utf-8"),
     ),
