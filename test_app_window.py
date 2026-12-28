@@ -278,6 +278,12 @@ class CredentialTests(unittest.TestCase):
         saved = {"mineru_token": "tok", "minimax_key": "", "siliconflow_key": "sf"}
         self.assertTrue(app_window.credentials_ready(saved, preferences))
 
+    def test_quiet_credential_pools_include_all_answer_services(self):
+        with patch.object(app_window, "load_credentials", return_value={"doubao_key": "ark-test-key"}):
+            pools = app_window.credential_pools_quietly()
+        self.assertEqual(pools.get("doubao"), ["ark-test-key"])
+        self.assertTrue(set(app_window.provider_catalog.ALL_SERVICES).issubset(pools))
+
 
 class WindowTests(unittest.TestCase):
     def test_edge_is_preferred_and_profile_stays_outside_project(self):
