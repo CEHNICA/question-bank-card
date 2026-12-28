@@ -824,6 +824,26 @@ class WhiteboardTests(TestCase):
         self.assertFalse(exec_brains["fast"]["thinking"])
         self.assertEqual(exec_brains["fast"]["reasoning_effort"], "low")
 
+    def test_doubao_deepseek_flash_fast_brain_declares_vision(self) -> None:
+        cfg = companion_client._build_fast_request_config("doubao", "deepseek-v4-1-flash-261214")
+        self.assertTrue(cfg["supports_images"])
+        legacy = companion_client._build_fast_request_config("doubao", "ep-1234")
+        self.assertFalse(legacy["supports_images"])
+
+        deep_cfg = {
+            "provider": "doubao",
+            "model": "deepseek-v4-1-flash-261214",
+            "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+            "supports_images": False,
+            "thinking": True,
+            "reasoning_effort": "high",
+        }
+        with patch("core.library_ai_settings.saved_key_status", return_value={"doubao": {"configured": True}}):
+            fast_cfg, _label = companion_client._resolve_fast_config({"fast_mode": "auto"}, deep_cfg)
+        self.assertIsNotNone(fast_cfg)
+        assert fast_cfg is not None
+        self.assertTrue(fast_cfg["supports_images"])
+
     def test_issue100_fast_fallback_reason_reports_silent_fallback_cause(self) -> None:
         self.assertEqual(companion_client.compute_fast_fallback_reason({"fast_mode": "auto"}, {}), "mode_auto")
         self.assertEqual(

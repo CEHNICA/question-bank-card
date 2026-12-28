@@ -1,5 +1,6 @@
 """Dedicated intake engine/model choice. No network and no real keys."""
 
+import json
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -111,6 +112,22 @@ class IntakeAgentSettingsTests(SimpleTestCase):
         self.assertEqual(changed["base_url"], "https://relay2.example.com/v1")
         self.assertFalse(changed["verified"])
         self.assertFalse(changed["ready"])
+
+    def test_doubao_deepseek_v41_flash_declares_image_input(self):
+        self.keys["doubao"] = {"configured": True, "count": 1}
+        config = settings.save({"provider": "doubao", "model": "deepseek-v4-1-flash-261214"})
+        self.assertTrue(config["supports_images"])
+
+        legacy = settings.save({"provider": "doubao", "model": "ep-20260101-text"})
+        self.assertFalse(legacy["supports_images"])
+
+        # 旧版本保存的 supports_images=false 在读取时自动按模型能力纠正
+        settings.save({"provider": "doubao", "model": "deepseek-v4-1-flash-261214"})
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["supports_images"] = False
+        self.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        loaded = settings.load()
+        self.assertTrue(loaded["supports_images"])
 
     def test_relay_probe_actually_uses_the_saved_base_url(self):
         self.keys["custom"] = {"configured": True, "count": 1}

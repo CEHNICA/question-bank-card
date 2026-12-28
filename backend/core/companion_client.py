@@ -671,6 +671,7 @@ def _build_fast_request_config(
     defaults = provider_catalog.ANSWER_DEFAULTS[provider]
     resolved_base = (base_url or str(defaults["base_url"])).rstrip("/")
     can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
+    can_see = provider_catalog.model_supports_images(provider, model, can_see)
     if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
         can_see = False
     # NOTE: 仅 MiniMax M3.1 强制开启低思考；DeepSeek-Flash 在快脑下实测关闭思考后 ~1.5s 秒回，
