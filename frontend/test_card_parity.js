@@ -342,6 +342,16 @@ test("白板题卡无框化、防双图重影、左上角锚定与题图比例�
     }],
   });
   assert.equal(rowBuilt.independentFigures, true);
+  assert.ok(rowBuilt.card.querySelector(".qb-card-badge"), "默认题卡仍保留题号徽章");
+  assert.ok(rowBuilt.card.querySelector(".qb-card-type-badge"), "默认题卡仍保留题型徽章");
+  const cleanBuilt = QBCard.buildDom(q, { document: doc, widthPx: 720, showBadges: false });
+  assert.equal(cleanBuilt.card.querySelector(".qb-card-badge"), null, "白板题卡不再渲染重复题号徽章");
+  assert.equal(cleanBuilt.card.querySelector(".qb-card-type-badge"), null, "白板题卡不再渲染题型徽章");
+  assert.equal(cleanBuilt.card.querySelector(".qb-card-head"), null, "无来源时白板题卡不保留空表头");
+  const cleanWithSource = QBCard.buildDom({ ...q, source_filename: "高中数学思想方法导引" }, { document: doc, widthPx: 720, showBadges: false });
+  assert.equal(cleanWithSource.card.querySelector(".qb-card-badge"), null);
+  assert.equal(cleanWithSource.card.querySelector(".qb-card-type-badge"), null);
+  assert.equal(cleanWithSource.card.querySelector(".qb-card-source").textContent, "高中数学思想方法导引", "题卡来源仍应保留");
   assert.ok(rowBuilt.card.querySelector(".qb-card-body").className.includes("is-row"), "独立配图应与题干左右协调排布");
   const anchor = rowBuilt.card.querySelector(".qb-fig-anchor");
   assert.ok(anchor, "应生成独立配图锚点");
