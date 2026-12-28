@@ -96,3 +96,20 @@ test('所有前端 HTML 页面引用的本地静态资源均已在 urls.py 注�
   const missingFiles = frontendPaths.filter((p) => !fs.existsSync(path.join(frontDir, p)));
   assert.deepEqual(missingFiles, [], 'urls.py 的 _frontend 注册了磁盘上不存在的文件：' + missingFiles.join('、'));
 });
+
+test('几何工具坞为单行紧凑结构并带一键召唤坐标系入口', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ui = fs.readFileSync(path.join(__dirname, 'whiteboard', 'whiteboard-geo-ui.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'whiteboard', 'whiteboard.css'), 'utf8');
+  assert.match(ui, /data-geo-action.*axes|dataset\.geoAction = 'axes'/s, '几何工具坞须有坐标系按钮');
+  assert.ok(ui.includes("axesBtn.textContent = '坐标系'"), '坐标系按钮文案');
+  assert.ok(ui.includes('summonAxes,') , '控制器须暴露 summonAxes');
+  assert.ok(ui.includes('getAxesSafeBounds') && ui.includes('getViewportCanvasBounds'), '坐标系须按安全可见区域铺开');
+  assert.ok(ui.includes('computeAxesDragUpdate') && ui.includes('axesFrame'), '坐标系拖拽走引擎纯函数');
+  assert.ok(ui.includes('buildAxesLabelSpecs') && ui.includes('node.id}#'), '坐标系标签键须带 #key 区分多个文字组件');
+  const toolsBlock = css.match(/\.wb-geo-tools\s*\{[^}]*\}/);
+  assert.ok(toolsBlock && !/flex-wrap:\s*wrap/.test(toolsBlock[0]), '工具按钮须单行排列，不再折成三行大浮层');
+  assert.match(css, /\.wb-geo-dock\s*\{[^}]*height:\s*38px/s, '单行工具坞高度收紧到 38px');
+  assert.match(css, /\.wb-geo-bar\s*\{[^}]*top:\s*60px/s, '工具坞位于顶部胶囊正下方');
+});

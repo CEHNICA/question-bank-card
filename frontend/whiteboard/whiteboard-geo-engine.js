@@ -131,6 +131,7 @@
     'free', 'midpoint', 'on-segment', 'on-circle', 'intersect', 'foot',
     'seg', 'line', 'perp-line', 'parallel-line', 'perp-bisector', 'angle-bisector', 'tangent-line',
     'circle-2', 'circumcircle',
+    'axes',
   ]);
   const POINT_OPS = new Set(['free', 'midpoint', 'on-segment', 'on-circle', 'intersect', 'foot']);
   const LINE_OPS = new Set(['seg', 'line', 'perp-line', 'parallel-line', 'perp-bisector', 'angle-bisector', 'tangent-line']);
@@ -191,11 +192,50 @@
     if (POINT_OPS.has(op)) return 'point';
     if (LINE_OPS.has(op)) return 'line';
     if (CIRCLE_OPS.has(op)) return 'circle';
+    if (op === 'axes') return 'axes';
     return null;
   }
 
   function isDraggablePointNode(node) {
-    return Boolean(node && (node.op === 'free' || node.op === 'on-segment' || node.op === 'on-circle'));
+    return Boolean(node && (node.op === 'free' || node.op === 'on-segment' || node.op === 'on-circle' || node.op === 'axes'));
+  }
+
+  // 坐标系的局部基：e1 为 x 轴正方向，e2 为 y 轴正方向（画布 y 向下，所以 e2 在屏幕上是“向上”）。
+  // 画布坐标系的单位长度 unit 也随视图缩放保存，拖动单位点时 unit 与 angle 一起更新。
+  function axesFrame(val) {
+    if (!val || val.kind !== 'axes' || !isFiniteNum(val.ox) || !isFiniteNum(val.oy) || !isFiniteNum(val.unit)) return null;
+    if (!(val.unit > 0)) return null;
+    const angle = isFiniteNum(val.angle) ? val.angle : 0;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const e1 = { x: c, y: s };
+    const e2 = { x: s, y: -c };
+    return {
+      origin: { x: val.ox, y: val.oy },
+      e1,
+      e2,
+      unit: val.unit,
+      angle,
+      unitPoint: { x: val.ox + e1.x * val.unit, y: val.oy + e1.y * val.unit },
+    };
+  }
+
+  // 拖动坐标系手柄：origin 平移（更新 x/y）；unit 缩放并旋转（更新 unit/angle）
+  function computeAxesDragUpdate(axesValue, handle, targetPt, minUnit = 8) {
+    if (!axesValue || axesValue.kind !== 'axes') return null;
+    if (!targetPt || !isFiniteNum(targetPt.x) || !isFiniteNum(targetPt.y)) return null;
+    if (handle === 'origin') return { x: targetPt.x, y: targetPt.y };
+    if (handle === 'unit') {
+      const dx = targetPt.x - axesValue.ox;
+      const dy = targetPt.y - axesValue.oy;
+      const len = Math.hypot(dx, dy);
+      if (!isFiniteNum(len) || len < 1e-6) return null;
+      return {
+        unit: Math.max(Number.isFinite(minUnit) ? minUnit : 8, len),
+        angle: Math.atan2(dy, dx),
+      };
+    }
+    return null;
   }
 
   function clamp(v, lo, hi) {
@@ -459,6 +499,16 @@
     const op = node.op;
     if (op === 'free') {
       return isFiniteNum(node.x) && isFiniteNum(node.y) ? { kind: 'point', x: node.x, y: node.y } : null;
+    }
+    if (op === 'axes') {
+      if (!isFiniteNum(node.x) || !isFiniteNum(node.y) || !isFiniteNum(node.unit) || !(node.unit > 0)) return null;
+      return {
+        kind: 'axes',
+        ox: node.x,
+        oy: node.y,
+        unit: node.unit,
+        angle: isFiniteNum(node.angle) ? node.angle : 0,
+      };
     }
     if (op === 'midpoint') {
       const a = parentVals[0], b = parentVals[1];
@@ -871,6 +921,8 @@
     if (isFiniteNum(node.y)) out.y = Math.round(node.y * 1000) / 1000;
     if (isFiniteNum(node.t)) out.t = Math.round(node.t * 1000000) / 1000000;
     if (isFiniteNum(node.theta)) out.theta = Math.round(node.theta * 1000000) / 1000000;
+    if (isFiniteNum(node.unit)) out.unit = Math.round(node.unit * 1000) / 1000;
+    if (isFiniteNum(node.angle)) out.angle = Math.round(node.angle * 1000000) / 1000000;
     if (node.branch === 1) out.branch = 1;
     if (typeof node.dashed === 'boolean') out.dashed = node.dashed;
     if (typeof node.label === 'string' && node.label) out.label = node.label.replace(/[<>&"'`]/g, '').slice(0, 8);
@@ -888,12 +940,19 @@
     const parents = Array.isArray(raw.parents)
       ? raw.parents.filter((p) => typeof p === 'string' && p.length <= 80).slice(0, 8)
       : [];
-    if (nodeOutputType(raw.op) && raw.op !== 'free' && parents.length === 0) return null;
+    if (nodeOutputType(raw.op) && raw.op !== 'free' && raw.op !== 'axes' && parents.length === 0) return null;
     if (raw.op === 'free' && (!isFiniteNum(raw.x) || !isFiniteNum(raw.y))) return null;
+    if (raw.op === 'axes') {
+      if (!isFiniteNum(raw.x) || !isFiniteNum(raw.y) || !isFiniteNum(raw.unit) || !(raw.unit > 0) || raw.unit > 1e7) return null;
+    }
     const node = { id: raw.id, op: raw.op, parents };
     if (isFiniteNum(raw.x) && isFiniteNum(raw.y)) { node.x = raw.x; node.y = raw.y; }
     if (isFiniteNum(raw.t)) node.t = raw.t;
     if (isFiniteNum(raw.theta)) node.theta = raw.theta;
+    if (raw.op === 'axes') {
+      node.unit = raw.unit;
+      node.angle = isFiniteNum(raw.angle) ? raw.angle : 0;
+    }
     if (raw.branch === 1) node.branch = 1;
     if (typeof raw.dashed === 'boolean') node.dashed = raw.dashed;
     if (typeof raw.label === 'string' && raw.label) {
@@ -924,6 +983,8 @@
     evaluateGeoGraph,
     filterSolvableCommitNodes,
     computeDraggedNodeUpdate,
+    axesFrame,
+    computeAxesDragUpdate,
     collectUsedLabels,
     nextAvailableLabel,
     computeLabelDirection,
