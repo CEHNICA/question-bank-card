@@ -406,6 +406,7 @@ class WhiteboardTests(TestCase):
         ):
             geo_resp = self.client.get(geo_path)
             self.assertEqual(geo_resp.status_code, 200, geo_path)
+            self.assertIn("application/javascript", geo_resp.headers.get("Content-Type", ""), geo_path)
             geo_bytes = (
                 b"".join(geo_resp.streaming_content) if getattr(geo_resp, "streaming", False) else geo_resp.content
             )
@@ -425,6 +426,49 @@ class WhiteboardTests(TestCase):
 
         bad_resp = self.client.get("/vendor/js-draw/../../secret.txt")
         self.assertEqual(bad_resp.status_code, 404)
+
+    def test_whiteboard_page_every_referenced_asset_is_served(self) -> None:
+        """白板页实际输出的每一个本地静态资源都必须 200 且 Content-Type 正确。
+
+        3.10.7 的 404 根因是 HTML 引用了静态文件而 urls.py 漏登记；这里不再只抽查少量文件名，
+        而是解析页面 HTML 逐条请求——新增白板脚本/样式若漏注册路由，会在这里直接失败。
+        """
+        import re
+        from urllib.parse import urlsplit
+
+        html = self.client.get("/whiteboard").content.decode("utf-8")
+        refs = re.findall(r"""(?:src|href)\s*=\s*["'](/[^"']+)["']""", html)
+        asset_suffixes = {"js", "css", "ico", "png", "svg", "woff", "woff2", "ttf"}
+        failures: list[str] = []
+        checked = 0
+        for ref in refs:
+            path = urlsplit(ref).path
+            if path.startswith(("//", "/api/")):
+                continue
+            last_segment = path.rsplit("/", 1)[-1]
+            suffix = last_segment.rsplit(".", 1)[-1].lower() if "." in last_segment else ""
+            if suffix not in asset_suffixes:
+                continue
+            checked += 1
+            response = self.client.get(path)
+            body = b""
+            if response.status_code == 200:
+                body = (
+                    b"".join(response.streaming_content) if getattr(response, "streaming", False) else response.content
+                )
+            content_type = response.headers.get("Content-Type", "")
+            if hasattr(response, "close"):
+                response.close()
+            if response.status_code != 200:
+                failures.append(f"{ref} → {response.status_code}")
+                continue
+            expected_type = {"js": "javascript", "css": "text/css"}.get(suffix, "")
+            if expected_type and expected_type not in content_type:
+                failures.append(f"{ref} Content-Type={content_type}")
+            elif not body.strip():
+                failures.append(f"{ref} 内容为空")
+        self.assertGreaterEqual(checked, 20, f"白板页应引用至少 20 个本地静态资源（实际 {checked} 个）")
+        self.assertEqual(failures, [], "白板页引用的资源取不到或类型不对：" + "、".join(failures))
 
     def test_board_crud_svg_sanitization_and_anti_spoiler_payload(self) -> None:
         blocked = self.client.post(

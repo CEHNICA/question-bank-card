@@ -453,7 +453,18 @@
       const eng = E();
       const jd = JD();
       const ed = getEditor();
-      if (!commitNodes?.length || !jd || !ed) return;
+      if (!commitNodes?.length || !jd || !ed) return [];
+
+      // 当前几何条件下不可解的节点（两曲线不相交、圆内点作切线、共线三点外接圆等）不进模型也不进存档，
+      // 否则会留下没有可见组件、在画布上点不到也删不掉的悬空节点；整次构造作废时给出明确提示。
+      const solvable = eng.filterSolvableCommitNodes
+        ? eng.filterSolvableCommitNodes(commitNodes, Array.from(model.nodes.values()), model.values)
+        : commitNodes;
+      if (!solvable.length) {
+        const toolLabel = findToolDef(model.subTool)?.label || '几何构造';
+        notify(`当前几何条件无法生成「${toolLabel}」（如两曲线不相交、点在圆内或三点共线），未创建对象`, 'info', 2600);
+        return [];
+      }
 
       // 分配正式唯一 id，映射所有临时 id（t0、t1、t-result）
       const mapId = new Map();
@@ -464,10 +475,10 @@
         existingIds.add(id);
         return id;
       };
-      for (const n of commitNodes) mapId.set(n.id, makeUniqueId());
+      for (const n of solvable) mapId.set(n.id, makeUniqueId());
 
       const labelSet = eng.collectUsedLabels(Array.from(model.nodes.values()));
-      const finalNodes = commitNodes.map((raw) => {
+      const finalNodes = solvable.map((raw) => {
         const n = { ...raw, parents: (raw.parents || []).map((pid) => mapId.get(pid) || pid) };
         n.id = mapId.get(raw.id);
         if (n.label) {
@@ -567,9 +578,11 @@
     function finishPointDrag(cancelled) {
       const d = model.drag;
       const ed = getEditor();
-      if (!d || !ed) return;
+      if (!d) return;
       model.drag = null;
+      model.pointerDownForClick = null;
       model.values = d.origValues;
+      if (!ed) return;
 
       if (cancelled || !d.moved || !d.previewComps) {
         // 恢复原始组件（不进入历史栈）
@@ -619,8 +632,13 @@
         return;
       }
       if (next.commitNodes) {
-        commitConstructedNodes(next.commitNodes);
+        const committed = commitConstructedNodes(next.commitNodes);
         model.session = E().createToolSession(model.subTool);
+        if (!committed.length) {
+          setHint('本次构造未生成对象（几何条件不满足），请换个位置再试；按 Esc 可取消');
+          drawOverlay();
+          return;
+        }
       }
       setHint(next.hint);
       drawOverlay();
@@ -684,7 +702,11 @@
     }
 
     function handleGeoPointerDown(evt) {
-      if (model.drag) return;
+      if (model.drag) {
+        // 上一次拖拽没收到 pointerup（拖出窗口、窗口失焦、指针被系统回收）：先安全取消残留拖拽，再响应本次点击
+        finishPointDrag(true);
+        drawOverlay();
+      }
       const canvasPt = clientToCanvas(evt.clientX, evt.clientY);
       if (!canvasPt) return;
       model.hoverPt = canvasPt;
@@ -706,7 +728,8 @@
       const stepIdx = model.session.picks.length;
       const expected = slots[stepIdx]?.type || 'point';
       let hit = hitTestAt(canvasPt);
-      if (expected === 'line' || expected === 'circle') {
+      if (expected === 'line' || expected === 'circle' || expected === 'curve') {
+        // 交点等曲线的槽位也优先拾取曲线：点恰好压在已有字母点/端点旁时，不应被点抢走命中
         const curveHit = findCurveHitEvenOverPoint(canvasPt, expected);
         if (curveHit) hit = curveHit;
       }
@@ -1028,6 +1051,15 @@
       window.addEventListener('pointermove', model.onWinPointerMove, true);
       window.addEventListener('pointerup', model.onWinPointerUp, true);
       window.addEventListener('pointercancel', model.onWinPointerUp, true);
+      model.onWindowBlur = () => {
+        if (!isGeoActive()) return;
+        model.pointerDownForClick = null;
+        model.hoverNodeId = null;
+        model.hoverPt = null;
+        if (model.drag) finishPointDrag(true);
+        drawOverlay();
+      };
+      window.addEventListener('blur', model.onWindowBlur);
 
       model.mounted = true;
       bindEditorIfNeeded();
@@ -1291,6 +1323,8 @@
       onToolChanged,
       setSubTool,
       syncFromCanvas: () => {
+        // 宿主 DOM 重建（如换板清空 canvasHost）后，把叠加层与工具条重新挂回新宿主
+        if (model.mounted) ensureMounted();
         bindEditorIfNeeded();
         if (model.session?.picks?.length) model.session = E().createToolSession(model.subTool);
         syncFromCanvasSafe();
@@ -1334,6 +1368,7 @@
           window.removeEventListener('pointerup', model.onWinPointerUp, true);
           window.removeEventListener('pointercancel', model.onWinPointerUp, true);
         }
+        if (model.onWindowBlur) window.removeEventListener('blur', model.onWindowBlur);
         if (model.barEl) model.barEl.remove();
         if (model.overlayCanvas) model.overlayCanvas.remove();
         model.mounted = false;

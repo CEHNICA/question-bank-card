@@ -7,7 +7,8 @@
 
 - **热修：补注册 `whiteboard-geo-engine.js` 与 `whiteboard-geo-ui.js` 后端路由（修复 3.10.7 点击「几何画板」无反应）**：
   - `backend/qb_server/urls.py` 显式补注册两个几何脚本路由（`application/javascript; charset=utf-8`）。3.10.7 中 HTML 已引用两脚本，但真实 Django 服务返回 404（此前验证脚本用自带静态服务器读目录绕过了 `urls.py`，故未暴露）。
-  - 防回归双门禁：`backend/core/test_whiteboard.py` 断言两路由 200 且含 `WhiteboardGeoEngine` / `WhiteboardGeoUI`；`frontend/test_whiteboard_geo_integration.js` 断言 `index.html` 所有非 `/vendor/` 本地 JS/CSS 均在 `urls.py` 有显式 `path(...)` 注册。
+  - 防回归双门禁加固：`backend/core/test_whiteboard.py` 除断言两 geo 路由 200 且含 `WhiteboardGeoEngine` / `WhiteboardGeoUI`、校验 `Content-Type` 外，新增按 `/whiteboard` 页面实际输出逐个请求全部本地静态资源的遍历测试（200、JS/CSS 类型正确、内容非空）；`frontend/test_whiteboard_geo_integration.js` 改为精确解析 `urls.py` 的 `path(...)` 路由字面量，遍历全部前端 HTML 页面核对本地资源引用（兼容单/双引号），并检查 `_frontend(...)` 注册的磁盘文件存在。
+  - 复评几何画板顺带修复：新增 `filterSolvableCommitNodes`，两曲线不相交、圆内点作切线、共线三点作外接圆等不可解构造不再把悬空节点写进模型与存档；退化兜底缓存增加输出类型校验；`parseGeoNode` 标签清洗与序列化对称；拖点遇到窗口失焦/指针丢失时自动取消残留拖拽并可自愈；交点工具在点压线旁时优先拾取曲线。
   - 同步将 `APP_VERSION` 升至 `3.10.8`，补充发版说明与更新记录。
 
 ## 3.10.7

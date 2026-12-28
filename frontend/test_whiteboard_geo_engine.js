@@ -264,3 +264,58 @@ test('computeLabelDirection 返回单位方向', () => {
   near(Math.hypot(d.x, d.y), 1, 1e-8);
   assert.ok(d.x < 0, 'AB 在 A 的右侧时标签偏左');
 });
+
+test('不可解构造不提交悬空节点：相离圆交点、圆内点切线、共线外接圆被过滤', () => {
+  const existingNodes = [
+    { id: 'O1', op: 'free', parents: [], x: 0, y: 0 },
+    { id: 'R1', op: 'free', parents: [], x: 50, y: 0 },
+    { id: 'c1', op: 'circle-2', parents: ['O1', 'R1'] },
+    { id: 'O2', op: 'free', parents: [], x: 300, y: 0 },
+    { id: 'R2', op: 'free', parents: [], x: 350, y: 0 },
+    { id: 'c2', op: 'circle-2', parents: ['O2', 'R2'] },
+  ];
+  const ev = E.evaluateGeoGraph(existingNodes);
+  const s1 = E.advanceGeoTool(E.createToolSession('intersect'), { type: 'curve', curveType: 'circle', id: 'c1' }, { x: 150, y: 0 }, { existingNodes, existingValues: ev.values });
+  const s2 = E.advanceGeoTool(s1.session, { type: 'curve', curveType: 'circle', id: 'c2' }, { x: 160, y: 0 }, { existingNodes, existingValues: ev.values });
+  assert.ok(s2.commitNodes?.length, '引擎状态机仍步进到提交');
+  assert.deepEqual(E.filterSolvableCommitNodes(s2.commitNodes, existingNodes, ev.values), [], '相离两圆不应提交交点');
+
+  // 圆内点作切线：无切点，不应提交悬空切线节点
+  const tgNodes = existingNodes.slice(0, 3).concat([{ id: 'P', op: 'free', parents: [], x: 10, y: 0 }]);
+  const tev = E.evaluateGeoGraph(tgNodes);
+  const t1 = E.advanceGeoTool(E.createToolSession('tangent-line'), { type: 'point', id: 'P' }, { x: 10, y: 0 }, { existingNodes: tgNodes, existingValues: tev.values });
+  const t2 = E.advanceGeoTool(t1.session, { type: 'curve', curveType: 'circle', id: 'c1' }, { x: 50, y: 0 }, { existingNodes: tgNodes, existingValues: tev.values });
+  assert.deepEqual(E.filterSolvableCommitNodes(t2.commitNodes, tgNodes, tev.values), [], '圆内点不应提交切线');
+
+  // 共线三点外接圆：临时自由点连同结果一起作废
+  const col = E.advanceGeoTool(E.createToolSession('circumcircle'), { type: 'empty' }, { x: 0, y: 0 }, {});
+  const col2 = E.advanceGeoTool(col.session, { type: 'empty' }, { x: 50, y: 50 }, {});
+  const col3 = E.advanceGeoTool(col2.session, { type: 'empty' }, { x: 100, y: 100 }, {});
+  assert.ok(col3.commitNodes.length >= 2);
+  assert.deepEqual(E.filterSolvableCommitNodes(col3.commitNodes, [], {}), []);
+
+  // 正常构造保留：线段两点空白点击 → 两个临时自由点 + 线段
+  const ok = E.advanceGeoTool(E.createToolSession('seg'), { type: 'empty' }, { x: 0, y: 0 }, {});
+  const ok2 = E.advanceGeoTool(ok.session, { type: 'empty' }, { x: 100, y: 0 }, {});
+  assert.equal(E.filterSolvableCommitNodes(ok2.commitNodes, [], {}).length, 3);
+  // 描点工具本就只提交一个自由点，不能被当作“孤儿临时点”过滤掉
+  const pt = E.advanceGeoTool(E.createToolSession('point'), { type: 'empty' }, { x: 5, y: 5 }, {});
+  assert.equal(E.filterSolvableCommitNodes(pt.commitNodes, [], {}).length, 1);
+});
+
+test('退化兜底缓存只在类型匹配时沿用；反序列化标签与序列化对称清洗', () => {
+  const nodes = [
+    { id: 'a', op: 'free', parents: [], x: 0, y: 0 },
+    { id: 'L', op: 'seg', parents: ['a', 'gone'] },
+  ];
+  const wrong = E.evaluateGeoGraph(nodes, { L: { kind: 'point', x: 9, y: 9 } });
+  assert.equal(wrong.values.L, undefined, '类型不匹配的缓存不能被当作线段值复用');
+  assert.ok(wrong.errors.L);
+  const right = E.evaluateGeoGraph(nodes, { L: { kind: 'segment', isSegment: true } });
+  assert.equal(right.values.L?.kind, 'segment', '类型匹配的缓存仍沿用（退化帧保持上一位置）');
+
+  const parsed = E.parseGeoNode(JSON.stringify({ id: 'p', op: 'free', parents: [], x: 1, y: 2, label: 'A<&>"\'`B' }));
+  assert.equal(parsed.label, 'AB');
+  const round = E.parseGeoNode(E.serializeGeoNode({ id: 'p2', op: 'free', parents: [], x: 1, y: 2, label: 'A<&>"\'`B' }));
+  assert.equal(round.label, 'AB');
+});

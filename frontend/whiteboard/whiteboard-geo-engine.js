@@ -571,11 +571,21 @@
 
     const values = {};
     const errors = {};
+    // 退化兜底只在缓存值与节点当前输出类型一致时沿用，避免撤销/删母对象后下游拿到错类型值
+    const cachedFor = (node, id) => {
+      const cached = previousValues && previousValues[id];
+      if (!cached) return null;
+      const expectedKind = nodeOutputType(node.op);
+      if (expectedKind === 'line' && cached.kind !== 'segment' && cached.kind !== 'line') return null;
+      if (expectedKind && expectedKind !== 'line' && cached.kind !== expectedKind) return null;
+      return cached;
+    };
     for (const id of order) {
       const node = byId.get(id);
       const parents = Array.isArray(node.parents) ? node.parents : [];
       if (parents.some((pid) => !byId.has(pid) || errors[pid])) {
-        if (previousValues && previousValues[id]) values[id] = previousValues[id];
+        const cached = cachedFor(node, id);
+        if (cached) values[id] = cached;
         errors[id] = '缺少母对象或母对象当前不可解';
         continue;
       }
@@ -588,23 +598,55 @@
       }
       if (val) {
         values[id] = val;
-      } else if (previousValues && previousValues[id]) {
-        // 退化帧（如两线暂时平行）：保持上一个有效解，不让图形突然消失或飞到 NaN
-        values[id] = previousValues[id];
-        errors[id] = '当前处于退化位置，暂保持上一位置';
       } else {
-        errors[id] = '几何位置退化，无法构造';
+        const cached = cachedFor(node, id);
+        if (cached) {
+          // 退化帧（如两线暂时平行）：保持上一个有效解，不让图形突然消失或飞到 NaN
+          values[id] = cached;
+          errors[id] = '当前处于退化位置，暂保持上一位置';
+        } else {
+          errors[id] = '几何位置退化，无法构造';
+        }
       }
     }
 
     for (const id of byId.keys()) {
       if (values[id] || errors[id]) continue;
+      const node = byId.get(id);
       if (cycleNodes.has(id)) errors[id] = '构造存在循环依赖';
       else errors[id] = '存在无效或循环依赖';
-      if (previousValues && previousValues[id]) values[id] = previousValues[id];
+      const cached = node ? cachedFor(node, id) : null;
+      if (cached) values[id] = cached;
     }
 
     return { values, order, errors, cycleNodes: Array.from(cycleNodes) };
+  }
+
+  /**
+   * 过滤本次构造中在当前几何条件下不可解的悬空节点（例如两条相离曲线的交点、圆内点的切线、共线三点的外接圆）：
+   * 这些节点没有可见组件，若写进模型与存档就会变成点不到、删不掉的“幽灵节点”。
+   * 结果节点无解时整次构造作废（连带丢弃本次为构造创建的临时自由点）；结果有解时只保留结果与其父链引用到的临时节点。
+   */
+  function filterSolvableCommitNodes(commitNodes, existingNodes, existingValues) {
+    if (!Array.isArray(commitNodes) || !commitNodes.length) return [];
+    const existing = Array.isArray(existingNodes) ? existingNodes : existingNodes ? Object.values(existingNodes) : [];
+    const probe = existing.concat(
+      commitNodes.map((n) => ({ ...n, parents: Array.isArray(n.parents) ? n.parents.slice() : [] })),
+    );
+    const res = evaluateGeoGraph(probe, existingValues || null);
+    let kept = commitNodes.filter((n) => Boolean(res.values[n.id]));
+    if (commitNodes.some((n) => n.id === 't-result')) {
+      const keptIds = new Set(kept.map((n) => n.id));
+      if (!keptIds.has('t-result')) return [];
+      const referenced = new Set();
+      for (const n of kept) {
+        for (const p of n.parents || []) {
+          if (keptIds.has(p)) referenced.add(p);
+        }
+      }
+      kept = kept.filter((n) => n.id === 't-result' || referenced.has(n.id));
+    }
+    return kept;
   }
 
   // 拖动点时计算该节点需要更新的字段（纯函数）
@@ -854,7 +896,11 @@
     if (isFiniteNum(raw.theta)) node.theta = raw.theta;
     if (raw.branch === 1) node.branch = 1;
     if (typeof raw.dashed === 'boolean') node.dashed = raw.dashed;
-    if (typeof raw.label === 'string' && raw.label) node.label = raw.label.slice(0, 8);
+    if (typeof raw.label === 'string' && raw.label) {
+      // 与 serializeGeoNode 对称清洗标签特殊字符，避免旧档/恶意存档把尖括号等带进标签
+      const cleanLabel = raw.label.replace(/[<>&"'`]/g, '').slice(0, 8);
+      if (cleanLabel) node.label = cleanLabel;
+    }
     if (raw.showLabel === false) node.showLabel = false;
     return node;
   }
@@ -876,6 +922,7 @@
     segmentParamAtPoint,
     projectPointOntoLine,
     evaluateGeoGraph,
+    filterSolvableCommitNodes,
     computeDraggedNodeUpdate,
     collectUsedLabels,
     nextAvailableLabel,
