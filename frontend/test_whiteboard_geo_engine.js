@@ -319,3 +319,52 @@ test('退化兜底缓存只在类型匹配时沿用；反序列化标签与序�
   const round = E.parseGeoNode(E.serializeGeoNode({ id: 'p2', op: 'free', parents: [], x: 1, y: 2, label: 'A<&>"\'`B' }));
   assert.equal(round.label, 'AB');
 });
+
+test('坐标系节点：求值、基向量、拖动手柄与序列化往返', () => {
+  const nodes = baseTriangle().concat([
+    { id: 'ax', op: 'axes', parents: [], x: 150, y: 120, unit: 40, angle: 0, showLabel: true },
+  ]);
+  const { values, errors } = E.evaluateGeoGraph(nodes);
+  assert.deepEqual(errors, {});
+  const ax = values.ax;
+  assert.equal(ax.kind, 'axes');
+  near(ax.ox, 150); near(ax.oy, 120); near(ax.unit, 40); near(ax.angle, 0);
+
+  const fr = E.axesFrame(ax);
+  near(fr.e1.x, 1); near(fr.e1.y, 0);
+  near(fr.e2.x, 0); near(fr.e2.y, -1); // 画布 y 向下：y 轴正方向朝上
+  nearPt(fr.unitPoint, 190, 120);
+
+  // 拖原点：只平移，单位与角度不变
+  const moved = E.computeAxesDragUpdate(ax, 'origin', { x: 200, y: 180 });
+  assert.deepEqual(moved, { x: 200, y: 180 });
+  const afterMove = E.evaluateGeoGraph(nodes.map((n) => (n.id === 'ax' ? { ...n, ...moved } : n))).values.ax;
+  near(afterMove.ox, 200); near(afterMove.oy, 180); near(afterMove.unit, 40);
+
+  // 拖单位点：绕原点缩放 + 旋转
+  const rotated = E.computeAxesDragUpdate(ax, 'unit', { x: 150, y: 20 });
+  near(rotated.unit, 100, 1e-8);
+  near(rotated.angle, -Math.PI / 2, 1e-8);
+  const frRot = E.axesFrame({ kind: 'axes', ox: 150, oy: 120, unit: rotated.unit, angle: rotated.angle });
+  near(frRot.e1.x, 0, 1e-8); near(frRot.e1.y, -1, 1e-8);
+  near(frRot.e2.x, -1, 1e-8); near(frRot.e2.y, 0, 1e-8);
+
+  // 最小单位长度兜底，避免缩到不可见
+  const tiny = E.computeAxesDragUpdate(ax, 'unit', { x: 150.5, y: 120 }, 12);
+  near(tiny.unit, 12);
+  assert.equal(E.computeAxesDragUpdate(ax, 'bogus', { x: 0, y: 0 }), null);
+  assert.equal(E.axesFrame({ kind: 'axes', ox: 0, oy: 0, unit: 0, angle: 0 }), null);
+
+  // 序列化往返保留坐标系字段
+  const raw = E.serializeGeoNode(nodes[nodes.length - 1]);
+  const back = E.parseGeoNode(raw);
+  assert.equal(back.op, 'axes');
+  near(back.x, 150); near(back.y, 120); near(back.unit, 40); near(back.angle, 0);
+  assert.equal(back.showLabel, undefined); // showLabel: true 是默认值不落盘
+  const rawHidden = E.serializeGeoNode({ id: 'ax2', op: 'axes', parents: [], x: 1, y: 2, unit: 30, angle: -0.5, showLabel: false });
+  const backHidden = E.parseGeoNode(rawHidden);
+  near(backHidden.angle, -0.5); assert.equal(backHidden.showLabel, false);
+  assert.equal(E.parseGeoNode(JSON.stringify({ id: 'bad', op: 'axes', parents: [], x: 0, y: 0 })), null, '缺 unit 的坐标系节点不应被解析');
+  assert.equal(E.parseGeoNode(JSON.stringify({ id: 'bad2', op: 'axes', parents: [], x: 0, y: 0, unit: -5 })), null);
+  assert.equal(E.isDraggablePointNode({ id: 'ax', op: 'axes', parents: [] }), true);
+});

@@ -4569,7 +4569,7 @@ body {
 
 .wb-eq-label-raster-host { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; font-size: 15px; line-height: normal; }
 
-/* =========================== 原生几何画板工具条与叠加层 =========================== */
+/* =========================== 原生几何画板工具坞与叠加层 =========================== */
 .wb-geo-overlay {
   position: absolute;
   inset: 0;
@@ -4586,111 +4586,156 @@ body {
   cursor: crosshair !important;
 }
 
+/* 单行紧凑工具坞：沿用顶部暖灰磨砂胶囊的玻璃质感，只占一条细带，不再压住左上角标题 */
 .wb-geo-bar {
   position: absolute;
-  top: 64px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
   display: none;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  max-width: calc(100vw - 24px);
-  padding: 6px 10px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(22, 27, 34, 0.11);
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  gap: 6px;
+  max-width: calc(100vw - 20px);
   z-index: 26;
+  pointer-events: none;
   user-select: none;
   animation: wbPopIn 0.14s var(--wb-ease);
 }
 
-.wb-geo-brand {
+.wb-geo-dock {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 38px;
+  max-width: 100%;
+  padding: 0 5px;
+  border-radius: 13px;
+  background: var(--wb-glass);
+  backdrop-filter: blur(20px) saturate(1.25);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  border: 1px solid var(--wb-border);
+  box-shadow: var(--wb-shadow);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.wb-geo-dock::-webkit-scrollbar {
   display: none;
-  font-size: 11px;
-  font-weight: 700;
-  color: #0f766e;
 }
 
 .wb-geo-tools {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
+  gap: 2px;
+  flex: 0 0 auto;
 }
 
-.wb-geo-side {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.wb-geo-sep {
+  width: 1px;
+  height: 15px;
+  margin: 0 3px;
+  background: rgba(22, 27, 34, 0.09);
+  flex: 0 0 auto;
 }
 
 .wb-geo-btn {
-  border: 1px solid transparent;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
   background: transparent;
-  color: #1e293b;
+  color: var(--wb-ink-2);
+  font-family: inherit;
   font-size: 12px;
-  font-weight: 600;
-  line-height: 1.2;
-  padding: 5px 9px;
-  border-radius: 9px;
-  cursor: pointer;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .wb-geo-btn:hover {
-  background: rgba(15, 118, 110, 0.09);
-  color: #0f766e;
+  background: var(--wb-surface-soft);
+  color: var(--wb-ink);
 }
 
 .wb-geo-btn.is-active {
-  background: #0f766e;
-  color: #ffffff;
-  border-color: #0f766e;
-  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25);
+  background: #e7e5df;
+  color: var(--wb-ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(31, 41, 51, 0.14);
+}
+
+.wb-geo-btn-axes {
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.wb-geo-btn-axes:hover {
+  background: rgba(15, 118, 110, 0.1);
+  color: #0f766e;
 }
 
 .wb-geo-btn-minor {
-  color: #64748b;
-  font-weight: 500;
-  font-size: 11px;
-  padding: 2px 8px;
+  color: var(--wb-muted);
+  font-size: 11.5px;
+  padding: 0 7px;
+}
+
+.wb-geo-btn-minor.is-on {
+  color: var(--wb-ink-2);
 }
 
 .wb-geo-hint-row {
+  pointer-events: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  width: 100%;
-  padding: 0 3px;
+  gap: 3px 10px;
+  max-width: 100%;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(252, 252, 249, 0.86);
+  border: 1px solid rgba(31, 41, 51, 0.06);
+  box-shadow: 0 2px 8px rgba(22, 27, 34, 0.05);
   font-size: 11px;
-  color: #475569;
+  color: var(--wb-muted);
   line-height: 1.35;
+}
+
+.wb-geo-hint {
+  max-width: 60vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wb-geo-status {
   color: #0f766e;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 @media (max-width: 960px) {
   .wb-geo-bar {
     top: auto;
     bottom: 64px;
-    padding: 5px 7px;
-    border-radius: 14px;
+    gap: 4px;
+  }
+  .wb-geo-dock {
+    height: 36px;
+    padding: 0 4px;
   }
   .wb-geo-btn {
+    height: 26px;
     font-size: 11px;
-    padding: 4px 7px;
+    padding: 0 6px;
   }
   .wb-geo-hint-row {
     display: none;

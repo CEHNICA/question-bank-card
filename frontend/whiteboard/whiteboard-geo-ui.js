@@ -24,6 +24,8 @@
   const GEO_LABEL_ATTR = 'data-wb-geo-label';
   const LABEL_FONT = 'Cambria Math, Georgia, serif';
   const LABEL_FONT_PX = 15;
+  const AXES_INK = '#334155';
+  const AXES_HANDLE_INK = '#1d4ed8';
 
   function getSvgAttr(comp, key) {
     if (!comp || typeof comp.getLoadSaveData !== 'function') return '';
@@ -91,6 +93,8 @@
       statusEl: null,
       subButtons: new Map(),
       toggleLabelsBtn: null,
+      axesBtn: null,
+      hoverAxesHandle: null,
       boundDocumentKey: null,
       boundOverlayResize: null,
     };
@@ -160,10 +164,157 @@
       });
     }
 
-    function buildGeomComponent(jd, ed, node, val) {
+    // 视口可见范围（画布坐标）：坐标系按当前视野铺开、刻度贴着可见区域画
+    function getViewportCanvasBounds() {
+      const host = getCanvasHost();
+      const renderArea = host?.querySelector?.('.imageEditorRenderArea') || host;
+      if (!renderArea?.getBoundingClientRect) return null;
+      const rect = renderArea.getBoundingClientRect();
+      if (!(rect.width > 2 && rect.height > 2)) return null;
+      const tl = clientToCanvas(rect.left, rect.top);
+      const br = clientToCanvas(rect.right, rect.bottom);
+      if (!tl || !br) return null;
+      const b = {
+        minX: Math.min(tl.x, br.x),
+        maxX: Math.max(tl.x, br.x),
+        minY: Math.min(tl.y, br.y),
+        maxY: Math.max(tl.y, br.y),
+      };
+      if (![b.minX, b.maxX, b.minY, b.maxY].every(Number.isFinite)) return null;
+      return b;
+    }
+
+    // 坐标轴可用的“安全可见范围”：顶部让开几何工具坞 + 提示条，避免 y 轴箭头和字母被工具条盖住
+    function getAxesSafeBounds() {
+      const b = getViewportCanvasBounds();
+      if (!b) return null;
+      const bar = model.barEl;
+      const host = getCanvasHost();
+      const area = host?.querySelector?.('.imageEditorRenderArea') || host;
+      if (!bar || !area?.getBoundingClientRect) return b;
+      const br = bar.getBoundingClientRect();
+      const ar = area.getBoundingClientRect();
+      if (!(br.width > 0 && br.height > 0) || !(ar.height > 0)) return b;
+      if (br.bottom <= ar.top + ar.height * 0.45) {
+        const pt = clientToCanvas(ar.left, br.bottom + 10);
+        if (pt && Number.isFinite(pt.y) && pt.y > b.minY && pt.y < (b.minY + b.maxY) / 2) b.minY = pt.y;
+      }
+      return b;
+    }
+
+    function rayRectExit(origin, dir, rect) {
+      let t = Infinity;
+      if (dir.x > 1e-9) t = Math.min(t, (rect.maxX - origin.x) / dir.x);
+      else if (dir.x < -1e-9) t = Math.min(t, (rect.minX - origin.x) / dir.x);
+      if (dir.y > 1e-9) t = Math.min(t, (rect.maxY - origin.y) / dir.y);
+      else if (dir.y < -1e-9) t = Math.min(t, (rect.minY - origin.y) / dir.y);
+      return Number.isFinite(t) && t > 0 ? t : 0;
+    }
+
+    function axesExtent(frame, bounds, scale) {
+      const o = frame.origin;
+      const pad = 10 / scale;
+      if (bounds) {
+        const rect = { minX: bounds.minX + pad, maxX: bounds.maxX - pad, minY: bounds.minY + pad, maxY: bounds.maxY - pad };
+        if (o.x > rect.minX && o.x < rect.maxX && o.y > rect.minY && o.y < rect.maxY) {
+          return {
+            inside: true,
+            fwd: rayRectExit(o, frame.e1, rect),
+            back: rayRectExit(o, { x: -frame.e1.x, y: -frame.e1.y }, rect),
+            up: rayRectExit(o, frame.e2, rect),
+            down: rayRectExit(o, { x: -frame.e2.x, y: -frame.e2.y }, rect),
+          };
+        }
+      }
+      const fb = Math.max(120, 360 / scale);
+      return { inside: false, fwd: fb, back: fb, up: fb, down: fb };
+    }
+
+    function pushCircleSubpath(out, center, r, style) {
+      const pts = [];
+      for (let i = 0; i < 22; i += 1) {
+        const a = (Math.PI * 2 * i) / 22;
+        pts.push({ x: center.x + Math.cos(a) * r, y: center.y + Math.sin(a) * r });
+      }
+      pts.push({ x: pts[0].x, y: pts[0].y });
+      out.push({ points: pts, closed: false, ...style });
+    }
+
+    function buildAxesSubpaths(frame, bounds, scale) {
+      const ext = axesExtent(frame, bounds, scale);
+      const o = frame.origin;
+      const { e1, e2, unit } = frame;
+      const at = (a, b) => ({ x: o.x + e1.x * a + e2.x * b, y: o.y + e1.y * a + e2.y * b });
+      const xNeg = at(-ext.back, 0);
+      const xPos = at(ext.fwd, 0);
+      const yNeg = at(0, -ext.down);
+      const yPos = at(0, ext.up);
+      const out = [
+        { points: [xNeg, xPos], closed: false },
+        { points: [yNeg, yPos], closed: false },
+      ];
+      const pushHead = (tip, dir, len) => {
+        if (!(len > 1)) return;
+        const bx = tip.x - dir.x * len;
+        const by = tip.y - dir.y * len;
+        const half = len * 0.42;
+        out.push({
+          points: [
+            { x: bx - dir.y * half, y: by + dir.x * half },
+            { x: tip.x, y: tip.y },
+            { x: bx + dir.y * half, y: by - dir.x * half },
+          ],
+          closed: false,
+        });
+      };
+      const headLen = Math.min(9.5 / scale, Math.max(5 / scale, Math.min(ext.fwd, ext.up) * 0.06));
+      if (ext.fwd > 4 / scale) pushHead(xPos, e1, Math.min(headLen, ext.fwd * 0.4));
+      if (ext.up > 4 / scale) pushHead(yPos, e2, Math.min(headLen, ext.up * 0.4));
+
+      // 刻度：步长按屏幕像素自适应，避免缩小时刻度过密
+      const tick = 4.5 / scale;
+      const stepN = Math.max(1, Math.ceil(13 / scale / unit));
+      const tickMargin = headLen * 1.75 + tick * 0.6;
+      for (let n = stepN; n * unit <= ext.fwd - tickMargin; n += stepN) {
+        const t = n * unit;
+        out.push({ points: [at(t, -tick), at(t, tick)], closed: false, widthRatio: 0.72 });
+      }
+      for (let n = stepN; n * unit <= ext.back - tickMargin; n += stepN) {
+        const t = -n * unit;
+        out.push({ points: [at(t, -tick), at(t, tick)], closed: false, widthRatio: 0.72 });
+      }
+      for (let n = stepN; n * unit <= ext.up - tickMargin; n += stepN) {
+        const t = n * unit;
+        out.push({ points: [at(-tick, t), at(tick, t)], closed: false, widthRatio: 0.72 });
+      }
+      for (let n = stepN; n * unit <= ext.down - tickMargin; n += stepN) {
+        const t = -n * unit;
+        out.push({ points: [at(-tick, t), at(tick, t)], closed: false, widthRatio: 0.72 });
+      }
+
+      // 手柄：实心蓝点 = 原点（拖动平移），空心圆点 = 单位点（拖动缩放 + 旋转）
+      pushCircleSubpath(out, o, 4.2 / scale, { fillHex: AXES_HANDLE_INK, colorHex: '#ffffff', widthRatio: 0.7 });
+      pushCircleSubpath(out, frame.unitPoint, Math.max(3.6 / scale, Math.min(5 / scale, unit * 0.16)), {
+        fillHex: '#ffffff', colorHex: AXES_HANDLE_INK, widthRatio: 0.85,
+      });
+      return out;
+    }
+
+    function buildGeomComponent(jd, ed, node, val, bounds) {
       if (!val) return null;
       const scale = viewportScale();
       const dash = { dashLen: 9 / scale, gapLen: 6.5 / scale };
+      if (val.kind === 'axes') {
+        const frame = E().axesFrame(val);
+        if (!frame) return null;
+        const subpaths = buildAxesSubpaths(frame, bounds, scale);
+        if (!subpaths.length) return null;
+        return IE().buildJsDrawStrokeFromSubpaths(jd, ed.viewport, subpaths, {
+          color: jd.Color4.fromHex(AXES_INK),
+          widthCanvas: 1.9 / scale,
+          isScreenSpace: false,
+        });
+      }
       if (val.kind === 'point') {
         const freeLike = node.op === 'free';
         return buildPointMarker(jd, ed, val, freeLike ? '#1d4ed8' : '#157a5e', 4.6, freeLike ? '#1d4ed8' : '#157a5e');
@@ -206,28 +357,64 @@
       return { x: val.x + dir.x * offset, y: val.y + dir.y * offset + 5 / scale };
     }
 
-    function buildLabelComponent(jd, node, pos, scale) {
-      if (!node.label || node.showLabel === false || !pos) return null;
-      const tc = new jd.TextComponent(
-        [String(node.label)],
+    function buildTextLabel(jd, text, pos, scale, opts = {}) {
+      if (!text || !pos) return null;
+      const size = Number.isFinite(opts.size) ? opts.size : LABEL_FONT_PX;
+      const fillHex = opts.fill || '#0f172a';
+      return new jd.TextComponent(
+        [String(text)],
         jd.Mat33.translation(jd.Vec2.of(pos.x, pos.y)),
         {
-          size: LABEL_FONT_PX / scale,
+          size: size / scale,
           fontFamily: LABEL_FONT,
-          fontWeight: '600',
-          fontStyle: 'italic',
-          renderingStyle: { fill: jd.Color4.fromHex('#0f172a') },
+          fontWeight: opts.weight || '600',
+          fontStyle: opts.italic === false ? 'normal' : 'italic',
+          renderingStyle: { fill: jd.Color4.fromHex(fillHex) },
         },
       );
-      setSvgAttr(tc, GEO_LABEL_ATTR, node.id);
-      return tc;
     }
 
-    // 为一批节点生成新组件（不写画布），返回 { geom: Map, label: Map, all: [], nodeIdsWithNoGeom: [] }
+    function buildAxesLabelSpecs(node, frame, bounds, scale) {
+      if (node.showLabel === false) return [];
+      const ext = axesExtent(frame, bounds, scale);
+      const o = frame.origin;
+      const { e1, e2 } = frame;
+      const at = (a, b) => ({ x: o.x + e1.x * a + e2.x * b, y: o.y + e1.y * a + e2.y * b });
+      const tipX = at(ext.fwd, 0);
+      const tipY = at(0, ext.up);
+      const place = (p, da, db) => ({ x: p.x + e1.x * da + e2.x * db, y: p.y + e1.y * da + e2.y * db });
+      const specs = [
+        { key: 'x', text: 'x', pos: place(tipX, -20 / scale, 9 / scale), size: 15.5, italic: true, weight: '700', fill: AXES_INK },
+        { key: 'y', text: 'y', pos: place(tipY, 7 / scale, -20 / scale), size: 15.5, italic: true, weight: '700', fill: AXES_INK },
+        { key: 'o', text: 'O', pos: place(o, -16 / scale, -16 / scale), size: 14, italic: true, weight: '600', fill: AXES_INK },
+      ];
+      if (frame.unit * scale >= 18) {
+        specs.push({
+          key: 'unit', text: '1',
+          pos: place(frame.unitPoint, -3.5 / scale, -13 / scale),
+          size: 11.5, italic: false, weight: '500', fill: '#475569',
+        });
+      }
+      return specs;
+    }
+
+    function buildLabelSpecsForNode(node, val, nodesList, valuesMap, scale, bounds) {
+      if (val && val.kind === 'axes') {
+        const frame = E().axesFrame(val);
+        if (!frame) return [];
+        return buildAxesLabelSpecs(node, frame, bounds, scale).map((s) => ({ ...s, attrValue: `${node.id}#${s.key}` }));
+      }
+      const pos = computeLabelPos(node.id, nodesList, valuesMap, scale);
+      if (!node.label || node.showLabel === false || !pos) return [];
+      return [{ text: String(node.label), pos, size: LABEL_FONT_PX, italic: true, weight: '600', fill: '#0f172a', attrValue: node.id }];
+    }
+
+    // 为一批节点生成新组件（不写画布），返回 { geom: Map, label: Map<nodeId, TextComponent[]>, all: [] }
     function buildComponentsForNodes(targetNodes, nodesMap, valuesMap) {
       const jd = JD();
       const ed = getEditor();
       const scale = viewportScale();
+      const bounds = getAxesSafeBounds();
       const nodesList = Array.from(nodesMap.values());
       const geom = new Map();
       const label = new Map();
@@ -235,19 +422,36 @@
       for (const node of targetNodes) {
         const val = valuesMap[node.id];
         if (!val) continue;
-        const g = buildGeomComponent(jd, ed, node, val);
+        const g = buildGeomComponent(jd, ed, node, val, bounds);
         if (!g) continue;
         setSvgAttr(g, GEO_ATTR, E().serializeGeoNode(node));
         geom.set(node.id, g);
         all.push(g);
-        const pos = computeLabelPos(node.id, nodesList, valuesMap, scale);
-        const l = buildLabelComponent(jd, node, pos, scale);
-        if (l) {
-          label.set(node.id, l);
-          all.push(l);
+        const specs = buildLabelSpecsForNode(node, val, nodesList, valuesMap, scale, bounds);
+        const labelComps = [];
+        for (const spec of specs) {
+          const tc = buildTextLabel(jd, spec.text, spec.pos, scale, spec);
+          if (!tc) continue;
+          setSvgAttr(tc, GEO_LABEL_ATTR, spec.attrValue || node.id);
+          labelComps.push(tc);
+          all.push(tc);
         }
+        if (labelComps.length) label.set(node.id, labelComps);
       }
       return { geom, label, all };
+    }
+
+    // 标签组件展平（labelCompByNode 的值是数组：坐标系一个节点有 x / y / O / 1 多个文字）
+    function flattenLabelComps(map) {
+      const out = [];
+      for (const v of map.values()) {
+        if (Array.isArray(v)) {
+          for (const c of v) if (c) out.push(c);
+        } else if (v) {
+          out.push(v);
+        }
+      }
+      return out;
     }
 
     function makeReplaceCommand(oldComps, newComps) {
@@ -307,10 +511,23 @@
           idMap.set(el.getId(), { nodeId: parsed.id, isLabel: false });
           continue;
         }
-        const labelOwner = getSvgAttr(el, GEO_LABEL_ATTR);
-        if (labelOwner && !labelMap.has(labelOwner)) {
-          labelMap.set(labelOwner, el);
-          idMap.set(el.getId(), { nodeId: labelOwner, isLabel: true });
+        const labelOwnerRaw = getSvgAttr(el, GEO_LABEL_ATTR);
+        if (labelOwnerRaw) {
+          // 坐标系一个节点有 x / y / O / 1 多个文字组件，属性值格式 nodeId#key；普通点标签仍是 nodeId
+          let labelOwner = labelOwnerRaw;
+          for (const k of ['unit', 'x', 'y', 'o']) {
+            if (labelOwnerRaw.endsWith(`#${k}`)) {
+              labelOwner = labelOwnerRaw.slice(0, -(k.length + 1));
+              break;
+            }
+          }
+          if (nextNodes.has(labelOwner) || !labelMap.has(labelOwner)) {
+            const list = labelMap.get(labelOwner) || [];
+            list.push(el);
+            labelMap.set(labelOwner, list);
+            idMap.set(el.getId(), { nodeId: labelOwner, isLabel: true });
+          }
+          continue;
         }
       }
 
@@ -371,9 +588,9 @@
       const oldEls = [];
       for (const n of stale) {
         const g = model.geomCompByNode.get(n.id);
-        const l = model.labelCompByNode.get(n.id);
+        const ls = model.labelCompByNode.get(n.id);
         if (g) oldEls.push(g);
-        if (l) oldEls.push(l);
+        if (ls) for (const l of (Array.isArray(ls) ? ls : [ls])) if (l) oldEls.push(l);
       }
       const cmd = makeReplaceCommand(oldEls, built.all);
       safeDispatch(cmd, true);
@@ -408,6 +625,10 @@
         return { type: 'point', id: bestNodeId, label: n?.label || '', node: n };
       }
 
+      // 拖点工具下，坐标系的两个手柄可拖：原点（平移）、单位点（缩放 + 旋转）
+      const axesHit = model.subTool === 'move' ? hitAxesHandle(canvasPt) : null;
+      if (axesHit) return axesHit;
+
       // 曲线：先近后远，优先线段/直线，其次圆
       let bestCurve = null;
       let bestCurveDist = 10 / scale;
@@ -427,6 +648,32 @@
       return { type: 'empty' };
     }
 
+    function hitAxesHandle(canvasPt) {
+      const eng = E();
+      if (!eng?.axesFrame || !canvasPt) return null;
+      const tol = 13 / viewportScale();
+      let best = null;
+      let bestD = tol;
+      for (const [nid, val] of Object.entries(model.values)) {
+        if (!val || val.kind !== 'axes') continue;
+        const fr = eng.axesFrame(val);
+        if (!fr) continue;
+        const dO = Math.hypot(fr.origin.x - canvasPt.x, fr.origin.y - canvasPt.y);
+        const dU = Math.hypot(fr.unitPoint.x - canvasPt.x, fr.unitPoint.y - canvasPt.y);
+        const node = model.nodes.get(nid);
+        if (dO < bestD) {
+          bestD = dO;
+          best = { type: 'point', id: nid, label: '原点 O', node, axesHandle: 'origin' };
+        }
+        if (dU < bestD) {
+          bestD = dU;
+          best = { type: 'point', id: nid, label: '单位点', node, axesHandle: 'unit' };
+        }
+      }
+      return best;
+    }
+
+    
     // 判断点击位置是否命中槽位所需要的「非点对象」，避免线段中点与已有点重叠时难以选中已有线段
     function findCurveHitEvenOverPoint(canvasPt, slotType) {
       const eng = E();
@@ -505,7 +752,7 @@
       return E().TOOL_DEFS.find((t) => t.key === key) || null;
     }
 
-    function beginPointDrag(nodeId, canvasPt, pointerId, host) {
+    function beginPointDrag(nodeId, canvasPt, pointerId, host, axesHandle) {
       const eng = E();
       const node = model.nodes.get(nodeId);
       if (!node) return;
@@ -515,15 +762,25 @@
         notify(`${label} 是约束点，拖不动位置；可拖动生成它的点`, 'info', 2200);
         return;
       }
+      let handle = axesHandle || null;
+      if (node.op === 'axes' && !handle) {
+        const fr = eng.axesFrame(model.values[nodeId]);
+        if (fr) {
+          const dO = Math.hypot(fr.origin.x - canvasPt.x, fr.origin.y - canvasPt.y);
+          const dU = Math.hypot(fr.unitPoint.x - canvasPt.x, fr.unitPoint.y - canvasPt.y);
+          handle = dO <= dU ? 'origin' : 'unit';
+        }
+      }
       const oldComps = [];
       for (const n of model.nodes.values()) {
         const g = model.geomCompByNode.get(n.id);
-        const l = model.labelCompByNode.get(n.id);
+        const ls = model.labelCompByNode.get(n.id);
         if (g) oldComps.push(g);
-        if (l) oldComps.push(l);
+        if (ls) for (const l of (Array.isArray(ls) ? ls : [ls])) if (l) oldComps.push(l);
       }
       model.drag = {
         nodeId,
+        axesHandle: handle,
         pointerId,
         startPt: { ...canvasPt },
         lastPt: { ...canvasPt },
@@ -552,7 +809,12 @@
       d.lastPt = { ...canvasPt };
 
       // 基于 origNodes + 当前拖动点目标位置求最新约束图
-      const patch = eng.computeDraggedNodeUpdate(curNode, d.origValues, canvasPt);
+      let patch;
+      if (curNode.op === 'axes') {
+        patch = eng.computeAxesDragUpdate(d.origValues[d.nodeId], d.axesHandle || 'origin', canvasPt, 12 / viewportScale());
+      } else {
+        patch = eng.computeDraggedNodeUpdate(curNode, d.origValues, canvasPt);
+      }
       if (!patch) return;
       const nextNodes = new Map(Array.from(d.origNodes.entries()).map(([k, v]) => [k, { ...v, parents: v.parents.slice() }]));
       nextNodes.set(d.nodeId, { ...nextNodes.get(d.nodeId), ...patch });
@@ -579,6 +841,7 @@
       const d = model.drag;
       const ed = getEditor();
       if (!d) return;
+      const draggedNode = d.origNodes.get(d.nodeId);
       model.drag = null;
       model.pointerDownForClick = null;
       model.values = d.origValues;
@@ -601,7 +864,9 @@
       const builtFinal = buildComponentsForNodes(finalNodes, finalNodesMap, d.previewValues);
       safeDispatch(makeReplaceCommand(d.oldComps, builtFinal.all), true);
       syncIndexFromCanvas({ recompute: true });
-      setHint('已更新几何构造（Ctrl+Z 可一步撤回本次拖动）');
+      setHint(draggedNode?.op === 'axes'
+        ? '已更新坐标系（Ctrl+Z 可一步撤回本次拖动）'
+        : '已更新几何构造（Ctrl+Z 可一步撤回本次拖动）');
     }
 
     function opLabel(op) {
@@ -609,6 +874,7 @@
         midpoint: '中点', intersect: '交点', foot: '垂足', 'on-segment': '线上点', 'on-circle': '圆上点',
         free: '自由点', seg: '线段', line: '直线', 'perp-line': '垂线', 'parallel-line': '平行线',
         'perp-bisector': '中垂线', 'angle-bisector': '角平分线', 'tangent-line': '切线', 'circle-2': '圆', circumcircle: '外接圆',
+        axes: '坐标系',
       };
       return names[op] || op;
     }
@@ -714,8 +980,14 @@
       if (model.subTool === 'move') {
         const hit = hitTestAt(canvasPt);
         if (hit.type === 'point' && hit.id) {
-          beginPointDrag(hit.id, canvasPt, evt.pointerId, evt.currentTarget || getEditor()?.host);
-          setHint(`正在拖动 ${hit.label || '点'}：相连的线、圆、垂线、交点会实时联动`);
+          beginPointDrag(hit.id, canvasPt, evt.pointerId, evt.currentTarget || getEditor()?.host, hit.axesHandle);
+          if (hit.axesHandle) {
+            setHint(hit.axesHandle === 'origin'
+              ? '拖动坐标系原点 O：整副坐标轴平移'
+              : '拖动单位点：坐标系等比缩放，还可绕原点旋转');
+          } else {
+            setHint(`正在拖动 ${hit.label || '点'}：相连的线、圆、垂线、交点会实时联动`);
+          }
           return;
         }
         setHint('拖动蓝色自由点或绿色线上/圆上点；也可切换到上方构造工具画几何');
@@ -748,7 +1020,8 @@
       }
       const hit = hitTestAt(canvasPt);
       model.hoverNodeId = hit.type === 'point' ? hit.id : null;
-      if (model.subTool !== 'move') drawOverlay();
+      model.hoverAxesHandle = hit.axesHandle || null;
+      if (model.subTool !== 'move' || model.hoverAxesHandle) drawOverlay();
     }
 
     function handleGeoPointerUp(evt, cancelled) {
@@ -798,11 +1071,17 @@
       const dpr = model.overlayDpr || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 悬停几何点高亮圈
+      // 悬停几何点 / 坐标系手柄高亮圈
       if (model.hoverNodeId && model.values[model.hoverNodeId]) {
         const val = model.values[model.hoverNodeId];
-        if (val.kind === 'point') {
-          const sp = canvasToOverlayPt(val);
+        let hoverCanvasPt = null;
+        if (val.kind === 'point') hoverCanvasPt = val;
+        else if (val.kind === 'axes' && model.hoverAxesHandle) {
+          const fr = E().axesFrame(val);
+          if (fr) hoverCanvasPt = model.hoverAxesHandle === 'origin' ? fr.origin : fr.unitPoint;
+        }
+        if (hoverCanvasPt) {
+          const sp = canvasToOverlayPt(hoverCanvasPt);
           ctx.save();
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, 11, 0, Math.PI * 2);
@@ -918,14 +1197,25 @@
       bar.setAttribute('aria-label', '几何画板构造工具');
       bar.style.display = 'none';
 
-      const brand = document.createElement('span');
-      brand.className = 'wb-geo-brand';
-      brand.textContent = '几何画板';
-      bar.appendChild(brand);
+      const dock = document.createElement('div');
+      dock.className = 'wb-geo-dock';
 
       const list = document.createElement('div');
       list.className = 'wb-geo-tools';
-      for (const t of E().TOOL_DEFS) {
+      const defByKey = new Map(E().TOOL_DEFS.map((t) => [t.key, t]));
+      const toolGroups = [
+        ['move', 'point'],
+        ['seg', 'line', 'circle-2'],
+        ['midpoint', 'intersect', 'perp-line', 'parallel-line', 'perp-bisector', 'angle-bisector', 'tangent-line', 'circumcircle'],
+      ];
+      const usedToolKeys = new Set();
+      const appendSep = (parent) => {
+        const sep = document.createElement('span');
+        sep.className = 'wb-geo-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        parent.appendChild(sep);
+      };
+      const appendToolBtn = (t) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'wb-geo-btn';
@@ -940,34 +1230,65 @@
         });
         list.appendChild(btn);
         model.subButtons.set(t.key, btn);
+      };
+      for (const group of toolGroups) {
+        const keys = group.filter((k) => defByKey.has(k) && !usedToolKeys.has(k));
+        if (!keys.length) continue;
+        if (usedToolKeys.size) appendSep(list);
+        for (const key of keys) {
+          usedToolKeys.add(key);
+          appendToolBtn(defByKey.get(key));
+        }
       }
-      bar.appendChild(list);
+      for (const t of E().TOOL_DEFS) {
+        if (usedToolKeys.has(t.key)) continue;
+        usedToolKeys.add(t.key);
+        appendToolBtn(t);
+      }
+      dock.appendChild(list);
 
-      const side = document.createElement('div');
-      side.className = 'wb-geo-side';
+      appendSep(dock);
+      const axesBtn = document.createElement('button');
+      axesBtn.id = 'wbGeoAxesBtn';
+      axesBtn.type = 'button';
+      axesBtn.className = 'wb-geo-btn wb-geo-btn-axes';
+      axesBtn.dataset.geoAction = 'axes';
+      axesBtn.textContent = '坐标系';
+      axesBtn.title = '一键召唤坐标系：自动贴合当前图形居中并配好单位长度；已有坐标系时按当前图形重新对齐';
+      axesBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        summonAxes();
+      });
+      dock.appendChild(axesBtn);
+      model.axesBtn = axesBtn;
+
       const labelToggle = document.createElement('button');
       labelToggle.type = 'button';
       labelToggle.className = 'wb-geo-btn wb-geo-btn-minor';
+      labelToggle.dataset.geoAction = 'labels';
       labelToggle.textContent = '字母';
-      labelToggle.title = '显示/隐藏当前几何字母标注';
+      labelToggle.title = '显示/隐藏当前几何字母标注（含坐标系 x / y / O）';
+      labelToggle.setAttribute('aria-pressed', 'true');
       labelToggle.addEventListener('click', (ev) => {
         ev.preventDefault();
         toggleAllLabels();
       });
-      side.appendChild(labelToggle);
+      dock.appendChild(labelToggle);
       model.toggleLabelsBtn = labelToggle;
 
       const exitBtn = document.createElement('button');
       exitBtn.type = 'button';
       exitBtn.className = 'wb-geo-btn wb-geo-btn-minor';
-      exitBtn.textContent = '退出几何';
-      exitBtn.title = '回到手写画笔（Esc 也可先取消取点或退出）';
+      exitBtn.dataset.geoAction = 'exit';
+      exitBtn.textContent = '退出';
+      exitBtn.title = '退出几何画板，回到手写画笔（Esc 也可先取消取点或退出）';
       exitBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         if (typeof env.selectTool === 'function') env.selectTool('pen-0');
       });
-      side.appendChild(exitBtn);
-      bar.appendChild(side);
+      dock.appendChild(exitBtn);
+      bar.appendChild(dock);
 
       const hintRow = document.createElement('div');
       hintRow.className = 'wb-geo-hint-row';
@@ -1036,6 +1357,7 @@
         const hostEl = getCanvasHost();
         if (!hostEl || !evt.target || !hostEl.contains(evt.target)) {
           model.hoverNodeId = null;
+          model.hoverAxesHandle = null;
           model.hoverPt = null;
           return;
         }
@@ -1055,6 +1377,7 @@
         if (!isGeoActive()) return;
         model.pointerDownForClick = null;
         model.hoverNodeId = null;
+        model.hoverAxesHandle = null;
         model.hoverPt = null;
         if (model.drag) finishPointDrag(true);
         drawOverlay();
@@ -1078,10 +1401,26 @@
       if (model.hintEl) model.hintEl.textContent = text || '';
     }
 
+    function refreshLabelToggleState() {
+      if (!model.toggleLabelsBtn) return;
+      const labelable = Array.from(model.nodes.values()).filter((n) => n.op === 'axes' || n.label);
+      const visible = labelable.length ? labelable.some((n) => n.showLabel !== false) : false;
+      model.toggleLabelsBtn.classList.toggle('is-on', visible);
+      model.toggleLabelsBtn.setAttribute('aria-pressed', String(visible));
+    }
+
     function updateStatus() {
       if (!model.statusEl) return;
       const pts = Object.values(model.values).filter((v) => v && v.kind === 'point').length;
-      model.statusEl.textContent = model.nodes.size ? `图对象 ${model.nodes.size} · 点 ${pts}` : '尚未放置几何对象';
+      let axesCount = 0;
+      for (const n of model.nodes.values()) if (n.op === 'axes') axesCount += 1;
+      if (!model.nodes.size) {
+        model.statusEl.textContent = '尚未放置几何对象';
+      } else if (axesCount) {
+        model.statusEl.textContent = `坐标系已就位 · 图对象 ${model.nodes.size - axesCount} · 点 ${pts}`;
+      } else {
+        model.statusEl.textContent = `图对象 ${model.nodes.size} · 点 ${pts}`;
+      }
     }
 
     function refreshSubToolButtons() {
@@ -1106,25 +1445,155 @@
       drawOverlay();
     }
 
+    // ----------------------- 坐标系一键召唤 -----------------------
+
+    // 把原始单位长度（画布坐标）取整到屏幕 18–96px 之间的整齐值，刻度观感更干净
+    function niceAxesUnit(spanCanvas) {
+      const scale = viewportScale();
+      const rawScreen = spanCanvas * scale;
+      const clamped = Math.max(18, Math.min(96, Number.isFinite(rawScreen) ? rawScreen : 40));
+      const choices = [18, 20, 24, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 96];
+      let pick = 40;
+      let best = Infinity;
+      for (const c of choices) {
+        const d = Math.abs(c - clamped);
+        if (d < best) { best = d; pick = c; }
+      }
+      return Math.round((pick / scale) * 100) / 100;
+    }
+
+    function collectFigureBBox() {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let count = 0;
+      const add = (x, y) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        count += 1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      };
+      for (const n of model.nodes.values()) {
+        if (n.op === 'axes') continue;
+        const v = model.values[n.id];
+        if (!v) continue;
+        if (v.kind === 'point') {
+          add(v.x, v.y);
+        } else if (v.kind === 'circle') {
+          add(v.cx - v.r, v.cy - v.r);
+          add(v.cx + v.r, v.cy + v.r);
+        } else if (v.refStart && v.refEnd) {
+          add(v.refStart.x, v.refStart.y);
+          add(v.refEnd.x, v.refEnd.y);
+        } else if (v.start && v.end) {
+          add(v.start.x, v.start.y);
+          add(v.end.x, v.end.y);
+        }
+      }
+      return count ? { minX, minY, maxX, maxY } : null;
+    }
+
+    function axesNodeOf() {
+      for (const n of model.nodes.values()) if (n && n.op === 'axes') return n;
+      return null;
+    }
+
+    // 一键召唤坐标系：已有图形就按图形的包围盒居中、按大小配单位长度；没有图形就落在当前视野中央。
+    // 已有坐标系时不重复叠加，而是原地重新对齐。
+    function summonAxes() {
+      const eng = E();
+      const ed = getEditor();
+      if (!eng || !ed) return null;
+      // 召唤后直接进入「拖点」，可以立刻拖动原点平移或拖单位点缩放/旋转
+      if (model.subTool !== 'move') {
+        model.subTool = 'move';
+        model.session = eng.createToolSession('move');
+        model.pointerDownForClick = null;
+        refreshSubToolButtons();
+      }
+      const scale = viewportScale();
+      const box = collectFigureBBox();
+      const bounds = getAxesSafeBounds();
+      let ox = 0;
+      let oy = 0;
+      let unit = 48 / scale;
+      if (box) {
+        ox = (box.minX + box.maxX) / 2;
+        oy = (box.minY + box.maxY) / 2;
+        const span = Math.max(box.maxX - box.minX, box.maxY - box.minY, 12 / scale);
+        unit = niceAxesUnit(span / 6);
+      } else if (bounds) {
+        ox = (bounds.minX + bounds.maxX) / 2;
+        oy = (bounds.minY + bounds.maxY) / 2;
+        unit = niceAxesUnit(Math.min(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) / 10);
+      }
+      ox = Math.round(ox * 100) / 100;
+      oy = Math.round(oy * 100) / 100;
+
+      const existing = axesNodeOf();
+      if (existing) {
+        const updated = { ...deepCloneNode(existing), x: ox, y: oy, unit, angle: 0 };
+        const merged = new Map(model.nodes);
+        merged.set(existing.id, updated);
+        const res = eng.evaluateGeoGraph(Array.from(merged.values()), model.values);
+        const oldEls = [];
+        const g0 = model.geomCompByNode.get(existing.id);
+        if (g0) oldEls.push(g0);
+        for (const l of (model.labelCompByNode.get(existing.id) || [])) if (l) oldEls.push(l);
+        const built = buildComponentsForNodes([updated], merged, res.values);
+        safeDispatch(makeReplaceCommand(oldEls, built.all), true);
+        model.nodes = merged;
+        model.values = res.values;
+        syncIndexFromCanvas({ recompute: true });
+        updateStatus();
+        refreshLabelToggleState();
+        notify(box ? '坐标系已重新贴合到图形并居中' : '坐标系已重新对齐到画布中央', 'info', 2400);
+        setHint('拖动蓝点平移坐标系，拖空心圆点缩放/旋转（Ctrl+Z 可撤销）');
+        drawOverlay();
+        return updated;
+      }
+
+      const id = `axes${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const node = { id, op: 'axes', parents: [], x: ox, y: oy, unit, angle: 0, showLabel: true };
+      const merged = new Map(model.nodes);
+      merged.set(id, node);
+      const res = eng.evaluateGeoGraph(Array.from(merged.values()), model.values);
+      const built = buildComponentsForNodes([node], merged, res.values);
+      safeDispatch(makeReplaceCommand([], built.all), true);
+      model.nodes = merged;
+      model.values = res.values;
+      syncIndexFromCanvas({ recompute: true });
+      updateStatus();
+      refreshLabelToggleState();
+      notify(box ? '已按图形位置召唤坐标系：拖蓝点平移，拖空心圆点缩放/旋转' : '已在画布中央放置坐标系：拖蓝点平移，拖空心圆点缩放/旋转', 'info', 2800);
+      setHint('拖动蓝点平移坐标系，拖空心圆点缩放/旋转（Ctrl+Z 可撤销）');
+      drawOverlay();
+      return node;
+    }
+
     function toggleAllLabels() {
       const ed = getEditor();
       if (!ed) return;
-      const anyVisible = Array.from(model.nodes.values()).some((n) => n.label && n.showLabel !== false);
+      const labelable = Array.from(model.nodes.values()).filter((n) => n.op === 'axes' || n.label);
+      if (!labelable.length) return;
+      const anyVisible = labelable.some((n) => n.showLabel !== false);
       const nextShow = !anyVisible;
       const changed = [];
-      for (const n of model.nodes.values()) {
-        if (n.label) {
-          n.showLabel = nextShow;
-          const el = model.geomCompByNode.get(n.id);
-          if (el) setSvgAttr(el, GEO_ATTR, E().serializeGeoNode(n));
-          changed.push(n);
-        }
+      for (const n of labelable) {
+        n.showLabel = nextShow;
+        const el = model.geomCompByNode.get(n.id);
+        if (el) setSvgAttr(el, GEO_ATTR, E().serializeGeoNode(n));
+        changed.push(n);
       }
-      const oldLabels = Array.from(model.labelCompByNode.values());
+      const oldLabels = flattenLabelComps(model.labelCompByNode);
       const built = buildComponentsForNodes(changed, model.nodes, model.values);
-      safeDispatch(makeReplaceCommand(oldLabels, Array.from(built.label.values())), true);
+      safeDispatch(makeReplaceCommand(oldLabels, flattenLabelComps(built.label)), true);
       syncIndexFromCanvas({ recompute: true });
       updateStatus();
+      refreshLabelToggleState();
     }
 
     // ----------------------- 对外接口 -----------------------
@@ -1152,6 +1621,7 @@
         hostClass(true);
         refreshSubToolButtons();
         updateStatus();
+        refreshLabelToggleState();
         startRenderLoop();
         if (!wasActive) {
           notify('几何画板已开启：用顶部几何工具条作图，字母随导出一起保存', 'info', 2600);
@@ -1188,7 +1658,8 @@
         nodes: Array.from(model.nodes.values()).map(deepCloneNode),
         values: JSON.parse(JSON.stringify(model.values)),
         geomCount: model.geomCompByNode.size,
-        labelCount: model.labelCompByNode.size,
+        labelCount: flattenLabelComps(model.labelCompByNode).length,
+        axesCount: axesNodeOf() ? 1 : 0,
         dragging: Boolean(model.drag),
       };
     }
@@ -1209,6 +1680,7 @@
       model.values = res.values;
       syncIndexFromCanvas({ recompute: true });
       updateStatus();
+      refreshLabelToggleState();
     }
 
     function parseSimplePathBBox(dText) {
@@ -1317,11 +1789,13 @@
     function syncFromCanvasSafe() {
       syncIndexFromCanvas({ recompute: true });
       updateStatus();
+      refreshLabelToggleState();
     }
 
     return {
       onToolChanged,
       setSubTool,
+      summonAxes,
       syncFromCanvas: () => {
         // 宿主 DOM 重建（如换板清空 canvasHost）后，把叠加层与工具条重新挂回新宿主
         if (model.mounted) ensureMounted();
