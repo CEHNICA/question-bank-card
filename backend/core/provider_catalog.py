@@ -321,6 +321,7 @@ ANSWER_DEFAULTS = {
     },
 }
 
+
 def model_supports_images(provider: str, model: object, default: bool = False) -> bool:
     """按具体模型判定能否看图：火山方舟的 DeepSeek-V4.1-Flash 原生支持图片输入。
 
