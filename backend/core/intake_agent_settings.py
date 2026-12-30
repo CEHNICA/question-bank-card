@@ -77,7 +77,9 @@ def load() -> dict:
     defaults = provider_catalog.ANSWER_DEFAULTS[provider]
     model = str(config.get("model") or defaults["model"]).strip()
     base_url = str(config.get("base_url") or defaults["base_url"]).rstrip("/")
-    supports_images = bool(config.get("supports_images", defaults.get("supports_images", True)))
+    supports_images = provider_catalog.model_supports_images(
+        provider, model, bool(config.get("supports_images", defaults.get("supports_images", True)))
+    )
     thinking = bool(config.get("thinking", defaults.get("thinking", True)))
     migrated = False
     target = provider_catalog.migration_target(provider, model, purpose="answer")
@@ -90,6 +92,7 @@ def load() -> dict:
             thinking = False
     if model in NO_GENERIC_THINKING:
         thinking = False
+    supports_images = provider_catalog.model_supports_images(provider, model, supports_images)
     key_status = ai.saved_key_status().get(provider, {})
     key_configured = key_status.get("configured") is True
     result = {
@@ -185,7 +188,9 @@ def save(payload: dict) -> dict:
         and previous.get("model") == model
         and str(previous.get("base_url") or "").rstrip("/") == base_url
     )
-    supports_images = bool(defaults.get("supports_images", True))
+    supports_images = provider_catalog.model_supports_images(
+        provider, model, bool(defaults.get("supports_images", True))
+    )
     if provider == "minimax" and model in ai.MINIMAX_TEXT_MODELS:
         supports_images = False
     thinking = bool(defaults.get("thinking", True))

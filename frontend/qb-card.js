@@ -269,6 +269,7 @@
 
     const widthPx = Math.max(240, Math.round(Number(opts.widthPx) || mmToPx(178)));
     const showHeader = opts.showHeader !== false;
+    const showBadges = opts.showBadges !== false;
     const renderMath = typeof opts.renderMath === "function" ? opts.renderMath : defaultRenderMath;
     const layoutMode = isImageOnly
       ? "column"
@@ -287,33 +288,37 @@
     if (question && question.id) card.dataset.questionId = String(question.id);
 
     if (showHeader) {
-      const numText = question?.number ? `第 ${question.number} 题` : (question?.display_name || "题目");
-      const rawType = String(question?.question_type || content.question_type || "").toLowerCase();
-      const typeLabel = String(question?.question_type_label || "").trim();
-      const showType = Boolean(typeLabel) && rawType !== "other" && rawType !== "unknown" && typeLabel.toLowerCase() !== "other";
       const sourceText = String(question?.source_filename || question?.origin || content.origin || "").trim();
-
-      const head = make("div", "qb-card-head");
-      const headLeft = make("div", "qb-card-head-left");
-      const numBadge = make("span", "qb-card-badge");
-      numBadge.textContent = numText;
-      headLeft.appendChild(numBadge);
-      if (showType) {
-        const typeBadge = make("span", "qb-card-type-badge");
-        typeBadge.textContent = typeLabel;
-        headLeft.appendChild(typeBadge);
-      } else if (isImageOnly) {
-        const imgBadge = make("span", "qb-card-type-badge");
-        imgBadge.textContent = "原卷裁片";
-        headLeft.appendChild(imgBadge);
+      // 白板题卡已在左上角标题栏显示题号；showBadges=false 时只保留右侧来源，避免题号与题型重复。
+      if (showBadges || sourceText) {
+        const head = make("div", "qb-card-head");
+        const headLeft = make("div", "qb-card-head-left");
+        if (showBadges) {
+          const numText = question?.number ? `第 ${question.number} 题` : (question?.display_name || "题目");
+          const rawType = String(question?.question_type || content.question_type || "").toLowerCase();
+          const typeLabel = String(question?.question_type_label || "").trim();
+          const showType = Boolean(typeLabel) && rawType !== "other" && rawType !== "unknown" && typeLabel.toLowerCase() !== "other";
+          const numBadge = make("span", "qb-card-badge");
+          numBadge.textContent = numText;
+          headLeft.appendChild(numBadge);
+          if (showType) {
+            const typeBadge = make("span", "qb-card-type-badge");
+            typeBadge.textContent = typeLabel;
+            headLeft.appendChild(typeBadge);
+          } else if (isImageOnly) {
+            const imgBadge = make("span", "qb-card-type-badge");
+            imgBadge.textContent = "原卷裁片";
+            headLeft.appendChild(imgBadge);
+          }
+        }
+        head.appendChild(headLeft);
+        if (sourceText) {
+          const srcEl = make("span", "qb-card-source");
+          srcEl.textContent = sourceText;
+          head.appendChild(srcEl);
+        }
+        card.appendChild(head);
       }
-      head.appendChild(headLeft);
-      if (sourceText) {
-        const srcEl = make("span", "qb-card-source");
-        srcEl.textContent = sourceText;
-        head.appendChild(srcEl);
-      }
-      card.appendChild(head);
     }
 
     const body = make("div", layoutMode === "row" ? "qb-card-body is-row" : "qb-card-body");

@@ -201,7 +201,7 @@ def credential_pools_quietly() -> dict[str, list[str]]:
     """
 
     saved = _saved_credentials()
-    return {service: credential_pool(saved, service) for service in launcher.POOL_ENVIRONMENT_NAMES}
+    return {service: credential_pool(saved, service) for service in provider_catalog.ALL_SERVICES}
 
 
 # ---------------------------------------------------------------- 浏览器应用窗口

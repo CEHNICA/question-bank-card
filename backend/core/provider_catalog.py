@@ -321,6 +321,20 @@ ANSWER_DEFAULTS = {
     },
 }
 
+
+def model_supports_images(provider: str, model: object, default: bool = False) -> bool:
+    """按具体模型判定能否看图：火山方舟的 DeepSeek-V4.1-Flash 原生支持图片输入。
+
+    豆包（火山方舟）这个服务商历史上多为纯文本 Endpoint，默认仍是 ``default``；
+    只有明确支持的模型族才放行，避免给旧的 ``ep-`` 文本 Endpoint 误发图片。
+    """
+    if provider == "doubao":
+        normalized = str(model or "").strip().lower()
+        if normalized.startswith(("deepseek-v4-1-flash", "deepseek-v4.1-flash")):
+            return True
+    return bool(default)
+
+
 ANSWER_ORDER = (
     "deepseek",
     "opencode_go",

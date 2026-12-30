@@ -10330,13 +10330,13 @@
     return { x, y, w, h, cropped: true };
   }
 
-  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row', independent = false, frameless = false, framelessVersion = 2 } = {}) {
+  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row', independent = false, frameless = false, framelessVersion = 3 } = {}) {
     const fw = Math.max(0, Math.round(Number(figureWidth) || 0));
     const cw = Math.max(0, Math.round(Number(cardWidth) || 0));
     const ly = layoutMode === 'column' ? 'column' : 'row';
     let label = `${CARD_LABEL_PREFIX}|fw=${fw}|cw=${cw}|ly=${ly}`;
     if (independent) label += '|ind=1';
-    if (frameless) label += `|fl=${Math.max(1, Math.round(Number(framelessVersion) || 2))}`;
+    if (frameless) label += `|fl=${Math.max(1, Math.round(Number(framelessVersion) || 3))}`;
     return label;
   }
 
@@ -13692,10 +13692,10 @@
     const stem = String(content.stem || '').trim();
     const options = content.options && typeof content.options === 'object' ? content.options : {};
     const lines = [];
-    const header = [question.number ? `第 ${question.number} 题` : '题目', question.question_type_label || '', question.source_filename || '']
+    const header = [question.source_filename || question.origin || '']
       .filter((s) => s && s !== '其他')
       .join(' · ');
-    lines.push(header);
+    if (header) lines.push(header);
     if (stem) lines.push(stem);
     Object.keys(options).forEach((key) => {
       const val = String(options[key] || '').trim();
@@ -14039,6 +14039,7 @@
         clampExplicitToBox: Boolean(options.clampExplicitToBox),
         independentFigures: Boolean(options.independentFigures),
         optionLayout: options.optionLayout || 'auto',
+        showBadges: false,
         xhtml: true,
         renderMath: renderMathText,
       });
@@ -14515,7 +14516,7 @@
         ...layout,
         independent: Boolean(rendered.independentFigures),
         frameless: true,
-        framelessVersion: 2,
+        framelessVersion: 3,
       });
       img.setAttribute('aria-label', cardLabel);
       img.setAttribute('alt', cardLabel);
@@ -14803,7 +14804,8 @@
     });
 
     const hasBakedDup = !isSourceImage && mediaList.length > 0 && !oldMeta.independent && (liveIndepFigs.length > 0 || detachedCopies.length > 0);
-    const needsFramelessUpgrade = !hasStrokes && ((oldMeta.framelessVersion || 0) < 2 || (!isSourceImage && mediaList.length > 0 && !oldMeta.independent));
+    const needsCleanHeaderUpgrade = (oldMeta.framelessVersion || 0) < 3;
+    const needsFramelessUpgrade = needsCleanHeaderUpgrade || (!hasStrokes && ((oldMeta.framelessVersion || 0) < 2 || (!isSourceImage && mediaList.length > 0 && !oldMeta.independent)));
     if (!hasBakedDup && !needsFramelessUpgrade) return false;
 
     const oldBox = safeElementBBox(oldCard);
@@ -14852,7 +14854,7 @@
         ...layout,
         independent: Boolean(rendered.independentFigures),
         frameless: true,
-        framelessVersion: 2,
+        framelessVersion: 3,
       });
       img.setAttribute('aria-label', nextLabel);
       img.setAttribute('alt', nextLabel);
@@ -16319,12 +16321,6 @@
     els.saveSolutionImgBtn.disabled = false;
     const numText = question.number ? `第 ${question.number} 题` : (question.display_name || '题目');
     els.headerTitle.textContent = numText;
-    els.questionNumberChip.textContent = numText;
-    const rawType = String(question.question_type || '').toLowerCase();
-    const typeLabel = String(question.question_type_label || '').trim();
-    const showType = Boolean(typeLabel) && rawType !== 'other' && rawType !== 'unknown' && typeLabel.toLowerCase() !== 'other';
-    els.questionTypeChip.hidden = !showType;
-    els.questionTypeChip.textContent = showType ? typeLabel : '';
     els.questionSource.textContent = question.source_filename || question.origin || '';
     els.questionSource.title = els.questionSource.textContent;
     // 默认收起浮卡，留出最大书写空白；点击左上角题号随时展开或贴入画布
@@ -19103,8 +19099,6 @@
     els.toggleCompanionBtn = $('wbToggleCompanionBtn');
     els.topCompanionDot = $('wbTopCompanionDot');
     els.questionBar = $('wbQuestionBar');
-    els.questionNumberChip = $('wbQuestionNumberChip');
-    els.questionTypeChip = $('wbQuestionTypeChip');
     els.questionSource = $('wbQuestionSource');
     els.stampQuestionBtn = $('wbStampQuestionBtn');
     els.collapseQuestionBtn = $('wbCollapseQuestionBtn');
