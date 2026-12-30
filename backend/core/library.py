@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import shutil
@@ -30,6 +31,8 @@ from .models import (
     WhiteboardBoard,
 )
 from .textnorm import strip_example_label, strip_type_label
+
+logger = logging.getLogger(__name__)
 
 CHOICE_TYPES = set(qtypes.CHOICE_TYPES)
 OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
@@ -1501,6 +1504,15 @@ def publish(
 
                 carry(superseded_ids, publication)
                 library_fts.delete_publications(superseded_ids)
+                from . import library_folders
+
+                def carry_folder_refs(old_ids=superseded_ids, new_id=publication.pk):
+                    try:
+                        library_folders.carry_publication_reference(old_ids, new_id)
+                    except Exception:
+                        logger.warning("新版本发布后同步文件夹引用失败，等待下次读取时自动修复", exc_info=True)
+
+                transaction.on_commit(carry_folder_refs)
             if latest is not None:
                 from . import library_tagging
 

@@ -252,4 +252,54 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
     const bareTex = bareMatch[1].replace(/^\$\$|\$\$$/g, '').trim();
     assert.ok(katex.renderToString(bareTex, { displayMode: true, throwOnError: true }).includes('katex-display'));
   });
+
+  await t.test('统一编辑换新版本号后同步迁移自建文件夹与资料文件夹引用', () => {
+    const vm = require('node:vm');
+    const helpers = [
+      functionSource(content, 'replaceQuestionIdInList'),
+      functionSource(content, 'migrateQuestionIdInFolderData'),
+    ].join('\n');
+    assert.ok(helpers.includes('function migrateQuestionIdInFolderData('), '应定义文件夹引用迁移纯函数');
+    const sandbox = {};
+    vm.runInNewContext(`${helpers}\nglobalThis.migrate = migrateQuestionIdInFolderData;`, sandbox);
+    const folders = [
+      { id: 'uf1', name: '9题', questionIds: ['old', 'q2', 'old'] },
+      { id: 'uf2', name: '不动', questionIds: ['q3'] },
+    ];
+    const overrides = {
+      doc1: {
+        added: ['old', 'q2'],
+        removed: ['old', 'q5'],
+        sections: { old: { label: '旧' }, q8: { label: '保' }, new: { label: '已有' } },
+      },
+      doc2: { added: ['q9'] },
+    };
+    const migrated = sandbox.migrate(folders, overrides, 'old', 'new');
+    const out = JSON.parse(JSON.stringify(migrated));
+    assert.deepEqual(out.folders[0].questionIds, ['new', 'q2'], '文件夹内旧版本号应替换为新版本号并去重');
+    assert.deepEqual(out.folders[1].questionIds, ['q3'], '无旧引用的文件夹保持不变');
+    assert.deepEqual(out.overrides.doc1.added, ['new', 'q2']);
+    assert.deepEqual(out.overrides.doc1.removed, ['new', 'q5']);
+    assert.deepEqual(out.overrides.doc1.sections, {
+      new: { label: '已有' },
+      q8: { label: '保' },
+    }, '资料文件夹章节映射应迁移，已有新版本键优先保留');
+    assert.deepEqual(out.overrides.doc2, { added: ['q9'] });
+    assert.equal(out.foldersChanged, true);
+    assert.equal(out.overridesChanged, true);
+
+    const unchanged = JSON.parse(JSON.stringify(
+      sandbox.migrate([{ id: 'uf3', questionIds: ['q1'] }], { doc3: { added: ['q1'] } }, 'old', 'new'),
+    ));
+    assert.equal(unchanged.foldersChanged, false);
+    assert.equal(unchanged.overridesChanged, false);
+
+    const migrateRange = functionSource(content, 'migrateQuestionIdAfterEdit');
+    assert.match(migrateRange, /migrateQuestionIdInFolderData/, '编辑版本迁移应调用文件夹纯函数');
+    assert.match(migrateRange, /readUserFolders/, '编辑版本迁移应读取自建文件夹');
+    assert.match(migrateRange, /writeUserFolders/, '编辑版本迁移应写回并同步自建文件夹');
+    assert.match(migrateRange, /readDocFolderOverrides/, '编辑版本迁移应读取资料文件夹覆盖');
+    assert.match(migrateRange, /writeDocFolderOverrides/, '编辑版本迁移应写回资料文件夹覆盖');
+    assert.match(migrateRange, /renderFolderTree/, '迁移后应重绘文件夹树，更新计数');
+  });
 });
