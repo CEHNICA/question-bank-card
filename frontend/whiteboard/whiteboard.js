@@ -746,23 +746,33 @@
    *  - 开启后鼠标在画笔工具下只作为标准鼠标用于点击/拖拽图形、手柄与坐标系点，绝不落墨画线；
    *  - 一旦检测到数位笔事件会自动开启并记忆，用户也可随时在菜单中手动开关。
    */
-  function applyMouseInteractOnly(enabled, { persist = true } = {}) {
+  function applyMouseInteractOnly(enabled, { persist = true, deferUi = false } = {}) {
     state.mouseInteractOnly = Boolean(enabled);
     if (persist) {
       writePref(STORAGE_KEYS.mouseInteractOnly, state.mouseInteractOnly ? '1' : '0');
     }
-    if (els.canvasStage) {
-      els.canvasStage.dataset.mouseInteractOnly = state.mouseInteractOnly ? '1' : '0';
-    }
-    if (document.documentElement?.dataset) {
-      document.documentElement.dataset.wbMouseInteractOnly = state.mouseInteractOnly ? '1' : '0';
-    }
-    if (els.mouseInteractBtn) {
-      els.mouseInteractBtn.setAttribute('aria-pressed', String(state.mouseInteractOnly));
-      els.mouseInteractBtn.classList.toggle('is-active', state.mouseInteractOnly);
-    }
-    if (els.mouseInteractState) {
-      els.mouseInteractState.textContent = state.mouseInteractOnly ? '开' : '关';
+    const applyUi = () => {
+      const enabledNow = state.mouseInteractOnly;
+      if (els.canvasStage) {
+        els.canvasStage.dataset.mouseInteractOnly = enabledNow ? '1' : '0';
+      }
+      if (document.documentElement?.dataset) {
+        document.documentElement.dataset.wbMouseInteractOnly = enabledNow ? '1' : '0';
+      }
+      if (els.mouseInteractBtn) {
+        els.mouseInteractBtn.setAttribute('aria-pressed', String(enabledNow));
+        els.mouseInteractBtn.classList.toggle('is-active', enabledNow);
+      }
+      if (els.mouseInteractState) {
+        els.mouseInteractState.textContent = enabledNow ? '开' : '关';
+      }
+    };
+    if (deferUi && typeof Promise === 'function') {
+      // 首次落笔检测到数位笔时，把工具栏/属性写入推迟到当前事件处理结束之后，
+      // 避免在 pointerdown 里立刻触发整棵工具栏子树的样式重算。
+      Promise.resolve().then(applyUi);
+    } else {
+      applyUi();
     }
   }
 
@@ -1653,11 +1663,26 @@
     if (els.undoBtn) els.undoBtn.disabled = !(hist && hist.undoStackSize > 0);
     if (els.redoBtn) els.redoBtn.disabled = !(hist && hist.redoStackSize > 0);
     window.Undo?.notify?.('whiteboard');
-    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    // 只有激光覆盖层上确有手柄 / 高亮 / 拖拽反馈时才重绘；普通笔迹提交后整屏清屏纯属浪费。
+    const hasOverlay = Boolean(
+      state.activeParamShapeEntry || state.armedShapeMoveEntry || state.lastSnappedEntry
+      || state.activeSnapRing || state.objectSnapFeedback || state.selectedSharedNodeId
+      || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active
+      || state.paramHandleDrag?.active || state.spaceDrag?.active
+      || state.axesInteraction?.active || state.axesSnip?.dragging || state.axesHover
+      || state.mathPanel?.open || state.paramCard?.open
+      || state.fxParticles?.length
+      || state.laserState?.trailPoints?.length || state.laserState?.lingerStrokes?.length
+    );
+    if (hasOverlay && typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function closeToolPopover() {
+    const wasOpen = state.openPopoverTool != null
+      || (els.toolPopover && !els.toolPopover.hidden)
+      || Boolean(els.canvasStage?.classList.contains('has-popover'));
     state.openPopoverTool = null;
+    if (!wasOpen) return;
     if (els.toolPopover) els.toolPopover.hidden = true;
     if (els.canvasStage) els.canvasStage.classList.remove('has-popover');
   }
@@ -2064,12 +2089,34 @@
     const next = mode === 'pen' ? 'pen' : 'mouse';
     if (next === 'pen' && !state.mouseInteractOnly && readPref(STORAGE_KEYS.mouseInteractOnly, '') !== '0') {
       // 首次感知数位笔即自动分离「笔写字 / 鼠标仅交互」，避免放下笔用鼠标交互时误画出墨迹
-      applyMouseInteractOnly(true, { persist: true });
+      applyMouseInteractOnly(true, { persist: true, deferUi: true });
     }
     if (state.inputMode === next) return;
+    // 先记下当前是否有任何需要激光覆盖层重绘的内容；空白画布第一次落笔不应触发整屏清屏。
+    const hadOverlay = Boolean(
+      state.axesHover || state.activeSnapRing || state.objectSnapFeedback
+      || state.activeParamShapeEntry || state.armedShapeMoveEntry || state.lastSnappedEntry
+      || state.selectedSharedNodeId || state.activeImageOverlay?.subtle || state.activeImageOverlay?.showPill
+      || state.fxParticles?.length
+      || state.laserState?.trailPoints?.length || state.laserState?.lingerStrokes?.length
+      || els.canvasStage?.classList?.contains?.('is-shape-move-hover')
+      || els.canvasStage?.classList?.contains?.('is-param-handle-hover')
+      || els.canvasStage?.classList?.contains?.('is-eq-label-hover')
+      || els.canvasStage?.classList?.contains?.('is-axes-interactive-hover')
+    );
     state.inputMode = next;
-    if (els.canvasStage) els.canvasStage.dataset.inputMode = next;
-    if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = next;
+    const applyModeUi = () => {
+      const cur = state.inputMode === 'pen' ? 'pen' : 'mouse';
+      if (els.canvasStage) els.canvasStage.dataset.inputMode = cur;
+      if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = cur;
+    };
+    if (typeof Promise === 'function') {
+      // 输入源切换多半发生在 pointerdown 首行，延后到事件结束再写 data 属性，
+      // 避免抬笔/落笔路径上同步 flush 样式与布局。
+      Promise.resolve().then(applyModeUi);
+    } else {
+      applyModeUi();
+    }
     if (next === 'pen') {
       if (state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
         clearCanvasImageOverlay();
@@ -2081,8 +2128,8 @@
       els.canvasStage?.classList.remove('is-param-handle-hover');
       setShapeMoveHover(false);
     }
-    // 切换输入源时立即刷新覆盖层：笔模式隐藏所有控制点与高亮框，鼠标模式重新浮现
-    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    // 切换输入源时立即刷新覆盖层：仅当确有覆盖层需要擦除/重绘时才启动激光帧循环。
+    if (hadOverlay && typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   // #155：端点吸附自动合并为共享顶点，联动拖拽与显式 [分解]
@@ -3799,8 +3846,17 @@
 
   function getCanvasHitPointFromClient(clientX, clientY) {
     if (!els.canvasHost || !els.canvasStage) return null;
-    const renderArea = els.canvasHost.querySelector('.imageEditorRenderArea');
-    const hitRect = (renderArea || els.canvasStage).getBoundingClientRect();
+    // pointerdown / pointermove 已经量过舞台矩形时直接复用，避免每次落点命中都
+    // querySelector + getBoundingClientRect 触发一次同步布局。
+    let hitRect = state.stagePointerRect || null;
+    if (!hitRect) {
+      const cachedEl = state.renderAreaEl;
+      const renderArea = cachedEl && cachedEl.isConnected
+        ? cachedEl
+        : els.canvasHost.querySelector('.imageEditorRenderArea');
+      if (renderArea) state.renderAreaEl = renderArea;
+      hitRect = (renderArea || els.canvasStage).getBoundingClientRect();
+    }
     if (!hitRect || (!hitRect.width && !hitRect.height)) return null;
     return { x: clientX - hitRect.left, y: clientY - hitRect.top };
   }
@@ -4153,19 +4209,33 @@
   function hideSnapPill({ keepArmedMove = false } = {}) {
     clearTimeout(state.snapPillTimer);
     state.snapPillTimer = null;
+    const hadSnapState = Boolean(
+      state.lastSnappedEntry || state.snapPillAnchorCanvas || state.activeParamShapeEntry
+      || state.activeSnapRing || state.objectSnapFeedback,
+    );
     state.lastSnappedEntry = null;
     state.snapPillAnchorCanvas = null;
+    let changed = hadSnapState;
     if (els.snapPill) {
-      els.snapPill.hidden = true;
-      els.snapPill.classList.remove('is-below');
+      if (!els.snapPill.hidden) {
+        els.snapPill.hidden = true;
+        changed = true;
+      }
+      if (els.snapPill.classList?.contains?.('is-below')) {
+        els.snapPill.classList.remove('is-below');
+        changed = true;
+      }
     }
     if (!keepArmedMove && state.armedShapeMoveEntry) {
       state.armedShapeMoveEntry = null;
+      changed = true;
     }
-    if (!state.armedShapeMoveEntry && els.canvasStage) {
+    if (!state.armedShapeMoveEntry && els.canvasStage?.classList?.contains?.('is-shape-move-hover')) {
       els.canvasStage.classList.remove('is-shape-move-hover');
+      changed = true;
     }
-    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    // 空白画布落笔时没有任何磁吸/手柄覆盖层，跳过无意义的整屏激光 Canvas 清屏。
+    if (changed && typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function showSnapPill(entry, { anchorScreen = null } = {}) {
@@ -6814,6 +6884,10 @@
   function hideAxesPrompt() {
     const ap = state.axesPrompt;
     if (!ap) return;
+    const hasPromptState = ap.visible || ap.timer || ap.checkTimer || ap.arrowA || ap.arrowB
+      || ap.pairKey || ap.originCanvas || ap.hovering
+      || Boolean(els.axesPrompt && !els.axesPrompt.hidden);
+    if (!hasPromptState) return;
     clearTimeout(ap.timer);
     clearTimeout(ap.checkTimer);
     ap.timer = null;
@@ -11338,14 +11412,21 @@
 
   function scheduleHistoryFrameCapture({ force = false } = {}) {
     clearTimeout(state.historyFrameTimer);
-    state.historyFrameTimer = setTimeout(() => {
+    const run = () => {
+      // 正在落笔时不做整帧 canvas 编码，避免把 15–30ms 的同步截图塞进书写帧里。
+      if (state.isStrokeActive) {
+        state.historyFrameTimer = setTimeout(run, 300);
+        return;
+      }
       state.historyFrameTimer = null;
       captureHistoryFrameNow({ force });
-    }, force ? 450 : 1600);
+    };
+    state.historyFrameTimer = setTimeout(run, force ? 450 : 1600);
   }
 
   function captureHistoryFrameNow({ force = false } = {}) {
     if (!state.editor || !els.canvasHost) return;
+    if (state.isStrokeActive) return;
     const activeEls = collectActiveStrokeElements();
     if (activeEls.length === 0) return;
     const now = Date.now();
@@ -15071,7 +15152,11 @@
   }
 
   function hideCardFigBar() {
+    const wasOpen = Boolean(state.cardFigBarOpen)
+      || Boolean(els.cardFigBar && !els.cardFigBar.hidden)
+      || Boolean(els.cardFigHandle && els.cardFigHandle.classList.contains('is-active'));
     state.cardFigBarOpen = false;
+    if (!wasOpen) return;
     if (els.cardFigBar) els.cardFigBar.hidden = true;
     if (els.cardFigHandle) els.cardFigHandle.classList.remove('is-active');
   }
@@ -16056,9 +16141,17 @@
     editRevision++;
     state.dirty = true;
     clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(() => {
+    const run = () => {
+      // 用户停笔超过 1.8s 后又起笔时，自动保存可能正好撞上这一笔的书写过程；
+      // 把含 PNG 编码的保存推迟到抬笔之后，避免写字中途掉帧。
+      if (state.isStrokeActive) {
+        state.saveTimer = setTimeout(run, 300);
+        return;
+      }
+      state.saveTimer = null;
       void saveCurrentBoard({ silent: true });
-    }, 1800);
+    };
+    state.saveTimer = setTimeout(run, 1800);
   }
 
   function setSyncBarVisible(visible) {
@@ -17237,6 +17330,7 @@
     }
     if (typeof ResizeObserver === 'function' && els.canvasStage) {
       const stageRo = new ResizeObserver(() => {
+        state.stagePointerRect = null;
         const nextW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
         if (nextW > 0 && Math.abs(nextW - (state.lastStageWidth || 0)) >= 4) {
           const prevW = state.lastStageWidth || nextW;
@@ -18028,7 +18122,7 @@
         if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
         setInputMode('mouse');
       }
-      if (els.canvasStage) {
+      if (els.canvasStage && !state.stagePointerRect) {
         state.stagePointerRect = els.canvasStage.getBoundingClientRect();
       }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
@@ -18083,7 +18177,7 @@
             }
           }
         }
-        if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
+        if (moveHover !== Boolean(els.canvasStage?.classList?.contains?.('is-shape-move-hover'))) {
           setShapeMoveHover(moveHover);
         }
         const prevH = state.axesHover;

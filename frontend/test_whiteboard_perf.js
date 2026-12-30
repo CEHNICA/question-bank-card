@@ -215,3 +215,154 @@ test("书写过程复用 pointerdown 测得的舞台矩形，抬笔/取消/窗�
   assert.match(wbJs, /window\.addEventListener\('pointerup'[\s\S]{0,200}state\.stagePointerRect = null;/);
   assert.match(wbJs, /window\.addEventListener\('resize',\s*\(\)\s*=>\s*\{\s*state\.stagePointerRect = null;/);
 });
+
+const vm = require("node:vm");
+const { functionSource } = require("./test_eagle_source");
+
+test("首笔不触发无意义的整屏激光清屏，并复用舞台矩形缓存", () => {
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+
+  // pointermove 只在缓存缺失时量舞台，舞台尺寸变化（含侧栏开合）时失效缓存
+  assert.match(
+    wbJs,
+    /els\.canvasStage && !state\.stagePointerRect\)\s*\{\s*state\.stagePointerRect = els\.canvasStage\.getBoundingClientRect\(\);/,
+  );
+  assert.match(wbJs, /stageRo = new ResizeObserver\(\(\) => \{\s*state\.stagePointerRect = null;/);
+  assert.match(wbJs, /let hitRect = state\.stagePointerRect \|\| null;/);
+
+  // 1) 空白画布：hideSnapPill 无可见覆盖层时不启动激光循环
+  const stageClasses = new Set();
+  const pillClasses = new Set();
+  const snapPill = {
+    hidden: true,
+    classList: {
+      contains: (c) => pillClasses.has(c),
+      remove: (c) => pillClasses.delete(c),
+    },
+  };
+  let laserCalls = 0;
+  const ctx = {
+    state: {
+      lastSnappedEntry: null,
+      snapPillAnchorCanvas: null,
+      activeParamShapeEntry: null,
+      activeSnapRing: null,
+      objectSnapFeedback: null,
+      armedShapeMoveEntry: null,
+      snapPillTimer: null,
+    },
+    els: {
+      snapPill,
+      canvasStage: {
+        classList: {
+          contains: (c) => stageClasses.has(c),
+          remove: (c) => stageClasses.delete(c),
+        },
+      },
+    },
+    clearTimeout: () => {},
+    ensureLaserLoop: () => { laserCalls += 1; },
+  };
+  vm.runInNewContext(functionSource(wbJs, "hideSnapPill") + "\nglobalThis.__hide = hideSnapPill;", ctx);
+  ctx.__hide();
+  assert.equal(laserCalls, 0, "空白画布落笔不应调度全屏激光清屏");
+  assert.equal(snapPill.hidden, true);
+
+  ctx.state.lastSnappedEntry = { element: {} };
+  snapPill.hidden = false;
+  pillClasses.add("is-below");
+  ctx.__hide();
+  assert.equal(laserCalls, 1, "确有磁吸胶囊要收起时仍应重绘覆盖层");
+  assert.equal(snapPill.hidden, true);
+
+  // 2) getCanvasHitPointFromClient 优先复用已量好的 stagePointerRect，不再查 DOM / 量布局
+  let queries = 0;
+  let rectReads = 0;
+  const renderArea = {
+    isConnected: true,
+    getBoundingClientRect: () => {
+      rectReads += 1;
+      return { left: 10, top: 20, width: 200, height: 100 };
+    },
+  };
+  const hitCtx = {
+    state: { stagePointerRect: { left: 4, top: 8, width: 300, height: 200 }, renderAreaEl: null },
+    els: {
+      canvasHost: { querySelector: () => { queries += 1; return renderArea; } },
+      canvasStage: { getBoundingClientRect: () => { rectReads += 1; return { left: 0, top: 0, width: 1, height: 1 }; } },
+    },
+  };
+  vm.runInNewContext(functionSource(wbJs, "getCanvasHitPointFromClient") + "\nglobalThis.__hit = getCanvasHitPointFromClient;", hitCtx);
+  const hitA = hitCtx.__hit(54, 78);
+  assert.equal(hitA.x, 50);
+  assert.equal(hitA.y, 70);
+  assert.equal(queries, 0);
+  assert.equal(rectReads, 0);
+  hitCtx.state.stagePointerRect = null;
+  const hitB = hitCtx.__hit(60, 70);
+  assert.equal(hitB.x, 50);
+  assert.equal(hitB.y, 50);
+  assert.equal(queries, 1);
+  assert.equal(rectReads, 1);
+  hitCtx.__hit(70, 80);
+  assert.equal(queries, 1, "renderArea 元素引用应缓存复用");
+});
+
+test("历史帧截图与自动保存撞上进行中的笔迹时延后到抬笔后再执行", () => {
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  let seq = 1;
+  const timers = new Map();
+  const captured = [];
+  const saved = [];
+  const ctx = {
+    state: {
+      isStrokeActive: true,
+      historyFrameTimer: null,
+      saveTimer: null,
+      dirty: false,
+      boardReadOnly: false,
+    },
+    setTimeout: (fn, ms) => { const id = seq++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    isCurrentBoardReadOnly: () => false,
+    captureHistoryFrameNow: (opts) => { captured.push(opts); },
+    saveCurrentBoard: (opts) => { saved.push(opts); },
+  };
+  vm.runInNewContext(
+    "var editRevision = 0;\n"
+      + functionSource(wbJs, "scheduleHistoryFrameCapture") + "\n"
+      + functionSource(wbJs, "scheduleAutoSave") + "\n"
+      + "globalThis.__api = { scheduleHistoryFrameCapture, scheduleAutoSave };",
+    ctx,
+  );
+  const api = ctx.__api;
+  const popTimer = () => {
+    const last = [...timers.entries()].pop();
+    assert.ok(last, "应存在已调度的定时器");
+    timers.delete(last[0]);
+    last[1].fn();
+    return last[1].ms;
+  };
+
+  api.scheduleHistoryFrameCapture({ force: true });
+  assert.equal(popTimer(), 450);
+  assert.equal(captured.length, 0, "落笔中不得同步做整帧 canvas 编码");
+  assert.equal(popTimer(), 300, "落笔中应短间隔重试");
+  ctx.state.isStrokeActive = false;
+  popTimer();
+  assert.equal(captured.length, 1, "抬笔后补拍一次历史帧");
+  assert.equal(captured[0].force, true);
+  assert.equal(ctx.state.historyFrameTimer, null);
+
+  ctx.state.isStrokeActive = true;
+  api.scheduleAutoSave();
+  assert.equal(ctx.state.dirty, true);
+  assert.equal(popTimer(), 1800);
+  assert.equal(saved.length, 0, "落笔中不得触发含 PNG 编码的自动保存");
+  assert.equal(popTimer(), 300, "落笔中应短间隔重试");
+  ctx.state.isStrokeActive = false;
+  popTimer();
+  assert.equal(saved.length, 1, "抬笔后再执行自动保存");
+  assert.equal(saved[0].silent, true);
+  assert.equal(ctx.state.saveTimer, null);
+});
