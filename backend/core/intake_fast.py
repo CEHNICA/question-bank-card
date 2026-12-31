@@ -1419,6 +1419,39 @@ def snap_page_to_blocks(cards, page_idx, page_blocks):
     }
 
 
+def _recover_unnumbered_options(obj, previous):
+    """Some page reads use our sentinel 0 but omit continued. Require independent evidence."""
+    rows = obj.get("questions") if isinstance(obj, dict) else None
+    if not previous or not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return False
+    row = rows[0]
+    if (
+        row.get("number") not in (0, "0")
+        or row.get("continued") is not None
+        or str(row.get("stem") or "").strip()
+        or not previous.get("stem")
+        or previous.get("question_type") not in (*qtypes.CHOICE_TYPES, "unknown")
+        or row.get("question_type") not in qtypes.CHOICE_TYPES
+        or (row.get("section") and previous.get("section") and row["section"] != previous["section"])
+    ):
+        return False
+    options = row.get("options")
+    if not isinstance(options, dict) or len(options) < 2 or not set(options).issubset("ABCDEFGH"):
+        return False
+    keys = "".join(sorted(options))
+    if keys not in "ABCDEFGH" or "A" in keys:
+        return False
+    if len(rows) > 1 and (not isinstance(rows[1], dict) or str(rows[1].get("number")) != str(previous["number"] + 1)):
+        return False
+    old = previous.get("options") or {}
+    if any(k >= keys[0] and str(v).strip() not in ("", "[无法辨认]") for k, v in old.items()):
+        return False
+    if any(f.get("slot") in options for f in previous.get("figures", [])):
+        return False
+    row["continued"] = True
+    return True
+
+
 def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
     """Decode one page response and run it through the shared card parser."""
     obj = decode_json(raw)
@@ -1426,6 +1459,7 @@ def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
     if blocks:
         attach_block_geometry(obj, blocks)
         overlap_notes = _shared_block_notes(obj, blocks, idx)
+    _recover_unnumbered_options(obj, previous)
     payload = json.dumps(obj, ensure_ascii=False)
     cards, notes = parse_page(payload, paper, idx, previous, structured=True, allow_shared_regions=True)
     source = "block" if blocks else "vision"
@@ -1497,6 +1531,48 @@ def mark_option_fragment(row, blocks):
         row["_printed_options"] = labels
 
 
+def trim_option_tail(card, blocks):
+    """Stop an oversized continuation frame before a printed next-section title."""
+    regions = card.get("regions") or []
+    if len(regions) < 2 or regions[0]["page_idx"] == regions[-1]["page_idx"] or card.get("figures"):
+        return
+    last = regions[-1]
+    page = last["page_idx"]
+    if regions[-2]["page_idx"] == page:
+        return
+    keys = set(card.get("options") or {})
+    if not set("ABCD").issubset(keys):
+        return
+    left, top, right, bottom = last["bbox"]
+    local = sorted(
+        (
+            b
+            for b in blocks
+            if b.get("page_idx") == page
+            and b.get("bbox")
+            and b.get("type") == "text"
+            and abs(b["bbox"][0] - left) < 35
+            and top <= b["bbox"][1] < bottom
+        ),
+        key=lambda b: b["bbox"][1],
+    )
+    labels = []
+    for b in local:
+        text = (b.get("text") or "").strip()
+        if re.match(r"^[一二三四五六七八九十]+[、.．]\s*(?:填空题|解答题|选择题|判断题|单项选择题|多项选择题)", text):
+            y = b["bbox"][1]
+            letters = "".join(k for k, _ in labels)
+            if (
+                len(labels) >= 2
+                and letters in "ABCDEFGH"
+                and letters[-1] == max(keys)
+                and max(end for _, end in labels) < y - 2
+            ):
+                last["bbox"] = [left, top, right, y - 2]
+            return
+        labels.extend((k, b["bbox"][3]) for k in re.findall(r"(?:^|\s)([A-H])\s*[.．、:：)）]", text))
+
+
 def recover_option_region(card, blocks, notes):
     """Include the next unlabelled formula in the review crop, never guess its text."""
     keys = option_keys(card) | set(card.get("_printed_options", []))
@@ -1539,9 +1615,18 @@ def recover_option_region(card, blocks, notes):
         existing["bbox"] = expanded
         card["_option_context"] = True
         return
-    if segment.center_in_regions(first, block["bbox"], regions):
+    missing_a = "A" not in keys or "无法辨认" in (card.get("options") or {}).get("A", "")
+    if not missing_a:
         return
-    if "A" in keys or len(regions) == 12:
+    for region in regions:
+        if region["page_idx"] != first:
+            continue
+        x0, y0, x1, y1 = region["bbox"]
+        if x0 <= left and x1 >= r and y0 <= t <= y1:
+            region["bbox"] = [min(x0, expanded[0]), y0, x1, max(y1, b)]
+            card["_option_context"] = True
+            return
+    if len(regions) == 12:
         return
     regions.insert(regions.index(anchor) + 1, {"page_idx": first, "bbox": expanded})
     if card.get("_block_ids"):

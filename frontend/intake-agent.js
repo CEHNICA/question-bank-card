@@ -409,6 +409,7 @@ window.QBIntakeAgent = {
       const checks = job?.report?.fast?.checks;
       if (job?.state === "done" && data.count && checks) {
         const fixes = [
+          checks.excluded && "已排除 " + checks.excluded + " 张非配图",
           checks.grids && `已关联 ${checks.grids} 题的图片选项`,
           checks.added_options && `已补回 ${checks.added_options} 个选项`,
           checks.symbols && `已核正 ${checks.symbols} 处公式符号`,

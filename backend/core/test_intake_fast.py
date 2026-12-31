@@ -125,6 +125,123 @@ class FastIntakeTests(TestCase):
             ensure_ascii=False,
         )
 
+    def test_optional_ink_checks_preserve_original_and_can_restore(self):
+        self.start.update(mode="auto", budget=4)
+        Block.objects.create(paper=self.paper, seq=12, type="image", page_idx=0, bbox=[150, 100, 210, 144])
+        self.request.side_effect = [self.block_page_zero(), self.block_page_one(), '{"1":"T"}', '{"1":"N"}']
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["calls"], 4)
+        self.assertEqual(job["report"]["fast"]["checks"]["excluded"], 1)
+        q = self.paper.questions.get(number=1)
+        self.assertFalse(q.approved)
+        self.assertEqual(len(q.figure_candidates), 1)
+        self.assertEqual(q.figures, [])
+        self.assertFalse(self.client.get(self.url).json()["figure_checks"])
+        key = next(iter(q.figure_review["ink_audit"]["candidates"]))
+        r = self.client.post(
+            f"/api/questions/{q.pk}/restore-ink-figure",
+            {"candidate_key": key, "slot": "stem"},
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        q.refresh_from_db()
+        self.assertEqual(q.figures[0]["bbox"], q.figure_candidates[0]["bbox"])
+
+    def test_no_optional_first_call_without_two_spare_calls(self):
+        self.start.update(mode="auto", budget=3)
+        Block.objects.create(paper=self.paper, seq=12, type="image", page_idx=0, bbox=[150, 100, 210, 144])
+        self.request.side_effect = [self.block_page_zero(), self.block_page_one()]
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["calls"], 2)
+        self.assertTrue(self.client.get(self.url).json()["figure_checks"])
+
+    def test_protect_claims_cues_and_incomplete_options(self):
+        card = {
+            "regions": [{"page_idx": 0, "bbox": [0, 0, 950, 950]}],
+            "stem": "选择",
+            "options": dict.fromkeys("ABCD", "x"),
+            "question_type": "single_choice",
+        }
+        block = {"page_idx": 0, "bbox": [10, 10, 150, 150], "type": "image"}
+        for extra in ({"stem": "如图所示"}, {"figures": [block]}, {"options": {"A": "x"}}):
+            self.assertFalse(agent.checks.unassigned_images([{**card, **extra}], [block]))
+        self.assertFalse(agent.checks.unassigned_images([card, dict(card)], [block]))
+        self.assertFalse(agent.checks.unassigned_images([card, {"figures": [block]}], [block]))
+
+    def test_disagreement_or_wrong_image_numbers_keep_candidates(self):
+        cards = [{}, {}, {}]
+        pairs = [(c, {"page_idx": i, "bbox": [20, 20, 400, 400]}) for i, c in enumerate(cards)]
+
+        def page(i):
+            return Image.new("RGB", (160, 160), "white")
+
+        for result in ({"1": "N"}, {"1": "U", "2": "Y"}):
+            answers = iter([{"1": "H", "2": "P", "3": "T"}, result])
+            self.assertEqual(
+                agent.checks.check_printed_images(pairs, page, lambda *_, answers=answers: next(answers)), 0
+            )
+        answers = iter([{"1": "H", "2": "P", "3": "T"}, {"1": "N", "2": "Y"}])
+        self.assertEqual(agent.checks.check_printed_images(pairs, page, lambda *_, answers=answers: next(answers)), 1)
+        self.assertEqual(cards[:2], [{}, {}])
+        self.assertTrue(cards[2]["_ink_checks"])
+
+    def test_two_formula_crops_share_one_call_with_separate_context(self):
+        self.start.update(mode="auto", budget=3)
+        self.b10.text = "1. Calculate $a^{5}+2=8$ now."
+        self.b10.save()
+        self.b11.text = "2. Solve $x^{3}+7=0$."
+        self.b11.save()
+        first = json.loads(self.block_page_zero())
+        first["questions"][0]["stem"] = "Calculate $a^{4}+2=8$ now."
+        first["questions"][1]["stem"] = "Solve $x^{2}+7=0$."
+
+        def respond(prompt, images, *args, **kwargs):
+            if prompt == agent.checks.BATCH_LINE_PROMPT:
+                self.assertEqual(len(images), 2)
+                return json.dumps({"texts": ["Calculate $a^{5}+2=8$ now.", "Solve $x^{3}+7=0$."]})
+            return self.block_page_one() if "第 2/2 页" in prompt else json.dumps(first)
+
+        self.request.side_effect = respond
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["calls"], 3)
+        self.assertEqual(job["report"]["fast"]["checks"]["symbols"], 2, job["report"]["fast"])
+        self.assertEqual(agent.checks.split_transcripts('{"texts":["missing"]}', 2), [None, None])
+
+    def test_optional_throttle_keeps_cards_when_no_retry_budget(self):
+        self.start.update(mode="auto", budget=4)
+        Block.objects.create(paper=self.paper, seq=12, type="image", page_idx=0, bbox=[150, 100, 210, 144])
+        self.request.side_effect = [self.block_page_zero(), self.block_page_one(), agent.ai.RateLimitError("limited")]
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["calls"], 3)
+        self.assertEqual(self.paper.questions.count(), 3)
+        self.assertTrue(self.client.get(self.url).json()["figure_checks"])
+
+    def test_magnifications_keep_the_original_line_and_require_matching_bars(self):
+        img = Image.new("RGB", (800, 100), "white")
+        draw = agent.checks.ImageDraw.Draw(img)
+        for x, y in [(30, 46), (305, 49), (508, 53)]:
+            draw.rectangle((x, y, x + 130, y + 2), fill="black")
+        spot = {"page_idx": 0, "bbox": [0, 0, 800, 100], "before": "cx^"}
+        extra = agent.checks.magnify_numerators(img, [spot] * 3)
+        self.assertGreater(extra.height, img.height)
+        self.assertEqual(extra.crop((0, 0, img.width, img.height)).tobytes(), img.tobytes())
+        self.assertIs(img, agent.checks.magnify_numerators(img, [spot] * 2))
+        self.assertIs(img, agent.checks.magnify_numerators(img, [{**spot, "before": "m_"}] * 3))
+
+    def test_written_work_with_graph_cue_never_auto_excluded(self):
+        img = {"page_idx": 0, "bbox": [80, 80, 220, 220], "type": "image"}
+        card = {"regions": [img], "question_type": "free_response", "stem": "如图所示，求面积。"}
+        self.assertFalse(agent.checks.unassigned_images([card], [img]))
+        card["stem"] = "求参数范围。"
+        self.assertEqual(len(agent.checks.unassigned_images([card], [img])), 1)
+        with patch.object(agent.checks.figure_ink, "auto_exclude_enabled", return_value=False):
+            self.assertFalse(agent.checks.unassigned_images([card], [img]))
+
     def test_adaptive_formula_conflict_only_changes_verified_character(self):
         self.start["mode"] = "auto"
         self.b11.text = "2. Solve $x^{3}+7=0$."
@@ -807,6 +924,66 @@ class FastIntakeTests(TestCase):
         ):
             with self.subTest(change=change):
                 self.assertFalse(agent._option_continuation(head, {**tail, **change}))
+
+    def test_zero_number_options_can_replace_only_placeholders_and_extend_clipped_formula(self):
+        head = {
+            "number": 11,
+            "section": "",
+            "stem": "已知函数",
+            "question_type": "multiple_choice",
+            "figures": [],
+            "options": dict.fromkeys("ABCD", "[无法辨认]"),
+            "regions": [{"page_idx": 0, "bbox": [515, 759, 947, 860]}],
+        }
+        tail = {
+            "number": 0,
+            "stem": "",
+            "question_type": "multiple_choice",
+            "options": {"B": "乙", "C": "丙", "D": "丁"},
+            "boxes": [[60, 70, 470, 210]],
+            "figures": [],
+        }
+        for extra in (
+            {"continued": False},
+            {"stem": "新题"},
+            {"options": {"A": "甲", "B": "乙"}},
+            {"options": {"B": "乙", "D": "丁"}},
+        ):
+            self.assertFalse(fast._recover_unnumbered_options({"questions": [{**tail, **extra}]}, head))
+        self.assertFalse(fast._recover_unnumbered_options({"questions": [dict(tail), {"number": 14}]}, head))
+        self.assertFalse(
+            fast._recover_unnumbered_options({"questions": [dict(tail)]}, {**head, "options": {"C": "已有"}})
+        )
+        rows, _ = fast.normalize_response(
+            json.dumps({"questions": [tail], "warnings": []}), self.paper, 1, head, agent.parse_page
+        )
+        cards = [head]
+        agent.merge(cards, rows)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(head["options"], {"A": "[无法辨认]", **tail["options"]})
+        self.assertEqual(head["stem"], "已知函数")
+        fast.recover_option_region(
+            head,
+            [
+                {"type": "text", "page_idx": 0, "seq": 10, "bbox": [519, 793, 665, 844]},
+                {"type": "equation", "page_idx": 0, "seq": 11, "bbox": [556, 849, 631, 873]},
+            ],
+            [],
+        )
+        self.assertEqual(head["regions"][0]["bbox"], [515, 759, 947, 873])
+        self.assertTrue(fast.needs_reread(head))
+
+    def test_next_section_not_in_option_crop(self):
+        tail = {"page_idx": 1, "bbox": [60, 20, 480, 270]}
+        card = {"regions": [{"page_idx": 0}, tail], "options": dict.fromkeys("ABCD", "text")}
+        blocks = [
+            {"page_idx": 1, "type": "text", "text": text, "bbox": [55, y, 310, y + 40]}
+            for text, y in [("B. choice", 65), ("C. choice D. choice", 140), ("三、填空题", 230)]
+        ]
+        fast.trim_option_tail(card, blocks[:2])
+        self.assertEqual(tail["bbox"][3], 270)
+        fast.trim_option_tail(card, blocks)
+        self.assertEqual(tail["bbox"], [60, 20, 480, 228])
 
     def test_split_options_across_pages_without_continuation(self):
         Block.objects.filter(paper=self.paper).delete()

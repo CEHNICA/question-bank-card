@@ -758,6 +758,21 @@ def apply_cuts(
                     else []
                 )
                 review = spec["review"]
+                if is_direct_text and not figure_review and review.get("ink_checks"):
+                    # Reconcile after snapping. Never infer the identity from row order.
+                    records = {}
+                    for candidate in fig_candidates:
+                        key = figure_policy.candidate_key(candidate)
+                        if key in review["ink_checks"]:
+                            records[key] = {**review["ink_checks"][key], "label": candidate["label"]}
+                    if records:
+                        figure_review["ink_audit"] = {
+                            "version": 1,
+                            "classifier": "intake_double_check_v1",
+                            "model": review["model"],
+                            "batches": 2,
+                            "candidates": records,
+                        }
                 check = {}
                 if review.get("spots") and is_direct_text:
                     from . import pipeline

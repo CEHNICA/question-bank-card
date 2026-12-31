@@ -6603,12 +6603,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const excluded = excludedInkEntries(q);
     if (!excluded.length) return null;
     const details = el("details", "ink-audit-details");
-    const summary = el("summary", "ink-audit-summary", `已自动过滤 ${excluded.length} 张疑似手写候选 · 查看/恢复`);
+    const checked = figureReview(q)?.ink_audit?.classifier === "intake_double_check_v1";
+    const summary = el("summary", "ink-audit-summary", checked
+      ? `已排除 ${excluded.length} 张非配图 · 查看/恢复`
+      : `已自动过滤 ${excluded.length} 张疑似手写候选 · 查看/恢复`);
     const list = el("ul", "ink-audit-list");
     excluded.forEach((entry) => {
       const row = el("li", "ink-audit-item");
       const label = entry.label ? `候选图 #${entry.label}` : "候选图";
-      const note = entry.slot_proposed === "stem" ? "（识读曾认领为题干，两次确认为纯手写）" : "（两次确认为纯手写）";
+      const note = checked ? "（两次核对均未发现印刷配图）" : entry.slot_proposed === "stem" ? "（识读曾认领为题干，两次确认为纯手写）" : "（两次确认为纯手写）";
       row.append(
         el("span", "ink-audit-label", `${label} ${note}`),
         button("恢复为配图", "small", () => { void restoreInkFigure(q, entry.candidate_key); },

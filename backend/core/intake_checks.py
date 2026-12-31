@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 
-from . import qtypes, segment, textnorm
+from PIL import Image, ImageDraw, ImageOps
 
-LINE_PROMPT = """只抄录裁图中的印刷公式和文字。保留原有顺序、变量、上下标与不等号，忽略手写演算。
+from . import figure_ink, figure_policy, imaging, qtypes, segment, textnorm
+
+LINE_PROMPT = """若原行下方有放大细节，它们是原行的分子，核对上标，不重复抄写。只抄录裁图中的印刷公式和文字。保留原有顺序、变量、上下标与不等号，忽略手写演算。
 不要解题或猜测，无法辨认用问号。返回一个 JSON 对象，text 为逐字转录的 LaTeX 字符串。"""
 
 
@@ -150,3 +153,142 @@ def order_columns(rows, notes):
         for row in rows[i + 1 : i + int(match[3])]:
             if re.fullmatch(r"[一二三四五六七八九十]+[、.．]\s*" + match[2], row.get("section", "")):
                 row["section"] = title
+
+
+INK_CHECK = "按图片输入顺序从 1 起逐幅检查试卷裁图。只判定是否有印刷插图，不解题。印刷的坐标轴、图形、线条、表格或图像即使有手写覆盖也标 P。若全部图形均是学生徒手草稿或演算，没有任何印刷图形，纯手写标 H，仅夹杂少量印刷选项字母或正文公式标 T。仅印刷文字也标 T。有疑问标 U。只返回 JSON 对象，键是连续图片编号，值是 P、H、T 或 U。"
+PRINT_CHECK = "逐图检查是否存在原题印刷插图。印刷几何图、示意图、图表、坐标轴、照片、规则线条（即使被笔迹涂改）都回答 Y。注意判断线条是否徒手画出，若只有手绘图形、手写文字或印刷选项、正文、公式，且确定没有印刷插图，则回答 N。印刷文字与印刷插图要区分。无法确认回答 U。仅输出 JSON 对象，键是输入顺序从 1 开始的连续编号，值是 Y、N 或 U。"
+MAX_INK_IMAGES = 14
+
+
+def unassigned_images(cards, blocks):
+    """Inspect only unclaimed candidates in text questions without illustration cues. Never withdraw a selected figure."""
+    if not figure_ink.auto_exclude_enabled():
+        return []
+    claimed = [fig for card in cards for fig in card.get("figures", [])]
+    images = [
+        b
+        for b in blocks
+        if b["type"] == "image" and b.get("bbox") and not segment.figure_in_regions(b["page_idx"], b["bbox"], claimed)
+    ]
+    pending = {}
+    for card in cards:
+        options = card.get("options") or {}
+        choice = card.get("question_type") in qtypes.CHOICE_TYPES and set("ABCD").issubset(options)
+        written = card.get("question_type") == "free_response" and not options
+        if (
+            not (choice or written)
+            or card.get("figures")
+            or not card.get("stem")
+            or "无法辨认" in card["stem"]
+            or re.search("如图|图示|下图|图象|图像|附表|见表", card["stem"])
+            or any(not text.strip() or "无法辨认" in text for text in options.values())
+            or figure_policy.has_figure_cue(card["stem"], options)
+            or any(flag in card.get("_audit_flags", []) for flag in ("选项有缺读", "选项不足"))
+        ):
+            continue
+        for img in images:
+            if segment.figure_in_regions(img["page_idx"], img["bbox"], card["regions"]):
+                key = figure_policy.candidate_key(img)
+                if key:
+                    pending[key] = (card, img) if key not in pending else None
+    return [pair for pair in pending.values() if pair is not None][:MAX_INK_IMAGES]
+
+
+def check_printed_images(pairs, load_page, classify):
+    """Compare independent readings with different scale, order and instructions."""
+
+    def examine(items, second):
+        images = []
+        for _, block in items:
+            crop = imaging.crop_candidate_clean(
+                load_page, block, min_short_side=280 if second else 180, max_pad_px=0 if second else 4
+            )
+            if crop is None:
+                return {}
+            # Keep IDs outside the crop. Similar scraps must remain distinct.
+            tile = ImageOps.expand(crop, border=(0, 36, 0, 0), fill="white")
+            ImageDraw.Draw(tile).text((5, 2), f"#{len(images) + 1}", fill="#225fa8", font=imaging._font(24))
+            images.append(imaging.jpeg_data_url(tile, long_side=640))
+        verdicts = classify(PRINT_CHECK if second else INK_CHECK, images)
+        if not isinstance(verdicts, dict) or set(verdicts) != {str(i + 1) for i in range(len(items))}:
+            return {}
+        return {figure_policy.candidate_key(block): verdicts[str(i + 1)] for i, (_, block) in enumerate(items)}
+
+    if not pairs:
+        return 0
+    first = examine(pairs, False)
+    suspects = [(card, b) for card, b in reversed(pairs) if first.get(figure_policy.candidate_key(b)) in ("H", "T")]
+    if not suspects:
+        return 0
+    second = examine(suspects, True)
+    excluded = 0
+    for card, b in suspects:
+        key = figure_policy.candidate_key(b)
+        if second.get(key) == "N":
+            card.setdefault("_ink_checks", {})[key] = {
+                "stage1": "handwritten" if first[key] == "H" else "non_figure",
+                "stage2": "no_printed_figure",
+                "verdict": "non_figure",
+                "excluded": True,
+                "slot_proposed": "",
+                "option_protected": False,
+            }
+            excluded += 1
+    return excluded
+
+
+BATCH_LINE_PROMPT = "若原行下方有放大细节，它们是原行的分子，请先核对放大部分上标，按放大部分填写原行，不重复抄写。分别逐字抄录裁图中的印刷文字和公式。先看小字，尤其每个分式横线上面分子右上角的数字和字母下标，按可见笔画辨认，勿根据常见题型猜测指数。忽略手写，不解题，不改错。按图片顺序一图一项，不跳项。严格只输出 JSON 对象，texts 是 LaTeX 字符串数组。"
+
+
+def split_transcripts(outcome, count):
+    from .intake_fast import decode_json
+
+    if isinstance(outcome, Exception):
+        return [outcome] * count
+    try:
+        values = decode_json(outcome).get("texts")
+        if isinstance(values, list) and len(values) == count and all(isinstance(s, str) for s in values):
+            return [json.dumps({"text": value}) for value in values]
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return [None] * count
+
+
+def magnify_numerators(crop, spots):
+    """Give repeated exponent conflicts more pixels without changing the source regions."""
+    if (
+        crop is None
+        or len(spots) < 2
+        or len(line_regions(spots)) != 1
+        or not all(s["before"].endswith("^") for s in spots)
+    ):
+        return crop
+    w, h = crop.size
+    if w < 3 * h:
+        return crop
+    # A fraction bar is a long horizontal dark run. Only add magnifications
+    # if the number of separate bars agrees with the disputed numerators.
+    gray = crop.convert("L")
+    runs = []
+    for y in range(h // 3, 2 * h // 3):
+        row = gray.crop((0, y, w, y + 1)).tobytes()
+        spans = [m.span() for m in re.finditer(rb"[\x00-\x88]+", row) if m.end() - m.start() >= max(35, h // 2)]
+        runs.extend((b - a, a, b, y) for a, b in spans)
+    bars = []
+    for _, a, b, y in sorted(runs, reverse=True):
+        if all(b <= x0 or a >= x1 for x0, x1, _ in bars):
+            bars.append((a, b, y))
+    if len(bars) != len(spots):
+        return crop
+    bars.sort()
+    # The full line stays above the enlargement. Don't pass any guessed text.
+    cell = min(w // len(bars), int(h * 2.8))
+    out = Image.new("RGB", (w, h + cell // 2 + 8), "white")
+    out.paste(crop, (0, 0))
+    for i, (x0, x1, y) in enumerate(bars):
+        tile = crop.crop((x0, max(0, y - (x1 - x0) // 2), x1, y))
+        if tile.height < 2:
+            return crop
+        large = tile.resize((cell, round(cell * tile.height / tile.width)), Image.Resampling.LANCZOS)
+        out.paste(large, ((w - cell * len(bars)) // 2 + i * cell, h + 8))
+    return out
