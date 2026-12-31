@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -127,7 +128,8 @@ class CommunityCliTests(SimpleTestCase):
         self.assertEqual(payload["paper_ids"], [PAPER])
         self.assertFalse(payload["include_originals"])
         self.assertEqual(payload["share_fields"], [])
-        self.assertEqual(payload["directory"], dest)
+        # 路径在不同机器上可能规范化成短名（如 RUNNER~1），只比对目录名即可。
+        self.assertEqual(Path(payload["directory"]).name, Path(dest).name)
 
     def test_tasks_reads_tasks_and_history(self):
         self.local.get.return_value = {"tasks": [], "history": []}

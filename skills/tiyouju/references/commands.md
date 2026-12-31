@@ -120,7 +120,7 @@ tiyouju export --draft <草稿ID> --formats split --out "D:\试卷\二单元练�
 
 ## 资源社区（CLI 直接发布到内置题包社区）
 
-把题库里的试卷/教材、文件夹或单题打成题包发布到内置资源社区（community.tiyouju.com）。后台打包上传，用 `tasks` 轮询进度；发布前先在软件里完成社区账号授权。
+`community` 命令组：把题库里的试卷/教材、文件夹或单题打成题包发布到内置资源社区（community.tiyouju.com）。后台打包上传，用 `tasks` 轮询进度；发布前先在软件里完成社区账号授权。
 
 ```powershell
 # 查看本机连接的社区账号与角色（只读）
