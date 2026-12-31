@@ -18,6 +18,7 @@ from . import (
     agent_cutting,
     imaging,
     intake_agent_settings as agent_settings,
+    intake_checks as checks,
     intake_fast as fast,
     intake_geometry,
     intake_panels as panels,
@@ -212,7 +213,10 @@ def command(paper_id, data):
         stamp = source(paper, include_blocks=(mode != "fast"))
         job = Job(paper=paper, mode=mode, source=stamp)
         if mode == "fast":
-            job.report = {"_fast_strategy": _normalize_fast_strategy(data.get("fast_strategy"))}
+            strategy = _normalize_fast_strategy(data.get("fast_strategy"))
+            if requested_auto and data.get("fast_strategy") in (None, "", "auto"):
+                strategy = "adaptive"
+            job.report = {"_fast_strategy": strategy}
     if mode in ("ai", "fast"):
         config = settings_info()
         if not config["ready"]:
@@ -667,9 +671,17 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
             agent_cutting._prepare_text_fields({**card, "stem": card["stem"].strip() or "续题"})
             if continued:
                 overlap_keys = set(previous["options"]) & set(card["options"])
+                if structured:
+                    overlap_keys = {
+                        k
+                        for k in overlap_keys
+                        if previous["options"][k].strip() not in ("", "[无法辨认]")
+                        or not card["options"][k].strip()
+                        or "无法辨认" in card["options"][k]
+                    }
                 if overlap_keys:
                     if structured:
-                        card["options"] = {k: v for k, v in card["options"].items() if k not in previous["options"]}
+                        card["options"] = {k: v for k, v in card["options"].items() if k not in overlap_keys}
                         extra_notes.append(
                             f"第 {idx + 1} 页续题第 {number} 题重复返回了已有选项 {'/'.join(sorted(overlap_keys))}，已保留上页选项，请核对。"
                         )
@@ -682,10 +694,38 @@ def parse_page(raw, paper, idx, previous, *, structured=False, allow_shared_regi
         raise Invalid("请按格式返回有合法题号、题框和选项的完整 JSON。") from error
 
 
-def merge(cards, page):
+def _option_continuation(last, row):
+    """Infer a missing continuation flag only for an adjacent options-only fragment."""
+    if last["number"] != row["number"] or not last["stem"].strip() or row["stem"].strip():
+        return False
+    for key in ("group_id", "group_title", "section"):
+        if last.get(key) and row.get(key) and last[key] != row[key]:
+            return False
+    if not last["regions"] or not row["regions"]:
+        return False
+    if len(last["regions"]) + len(row["regions"]) > 12 or len(last["figures"]) + len(row["figures"]) > 20:
+        return False
+    if row["regions"][0]["page_idx"] - last["regions"][-1]["page_idx"] not in (0, 1):
+        return False
+
+    old, new = fast.option_keys(last), fast.option_keys(row) | set(row.get("_printed_options", []))
+    return bool(new) and (not old or max(old) < min(new))
+
+
+def merge(cards, page, notes=None):
     for row in page:
-        if row.get("continued"):
+        inferred = not row.get("continued") and bool(cards) and _option_continuation(cards[-1], row)
+        if row.get("continued") or inferred:
             last = cards[-1]
+            if inferred and notes is not None:
+                notes.append(f"第 {last['number']} 题的选项单独成框，已并入题干，请核对选项是否齐全。")
+            if last["question_type"] == "unknown" and row["question_type"] in qtypes.CHOICE_TYPES:
+                last["question_type"] = row["question_type"]
+            if not last.get("section") and row.get("section"):
+                last["section"] = row["section"]
+            for key in ("_block_ids", "_warnings", "_snap_flags", "_printed_options"):
+                if row.get(key):
+                    last[key] = list(dict.fromkeys([*last.get(key, []), *row[key]]))
             last["regions"] += row["regions"]
             last["figures"] += row["figures"]
             last["options"].update(row["options"])
@@ -700,6 +740,7 @@ def merge(cards, page):
             elif (
                 not row["stem"]
                 and not row["options"]
+                and not row.get("_printed_options")
                 and not row["figures"]
                 and not row.get("answer")
                 and not row.get("analysis")
@@ -945,7 +986,11 @@ def finish(job, cards, report):
         "client_request_id": str(job.run),
         "replace_scope": "none",
     }
-    agent_cutting.apply_cuts(job.pk, payload, allow_unready_scan=True)
+    _, _, created_ids, _, _ = agent_cutting.apply_cuts(job.pk, payload, allow_unready_scan=True)
+    for item in report.get("fast", {}).get("flagged", []):
+        index = item.pop("_index", None)
+        if index is not None and index < len(created_ids):
+            item["question_id"] = created_ids[index]
     if (paper.processing_plan or {}).get("scan_only") and paper.status == Paper.Status.FAILED:
         Paper.objects.filter(pk=job.pk, status=Paper.Status.FAILED).update(status=Paper.Status.READY)
         report.setdefault("notes", []).append("MinerU 版面扫描未成功，已保留纯视觉生成的待核对题卡。")
@@ -1030,9 +1075,51 @@ def _fast_apply_reread_outcome(card, outcome, witness, paper, notes, reread_resu
     try:
         # Keep the original page geometry and figures; only text fields are replaced.
         idx = fast.primary_page(card)
+        if card.get("_line_check"):
+            if card.get("_spot_choice"):
+                choice = card["_spot_choice"]
+                fixed = checks.confirm_spot_choices(card, outcome, choice["order"], choice["spots"])
+                card["_reread"] = True
+                card["_fixed_symbols"] = fixed
+                if fixed:
+                    notes.append(
+                        f"第 {card['number']} 题局部放大核对与版面文字一致，已修正 {fixed} 处公式符号，请核对。"
+                    )
+                reread_results.append(
+                    {"number": card["number"], "ok": bool(fixed), "result": "symbols" if fixed else "diff"}
+                )
+                return
+            transcript = fast.decode_json(outcome).get("text")
+            if not isinstance(transcript, str) or not transcript.strip():
+                raise ValueError("局部公式转录为空")
+            fixed = checks.confirm_symbols(card, transcript)
+            card["_reread"] = True
+            card["_fixed_symbols"] = fixed
+            if fixed:
+                notes.append(f"第 {card['number']} 题局部重读与版面文字一致，已修正 {fixed} 处公式符号，请核对。")
+            reread_results.append(
+                {"number": card["number"], "ok": bool(fixed), "result": "symbols" if fixed else "diff"}
+            )
+            return
         updated = fast.parse_reread(outcome, paper, idx, card, parse_page)
+        previous_keys = fast.option_keys(card)
         result = fast.apply_reread(card, updated, witness=witness)
+        if (
+            result in ("accepted", "same")
+            and card.get("_option_context")
+            and updated["_only_handwriting"]
+            and (
+                len(card.get("options") or {}) >= 3
+                and card["figures"]
+                and all(f["slot"] == "stem" for f in card["figures"])
+                and not re.search("如图|图示|下图|图象|图像", card["stem"])
+            )
+        ):
+            card["_ignored_sketches"] = len(card["figures"])
+            card["figures"] = []
+            notes.append(f"第 {card['number']} 题重读判断旁图为手写草稿，原卷范围仍保留，请核对。")
         if result == "accepted":
+            card["_added_options"] = sorted(fast.option_keys(card) - previous_keys)
             notes.append(f"第 {card.get('number')} 题已局部放大重读并采用重读结果，请对照原卷核对。")
         elif result == "same":
             notes.append(f"第 {card.get('number')} 题局部重读与初稿一致，请对照原卷核对。")
@@ -1058,7 +1145,7 @@ def _fast_snap_unsnapped_pages(cards, page_meta, all_blocks, notes, up_to_page):
         meta = page_meta.get(str(page_idx))
         if not isinstance(meta, dict) or meta.get("snapped"):
             continue
-        if meta.get("source") != "vision":
+        if meta.get("source") not in ("vision", "ai_fallback"):
             continue
         page_blocks = [b for b in all_blocks if b.get("page_idx") == page_idx]
         if not page_blocks:
@@ -1067,7 +1154,7 @@ def _fast_snap_unsnapped_pages(cards, page_meta, all_blocks, notes, up_to_page):
         meta["snapped"] = True
         meta["blocks"] = result["blocks"]
         meta["snapped_questions"] = result["snapped"]
-        if result["snapped"] > 0:
+        if result["snapped"] > 0 and meta["source"] == "vision":
             meta["source"] = "vision_snapped"
         notes.extend(result["notes"])
         changed = True
@@ -1086,17 +1173,19 @@ def _fast_final_audit(
 ):
     """Compute final yellow-card flags and strategy summary after re-reads."""
     flagged = []
-    for card in cards:
+    for index, card in enumerate(cards):
         flags = fast.refresh_audit(card)
         if flags:
-            flagged.append({"number": card.get("number"), "flags": flags})
+            flagged.append({"number": card.get("number"), "flags": flags, "_index": index})
             notes.append(f"第 {card.get('number')} 题需重点核对：{'；'.join(flags)}。")
     snapped_pages = sorted(
         int(key)
         for key, entry in page_meta.items()
         if isinstance(entry, dict) and entry.get("snapped") and entry.get("snapped_questions", 0) > 0
     )
-    if requested_strategy == "vision_then_snap":
+    if requested_strategy == "adaptive":
+        strategy = "adaptive"
+    elif requested_strategy == "vision_then_snap":
         strategy = "vision_then_snap" if snapped_pages else "vision_fallback"
     else:
         sources = {str(entry.get("source")) for entry in page_meta.values() if isinstance(entry, dict)}
@@ -1179,7 +1268,7 @@ def _execute_fast(job, paper):
     run_started = time.monotonic()
     config = agent_settings.load()
     requested_strategy = job.report.get("_fast_strategy") or DEFAULT_FAST_STRATEGY
-    vision_then_snap = requested_strategy == "vision_then_snap"
+    vision_then_snap = requested_strategy in ("vision_then_snap", "adaptive")
     blocks = blocks_for(paper) if vision_then_snap else _fast_wait_blocks(paper)
     plan = local_plan(paper, blocks)
     store = pipeline.ReadOnlyPageStore(paper)
@@ -1225,6 +1314,18 @@ def _execute_fast(job, paper):
             page_cache[idx] = panels.aligned_photo(paper, idx, store.load(idx))
         return page_cache[idx]
 
+    checked = {}
+
+    def _check_card(card):
+        if checked.get(id(card)) is blocks:
+            return
+        fast.recover_option_region(card, blocks, notes)
+        if checks.assign_grid(card, blocks):
+            notes.append(f"第 {card['number']} 题已按选项字母和图的位置关联四幅图，请核对。")
+        card["_math_spots"] = checks.math_spots(card, blocks)
+        fast.refresh_audit(card)
+        checked[id(card)] = blocks
+
     def _enqueue_rereads(cutoff):
         """Queue settled cards that can no longer receive continuation text.
 
@@ -1253,12 +1354,18 @@ def _execute_fast(job, paper):
                     continue
             if id(card) in reread_seen or card.get("_reread"):
                 continue
+            _check_card(card)
             if fast.needs_reread(card):
                 reread_seen.add(id(card))
                 pending_rereads.append(card)
                 added = True
         if added:
             pending_rereads.sort(key=fast.reread_priority)
+
+    def _line_only(card):
+        return bool(card.get("_math_spots")) and all(
+            f == "公式符号有分歧" or f in fast.BENIGN_FLAGS for f in card.get("_audit_flags", [])
+        )
 
     def _submit_one_reread():
         nonlocal peak_in_flight
@@ -1270,6 +1377,7 @@ def _execute_fast(job, paper):
                 _refresh_blocks()
                 if next_merge > 0 and blocks:
                     _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, next_merge - 1)
+                _check_card(card)
                 witness_now = fast.witness_text(card, blocks)
                 if fast.witness_confirms_card(card, witness_now):
                     reread_skipped_witness.append(card.get("number"))
@@ -1288,32 +1396,94 @@ def _execute_fast(job, paper):
                 return False
             reread_chosen.add(id(card))
             try:
-                crop = fast.crop_card(card, load_page)
+                card["_line_check"] = _line_only(card)
+                crop_source = {"regions": checks.line_regions(card["_math_spots"])} if card["_line_check"] else card
+                crop = fast.crop_card(crop_source, load_page)
+                magnified = False
+                active_spots = []
+                if card["_line_check"]:
+                    active_spots = sorted(card["_math_spots"], key=lambda s: (s.get("at", 0), s.get("n", 0)))
+                    magnified_crop = checks.magnify_numerators(crop, active_spots)
+                    magnified = magnified_crop is not crop
+                    crop = magnified_crop
             except Exception:
                 crop = None
+                magnified = False
+                active_spots = []
             if crop is None:
                 notes.append(f"第 {card.get('number')} 题无法裁剪放大，保留黄卡请人工核对。")
                 continue
-            reserve(job, f"第 {card.get('number')} 题 · 黄卡局部重读")
-            url = imaging.jpeg_data_url(crop, long_side=1600)
-            witness = fast.witness_text(card, blocks)
+            batch = [(card, fast.witness_text(card, blocks))]
+            images = [imaging.jpeg_data_url(crop, long_side=2400 if card["_line_check"] else 1600)]
+            if card["_line_check"] and magnified:
+                prompt, order = checks.build_spot_choice_prompt(active_spots, magnified=True)
+                card["_spot_choice"] = {"order": order, "spots": active_spots}
+            else:
+                card.pop("_spot_choice", None)
+                prompt = checks.LINE_PROMPT if card["_line_check"] else fast.REREAD_PROMPT
+            # 局部放大的多上标核对单独占用一次单图请求，避免与其他题混批稀释视觉注意力
+            if card["_line_check"] and not magnified and requested_strategy == "adaptive" and next_merge == total:
+                # Combine independent line crops, never whole intervening pages. Each
+                # transcript still has to match the exact context on its own card.
+                for extra in list(pending_rereads):
+                    if len(batch) >= 4 or len(reread_chosen) >= FAST_REREAD_LIMIT:
+                        break
+                    _check_card(extra)
+                    if extra.get("_reread") or not _line_only(extra):
+                        continue
+                    other = fast.crop_card({"regions": checks.line_regions(extra["_math_spots"])}, load_page)
+                    if other is None:
+                        continue
+                    extra_spots = sorted(extra["_math_spots"], key=lambda s: (s.get("at", 0), s.get("n", 0)))
+                    other_magnified = checks.magnify_numerators(other, extra_spots)
+                    if other_magnified is not other:
+                        # 让多上标放大题留待下一轮独享单图盲判
+                        continue
+                    extra["_line_check"] = True
+                    extra.pop("_spot_choice", None)
+                    images.append(imaging.jpeg_data_url(other, long_side=2400))
+                    reread_chosen.add(id(extra))
+                    batch.append((extra, fast.witness_text(extra, blocks)))
+                if len(batch) > 1:
+                    pending_rereads[:] = [c for c in pending_rereads if id(c) not in reread_chosen]
+                    prompt = checks.BATCH_LINE_PROMPT
+            reserve(
+                job, f"正在复核 {len(batch)} 道题的公式" if len(batch) > 1 else f"第 {card.get('number')} 题 · 局部重读"
+            )
             submitted_at = time.monotonic()
             future = pool.submit(
                 ai.intake_request,
-                fast.REREAD_PROMPT,
-                [url],
+                prompt,
+                images,
                 job.provider_token,
                 max_tokens=FAST_REREAD_MAX_TOKENS,
                 config=config,
+                # 公式细微上下标核对必须保持推理开启，避免关闭 thinking 后凭先验误判
                 fast=False,
             )
-            active_rereads[future] = (card, witness, submitted_at)
+            active_rereads[future] = (batch, submitted_at)
             peak_in_flight = max(peak_in_flight, len(active_pages) + len(active_rereads))
             return True
         return False
 
+    retry_after = 0.0
+
     def _queue_page_retry(idx, page_error):
+        nonlocal retry_after, page_cap, total_cap
         prompt, _, _, _ = prepared_pages[idx]
+        if isinstance(page_error, ai.RateLimitError):
+            # A quota response says nothing about the page, so never fan out
+            # into several region requests or feed the server error to the model.
+            page_cap = total_cap = 1
+            delay = max(20, page_error.retry_after or 0)
+            if delay > 120:
+                raise page_error
+            retry_after = max(retry_after, time.monotonic() + delay)
+            page_stats[idx]["retry_reason"] = "HTTP 429"
+            notes.append(f"第 {idx + 1} 页遇到限流，已降低并发，稍后重试。")
+            pending_page_retries.append((idx, prompt, FAST_PAGE_MAX_TOKENS))
+            pending_page_retries.sort(key=lambda item: item[0])
+            return
         notes.append(
             f"第 {idx + 1} 页整页直出未通过校验（{type(page_error).__name__}：{str(page_error)[:120]}），正在重试一次。"
         )
@@ -1341,7 +1511,20 @@ def _execute_fast(job, paper):
             return False
         if job.calls >= job.budget:
             return False
+        if retry_after > time.monotonic():
+            update(job, message="服务限流，等待后逐页重试")
+            while (remaining := retry_after - time.monotonic()) > 0:
+                if not current(job).exists():
+                    raise Stopped
+                time.sleep(min(2, remaining))
         idx, retry_prompt, retry_max_tokens = pending_page_retries.pop(0)
+        if requested_strategy == "adaptive" and prepared_pages[idx][2] == "vision":
+            _refresh_blocks()
+            available = [b for b in blocks if b["page_idx"] == idx]
+            if available:
+                previous = cards[-1]["number"] if cards and idx == next_merge else _previous_plan_number(plan, idx)
+                prepared_pages[idx] = fast.build_page_request(paper, idx, load_page(idx), available, total, previous)
+                retry_prompt = prepared_pages[idx][0]
         _, images, _, _ = prepared_pages[idx]
         reserve(job, f"第 {idx + 1} 页 · 整页直出重试")
         page_stats[idx]["attempts"] = 2
@@ -1381,7 +1564,9 @@ def _execute_fast(job, paper):
             return False
         _refresh_blocks()
         idx = next_submit
-        page_blocks = [] if vision_then_snap else [b for b in blocks if b.get("page_idx") == idx]
+        page_blocks = (
+            [] if requested_strategy == "vision_then_snap" else [b for b in blocks if b.get("page_idx") == idx]
+        )
         image = panels.aligned_photo(paper, idx, store.load(idx))
         if _is_wide_spread_photo(paper, image):
             scout_started = time.monotonic()
@@ -1484,6 +1669,8 @@ def _execute_fast(job, paper):
                 if attempt == 1:
                     _queue_page_retry(idx, page_error)
                     break
+                if isinstance(page_error, ai.RateLimitError):
+                    raise page_error
                 notes.append(
                     f"第 {idx + 1} 页整页直出两次未完成（{type(page_error).__name__}：{str(page_error)[:120]}），"
                     "已改用分区识读兜底。"
@@ -1506,7 +1693,11 @@ def _execute_fast(job, paper):
             attempts = int(stats.get("attempts") or attempt)
             if not page_cards:
                 notes.append(f"第 {idx + 1} 页整页直出未识别到题目，请核查是否漏页。")
-            merge(cards, page_cards)
+            if source_used == "ai_fallback" and requested_strategy == "adaptive":
+                checks.order_columns(page_cards, notes)
+            for row in page_cards:
+                fast.mark_option_fragment(row, blocks)
+            merge(cards, page_cards, notes)
             notes.extend(page_notes)
             meta = {
                 "source": source_used,
@@ -1533,7 +1724,7 @@ def _execute_fast(job, paper):
             _enqueue_rereads(next_merge)
 
     def _finish_reread_future(future):
-        card, witness, submitted_at = active_rereads.pop(future)
+        batch, submitted_at = active_rereads.pop(future)
         elapsed_s = round(time.monotonic() - submitted_at, 2)
         started_s = round(submitted_at - run_started, 2)
         try:
@@ -1544,9 +1735,13 @@ def _execute_fast(job, paper):
             _refresh_blocks()
             if next_merge > 0:
                 _fast_snap_unsnapped_pages(cards, page_meta, blocks, notes, next_merge - 1)
-        effective_witness = witness or fast.witness_text(card, blocks)
-        _fast_apply_reread_outcome(card, outcome, effective_witness, paper, notes, reread_results)
-        reread_timings.append({"number": card.get("number"), "started_s": started_s, "elapsed_s": elapsed_s})
+        outcomes = [outcome]
+        if len(batch) > 1:
+            outcomes = checks.split_transcripts(outcome, len(batch))
+        for (card, witness), result in zip(batch, outcomes):
+            effective_witness = witness or fast.witness_text(card, blocks)
+            _fast_apply_reread_outcome(card, result, effective_witness, paper, notes, reread_results)
+            reread_timings.append({"number": card.get("number"), "started_s": started_s, "elapsed_s": elapsed_s})
 
     try:
         # On resume, snap any earlier pure-vision pages whose MinerU blocks
@@ -1679,6 +1874,11 @@ def _execute_fast(job, paper):
         "total_cap": total_cap,
         "rereads": reread_timings,
     }
+    for card in cards:
+        _check_card(card)
+        fast.trim_option_tail(card, blocks)
+        if card.get("_reread"):
+            card["_math_spots"] = checks.math_spots(card, blocks)
     fast_info = _fast_final_audit(
         cards,
         notes,
@@ -1693,7 +1893,78 @@ def _execute_fast(job, paper):
         notes.append(f"本机参考范围中另有题号 {sorted(missing)}，请核查。")
     include_point_labels(cards, blocks)
     notes = list(dict.fromkeys(notes + audit(cards, blocks, range(total))))
+    fast_info["checks"] = {
+        "grids": sum(bool(c.get("_grid_bound")) for c in cards),
+        "added_options": sum(len(c.get("_added_options", [])) for c in cards),
+        "symbols": sum(c.get("_fixed_symbols", 0) for c in cards),
+        "pending": sum(bool(c["_audit_flags"]) for c in cards),
+    }
+    # Two optional reads after all text work. Allow one rate-limit retry within the same job budget.
+    if requested_strategy == "adaptive" and job.budget - job.calls >= 2 and not retry_after:
+        retried_ink = False
+
+        def classify(prompt, images):
+            nonlocal retried_ink
+            while True:
+                reserve(job, "正在复核原卷配图和手写草稿")
+                try:
+                    raw = ai.intake_request(
+                        prompt
+                        + f"图上方的蓝色编号仅用于索引，请忽略它的印刷痕迹。本批共 {len(images)} 张图，严格返回编号 1 到 {len(images)} 的全部 {len(images)} 项，不能合并。",
+                        images,
+                        job.provider_token,
+                        max_tokens=1600,
+                        config=config,
+                        fast=True,
+                    )
+                    return fast.decode_json(raw)
+                except ai.RateLimitError as error:
+                    remaining = 2 if prompt == checks.INK_CHECK else 1
+                    delay = max(20, error.retry_after or 0)
+                    if retried_ink or job.budget - job.calls < remaining or delay > 45:
+                        raise
+                    retried_ink = True
+                    update(job, message="配图复核遇到限流，稍后只重试本批配图")
+                    deadline = time.monotonic() + delay
+                    while (left := deadline - time.monotonic()) > 0:
+                        if not current(job).exists():
+                            raise Stopped from None
+                        time.sleep(min(2, left))
+
+        try:
+            pending = checks.unassigned_images(cards, blocks)
+            excluded = checks.check_printed_images(pending, load_page, classify)
+            if excluded:
+                fast_info["checks"]["excluded"] = excluded
+                notes.append(f"已复核并排除 {excluded} 张非配图，原卷未改动，可在题卡里恢复。")
+        except (Stopped, Invalid):
+            raise
+        except Exception as error:
+            logger.info("Optional candidate check failed: %s", type(error).__name__)
+            notes.append("配图复核未完成，保留候选图，请对照原卷。")
+    timing["wall_s"] = round(time.monotonic() - run_started, 2)
     clean_cards = fast.strip_internal(cards)
+    for src, clean in zip(cards, clean_cards):
+        flags = []
+        if "选项有缺读" in src["_audit_flags"]:
+            keys = fast.option_keys(src)
+            seen = keys | set(src.get("_printed_options", []))
+            missing = [k for k in "ABCDEFGH" if k <= max(seen, default="") and k not in keys]
+            flags.append("请核对缺少的选项 " + "、".join(missing) if missing else "选项有缺读，请对照原卷。")
+        if src.get("_grid_bound"):
+            flags.append("图片选项已按原卷位置关联，请核对 A–D。")
+        if src.get("_ignored_sketches"):
+            flags.append("重读判断旁图为手写草稿，请核对原卷。")
+        if src.get("_math_spots"):
+            flags.append(pipeline._objection_flag(src["_math_spots"], pipeline.WITNESS_FLAG_PREFIX))
+        if flags or src.get("_ink_checks"):
+            clean["_intake_review"] = {
+                "flags": flags,
+                "spots": src.get("_math_spots", []),
+                "ink_checks": src.get("_ink_checks", {}),
+                "model": job.model,
+            }
+
     finish(
         job,
         clean_cards,
@@ -1754,7 +2025,7 @@ def execute(job):
                     if not config["vision"]:
                         raise
                     page, warnings = photo_page(job, idx, store, plan)
-            merge(cards, page)
+            merge(cards, page, notes)
             notes.extend(warnings)
             if len(cards) > 500:
                 raise Invalid("超过 500 道题，请拆分资料。")

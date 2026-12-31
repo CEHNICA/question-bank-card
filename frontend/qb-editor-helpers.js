@@ -1432,6 +1432,74 @@
     };
   }
 
+  const SAFE_ADOPT_SPOT_FORBIDDEN_RE = /[\r\n${}\\]/;
+
+  /**
+   * 筛选题卡上可由人工一键采纳 MinerU 建议的局部短符号分歧（纯函数，不改数据）。
+   * @param {object} q 题卡对象
+   * @returns {Array<{ n: number, field: string, start: number, end: number, reading: string, mineru: string }>}
+   */
+  function adoptableCheckSpots(q) {
+    if (!q || typeof q !== "object") return [];
+    if (q.body_mode === "source_image") return [];
+    if (q.state !== "green" && q.state !== "yellow") return [];
+    const rawSpots = Array.isArray(q.check_spots) ? q.check_spots : [];
+    const options = q.options && typeof q.options === "object" ? q.options : {};
+    const candidates = [];
+    const seenNumbers = new Set();
+    for (const spot of rawSpots) {
+      if (!spot || typeof spot !== "object") continue;
+      const n = spot.n;
+      if (!Number.isInteger(n) || n < 1 || seenNumbers.has(n)) continue;
+      const field = typeof spot.field === "string" ? spot.field : "";
+      if (!field) continue;
+      const start = spot.start;
+      const end = spot.end;
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) continue;
+      const sourceText = field === "stem" ? String(q.stem || "") : String(options[field] || "");
+      const slice = sourceText.slice(start, end);
+      const expected = spot.text !== undefined && spot.text !== null ? String(spot.text) : String(spot.reading || "");
+      if (!expected || slice !== expected) continue;
+      const mineru = String(spot.mineru || "");
+      if (!mineru || mineru.length > 12 || mineru === slice || SAFE_ADOPT_SPOT_FORBIDDEN_RE.test(mineru)) continue;
+      seenNumbers.add(n);
+      candidates.push({ n, field, start, end, reading: slice, mineru });
+    }
+    // 同字段若出现区间重叠，剔除重叠项，避免一键批量替换破坏公式结构
+    const byField = new Map();
+    for (const item of candidates) {
+      if (!byField.has(item.field)) byField.set(item.field, []);
+      byField.get(item.field).push(item);
+    }
+    const overlapNumbers = new Set();
+    for (const group of byField.values()) {
+      group.sort((a, b) => a.start - b.start || a.end - b.end);
+      for (let i = 1; i < group.length; i += 1) {
+        if (group[i].start < group[i - 1].end) {
+          overlapNumbers.add(group[i - 1].n);
+          overlapNumbers.add(group[i].n);
+        }
+      }
+    }
+    return candidates.filter((item) => !overlapNumbers.has(item.n));
+  }
+
+  /**
+   * 为多个可采纳符号分歧生成批量操作按钮文案。
+   * @param {Array<{ mineru: string }>} spots 可采纳分歧列表
+   * @returns {string}
+   */
+  function formatAdoptSpotSummary(spots) {
+    const list = Array.isArray(spots) ? spots : [];
+    if (!list.length) return "";
+    if (list.length === 1) return `改为「${list[0].mineru}」`;
+    const uniqueTargets = new Set(list.map((item) => String(item.mineru || "")));
+    if (uniqueTargets.size === 1) {
+      return `全部改为「${list[0].mineru}」（${list.length} 处）`;
+    }
+    return `全部改为 MinerU（${list.length} 处）`;
+  }
+
   return Object.freeze({
     OPTION_KEYS,
     QUESTION_TYPE_META,
@@ -1439,6 +1507,8 @@
     getQuestionTypeMeta,
     createTypeIcon,
     parseTypeFlag,
+    adoptableCheckSpots,
+    formatAdoptSpotSummary,
     suggestQuestionType,
     buildTypeSegmentControl,
     QBTableText,

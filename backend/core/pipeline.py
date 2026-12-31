@@ -3926,6 +3926,101 @@ def read_c_with_spots(question: Question) -> dict | None:
     return read_c
 
 
+_SAFE_ADOPT_SPOT_FORBIDDEN = re.compile(r"[\r\n${}\\]")
+
+
+def _safe_adopt_mineru_text(reading: str, mineru: str) -> bool:
+    """Only allow short, plain inline symbols to be adopted with one human click."""
+    if not mineru or len(mineru) > 12 or mineru == reading:
+        return False
+    return not _SAFE_ADOPT_SPOT_FORBIDDEN.search(mineru)
+
+
+def adopt_check_spots(question: Question, spot_numbers: list[int]) -> tuple[str, dict, dict, list[str], int]:
+    """Apply explicitly human-selected MinerU symbol replacements to a draft card.
+
+    Reads the full stored ``doubtful`` entries from ``read_c`` (not the filtered
+    ``check_spots`` projection) so remaining spots keep their context and box.
+    """
+    if not _has_objection_flag(question):
+        raise ValueError("当前题卡没有待处理的符号分歧提醒")
+    if not isinstance(question.read_c, dict):
+        raise ValueError("当前题卡缺少符号分歧记录")
+    if not spot_numbers:
+        raise ValueError("请至少选择一处要采纳的符号")
+    read_c = deepcopy(question.read_c)
+    record = spot_record(read_c)
+    if not record:
+        raise ValueError("当前题卡缺少符号分歧记录")
+    if not isinstance(record.get("doubtful"), list):
+        record["doubtful"] = _derived_spots(question, record)
+    _mark_spot_text({"read_c": read_c}, question.stem, question.options or {})
+    spots = [item for item in record["doubtful"] if isinstance(item, dict)]
+    by_number = {item.get("n"): item for item in spots if type(item.get("n")) is int and item["n"] >= 1}
+    chosen_numbers = list(dict.fromkeys(spot_numbers))
+    stem = str(question.stem or "")
+    options = deepcopy(dict(question.options or {}))
+    edits_by_field: dict[str, list[tuple[int, int, str, str]]] = {}
+    for num in chosen_numbers:
+        spot = by_number.get(num)
+        if spot is None:
+            raise ValueError(f"找不到第 {num} 处符号分歧，请刷新后重试")
+        field = spot.get("field")
+        start, end = spot.get("start"), spot.get("end")
+        reading = str(spot.get("text") if spot.get("text") is not None else (spot.get("reading") or ""))
+        mineru = str(spot.get("mineru") or "")
+        if not field or not isinstance(start, int) or not isinstance(end, int) or start < 0 or end <= start:
+            raise ValueError(f"第 {num} 处分歧无法精确定位，请点“编辑”手动修改")
+        target_text = stem if field == "stem" else str(options.get(field) or "")
+        if target_text[start:end] != reading:
+            raise ValueError(f"第 {num} 处题面文字已变化，请刷新后重试")
+        if not _safe_adopt_mineru_text(reading, mineru):
+            raise ValueError(f"第 {num} 处建议符号不适合一键替换，请点“编辑”手动修改")
+        edits_by_field.setdefault(field, []).append((start, end, reading, mineru))
+
+    applied = 0
+    for field, edits in edits_by_field.items():
+        edits.sort(key=lambda item: item[0], reverse=True)
+        last_start: int | None = None
+        for start, end, _, _ in edits:
+            if last_start is not None and end > last_start:
+                raise ValueError("所选分歧位置存在重叠，请点“编辑”手动修改")
+            last_start = start
+        text = stem if field == "stem" else str(options.get(field) or "")
+        for start, end, _, mineru in edits:
+            text = text[:start] + mineru + text[end:]
+            applied += 1
+        if field == "stem":
+            stem = text
+        else:
+            options[field] = text
+
+    adopted_set = set(chosen_numbers)
+    remaining: list[dict] = []
+    for item in spots:
+        if item.get("n") in adopted_set:
+            continue
+        cleaned = {key: value for key, value in item.items() if key not in ("field", "start", "end", "text")}
+        cleaned["n"] = len(remaining) + 1
+        remaining.append(cleaned)
+    record["doubtful"] = remaining
+    _mark_spot_text({"read_c": read_c}, stem, options)
+
+    prefix = next(
+        (
+            candidate
+            for flag in question.flags or []
+            for candidate in OBJECTION_PREFIXES
+            if str(flag).startswith(candidate)
+        ),
+        WITNESS_FLAG_PREFIX,
+    )
+    new_flags = [flag for flag in question.flags or [] if not str(flag).startswith(OBJECTION_PREFIXES)]
+    if remaining:
+        new_flags.append(_objection_flag(remaining, prefix))
+    return stem, options, read_c, new_flags, applied
+
+
 def check_spots(question: Question) -> list[dict]:
     """The spots the card's “MinerU 读法不同” flag names, with where to compare.
 

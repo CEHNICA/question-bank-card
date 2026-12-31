@@ -157,7 +157,7 @@
     questions.forEach((q) => (q.regions || []).forEach((r, index) => {
       const b = r.bbox;
       if (r.page_idx === page && point[0] >= b[0] && point[0] <= b[2] && point[1] >= b[1] && point[1] <= b[3]) {
-        hits.push({ question: q, index, area: (b[2] - b[0]) * (b[3] - b[1]) });
+        hits.push({ question: q, index: r.indices?.[0] ?? index, area: (b[2] - b[0]) * (b[3] - b[1]) });
       }
     }));
     return hits.sort((a, b) => a.area - b.area || a.question.id - b.question.id || a.index - b.index);
@@ -526,7 +526,7 @@
       panel.append(actions);
       if (q) {
         const pages = [...new Set(q.regions.map((r) => r.page_idx + 1))];
-        panel.append(el("p", "layout-current", `${q.regions.length} 段 · ${pages.length ? `第 ${pages.join("、")} 页` : "尚无范围"} · ${status(q)}`));
+        panel.append(el("p", "layout-current", `${pages.length ? `第 ${pages.join("、")} 页` : "尚无范围"} · ${status(q)}`));
         panel.append(button("查看这题", "small quiet", () => { void reviewQuestion(q.id); }, "返回审核并定位到这道题"));
       } else panel.append(el("p", "hint", "单击原卷题框即可选中并调整；双击已保存题框返回审核。白底区域可以直接补题。"));
     }
@@ -1001,6 +1001,9 @@
       render();
     }
     function activeQuestions() {
+      if (!draft && host.sourceFrames) {
+        return state.questions.map((q) => ({ ...q, regions: host.sourceFrames(q.regions || []) }));
+      }
       const result = state.questions.filter((q) => !draft?.sources.some((s) => s.id === q.id));
       if (draft) draft.targets.forEach((t, i) => result.push({ ...t, id: -(i + 1), group: groups().find((g) => g.id === t.group_id), color_index: i === 0 && selectedQuestion() ? (selectedQuestion().color_index + (continuousAdd ? 1 : 0)) % 6 : (i + (selectedQuestion()?.color_index ?? 0)) % 6 }));
       return result;
@@ -1040,7 +1043,7 @@
         const box = el("div", `layout-coverage${q.id === selectedId || (target && draft.kind === "renumber") ? " question-selected" : ""}${own ? " layout-edit-box" : ""}${own && selectedPart === index ? " selected" : ""}${target && continuousAdd ? " layout-new-draft" : ""}`);
         box.style.setProperty("--layout-color", colorOf(q, fallback)); placeBox(box, r.bbox); box.dataset.layoutCoverageId = q.id;
         box.dataset.layoutSourceQuestionId = q.id > 0 ? q.id : (draft?.sources?.[0]?.id ?? "");
-        box.dataset.layoutCoveragePiece = index;
+        box.dataset.layoutCoveragePiece = r.indices?.[0] ?? index;
         if (own) {
           box.dataset.layoutBoxIndex = index; box.tabIndex = 0; box.setAttribute("role", "group"); box.setAttribute("aria-label", `第 ${index + 1} 段，单击选中后拖题号标签或边角调整`);
           box.addEventListener("focus", () => selectPart(surface, index));

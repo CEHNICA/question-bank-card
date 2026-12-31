@@ -34,6 +34,7 @@ class Element {
 }
 const cropSource = js.slice(js.indexOf("  function cropView("), js.indexOf("  // ---------------------------------------------------------------- 放大镜"));
 const context = {
+  QBIntakeSplitCanvas: require("./intake-split-canvas.js"),
   el: (tag, className, text) => new Element(tag, className, text),
   pageInfo: () => ({ width: 600, height: 800 }),
   previewUrl: (_id, page) => `/pages/${page}/preview.png`,
@@ -47,6 +48,31 @@ const originalInput = JSON.stringify({ regions, pieces });
 
 function makeCrop(saved = pieces, source = regions, extras = {}) {
   return context.createCrop(source, { fallbackImages: saved, ...extras });
+}
+
+// Review groups the original page, not the OCR lines. The editor and saved
+// pieces keep their original order, including non-consecutive page fragments.
+{
+  const raw = [
+    { page_idx: 0, bbox: [2, 10, 305, 80] },
+    { page_idx: 1, bbox: [15, 30, 400, 200] },
+    { page_idx: 0, bbox: [420, 130, 998, 999] }
+  ];
+  const snapshot = JSON.stringify(raw);
+  const backups = raw.map((r, i) => ({ ...r, url: `/pieces/${i}` }));
+  const frames = context.QBIntakeSplitCanvas.sourceFrames(raw);
+  assert.deepEqual(frames[0], { page_idx: 0, bbox: [0, 6, 1000, 1000], indices: [0, 2] });
+  assert.deepEqual(frames[1].bbox, raw[1].bbox);
+  const boxes = context.QBIntakeSplitCanvas.pageBoxesForPage([{ id: 7, regions: raw }], 0, 7);
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].regionIndex, 0);
+  const wrap = makeCrop(backups, raw, { questionId: 7 });
+  assert.equal(wrap.querySelectorAll(".crop-seg").length, 2);
+  assert.deepEqual(wrap.querySelectorAll(".crop-join").map(node => node.textContent), ["接第 2 页"]);
+  wrap.querySelectorAll("img")[0].dispatch("error");
+  assert.deepEqual(wrap.querySelectorAll("img").map(node => node.src), ["/pieces/0", "/pieces/2", "/pages/1/preview.png"]);
+  assert.equal(makeCrop([], raw).querySelectorAll(".crop-seg").length, 3);
+  assert.equal(JSON.stringify(raw), snapshot);
 }
 function viewerTracking(wrap) {
   const crop = new Element("div"); crop.append(wrap);

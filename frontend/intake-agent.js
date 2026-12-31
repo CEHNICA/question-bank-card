@@ -1,6 +1,6 @@
 /* Explicit per-paper intake. All model output is treated as text. */
 window.QBIntakeAgent = {
-  mount({ api, loadPapers, selectPaper, current, toast }) {
+  mount({ api, loadPapers, selectPaper, current, toast, focusCheck }) {
     const el = (key) => document.getElementById("intake" + key);
     const dialog = el("Dialog");
     if (!dialog) return;
@@ -218,8 +218,8 @@ window.QBIntakeAgent = {
         text(
           "Summary",
           mineruConfigured
-            ? "自动整页直出并对齐版面，疑点题局部放大重读；只生成待核对题卡。"
-            : "自动整页直出识读，疑点题局部放大重读；只生成待核对题卡。",
+            ? "自动核对题号、跨页选项、配图和公式。发现疑点时在调用上限内局部重读，题卡由你审核。"
+            : "整页识读后检查题号和选项，在调用上限内重读疑点。题卡由你审核。",
         );
       } else if (target === "ai") {
         text("Summary", "将按本卷文字层自动录题；公式和配图请对照原卷核对。");
@@ -313,12 +313,46 @@ window.QBIntakeAgent = {
     }
 
     function renderFindings(job, initial) {
+      const shortcuts = el("Checks");
+      if (shortcuts) {
+        const flagged = [];
+        if (job?.state === "done" && !info?.archived && info?.count) {
+          flagged.push(...(job.report?.fast?.flagged || []).map((item) => ({ ...item })));
+          for (const check of info.figure_checks || []) {
+            const item = flagged.find((entry) => entry.question_id === check.question_id);
+            if (item) {
+              item.flags = [...item.flags, check.reason];
+              item.figure = true;
+            } else flagged.push({ ...check, flags: [check.reason], figure: true });
+          }
+        }
+        const target = id;
+        shortcuts.hidden = !flagged.length;
+        shortcuts.replaceChildren(...flagged.map((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "button small";
+          const reasons = [];
+          if (item.flags.includes("公式符号有分歧")) reasons.push("公式");
+          if (item.flags.some((flag) => /选项有缺读|选项不足/.test(flag))) reasons.push("选项");
+          if (item.figure) reasons.push("配图");
+          btn.textContent = "第 " + item.number + " 题 · " + (reasons.join("和") || "核对原卷");
+          btn.title = item.flags.join("；");
+          btn.onclick = async () => {
+            dialog.close();
+            await loadPapers();
+            await selectPaper(target);
+            if (current() === target) focusCheck?.(item);
+          };
+          return btn;
+        }));
+      }
       const notes = job?.state !== "stopped" ? job?.report?.notes || [] : [];
       const details = el("Findings");
       show("Findings", notes.length);
       if (!notes.length) return;
-      text("NotesTitle", "请对照原卷核查 " + notes.length + " 条提示");
-      if (initial || job.state === "done") details.open = true;
+      text("NotesTitle", "核对提示与处理记录（" + notes.length + "）");
+      if (initial || job.state === "done") details.open = !(job.state === "done" && job.report?.fast?.checks);
       const list = el("Notes");
       if (list.children.length === notes.length && notes.every((n, i) => list.children[i].textContent === n)) return;
       list.replaceChildren(
@@ -372,6 +406,19 @@ window.QBIntakeAgent = {
           job.report.cross +
           " 道跨页题";
       else if (job?.state === "done") status = "当前没有题卡，可重新录题。";
+      const checks = job?.report?.fast?.checks;
+      if (job?.state === "done" && data.count && checks) {
+        const fixes = [
+          checks.excluded && "已排除 " + checks.excluded + " 张非配图",
+          checks.grids && `已关联 ${checks.grids} 题的图片选项`,
+          checks.added_options && `已补回 ${checks.added_options} 个选项`,
+          checks.symbols && `已核正 ${checks.symbols} 处公式符号`,
+        ].filter(Boolean);
+        const numbers = (job.report.fast.flagged || []).map((item) => item.number);
+        if (numbers.length) fixes.push("请重点核对第 " + numbers.slice(0, 6).join("、") + (numbers.length > 6 ? " 等题" : " 题"));
+        if (data.figure_checks?.length) fixes.push(data.figure_checks.length + " 题需确认配图");
+        if (fixes.length) status += "。" + fixes.join("，") + "。";
+      }
       // 任务在跑却很久没有新进展：把「在等什么」直接写在状态行上，不让不动的进度条冒充卡死。
       const stallText = running ? globalThis.QBIntakeFeedback?.stallNote?.(job, Date.now()) || "" : "";
       if (stallText) status = (status ? status + " " : "") + stallText;

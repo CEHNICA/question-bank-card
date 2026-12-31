@@ -5455,6 +5455,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         : "这道题还没有原卷范围。点“调整范围”框出题目范围并保存；需要 AI 读字时，再点题卡上的“AI 识读这题”。保存范围不会自动识读。"));
       return wrap;
     }
+    const pieces = regions;
+    if (questionId != null) regions = globalThis.QBIntakeSplitCanvas?.sourceFrames?.(pieces) ?? pieces;
     const widest = Math.max(...regions.map((r) => r.bbox[2] - r.bbox[0]));
     if (capToNatural) {
       // Never enlarge past the preview image's own pixels: that only blurs.
@@ -5472,6 +5474,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const rh = y1 - y0;
       const page = pageInfo(region.page_idx);
       const segment = el("div", "crop-seg");
+      segment.dataset.sourcePage = region.page_idx;
       segment.style.width = `${(rw / widest) * 100}%`;
       segment.style.aspectRatio = `${rw * page.width} / ${rh * page.height}`;
       const image = el("img");
@@ -5490,7 +5493,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       image.style.top = `${(-y0 / rh) * 100}%`;
       const imageNotice = el("p", "hint");
       imageNotice.hidden = true;
-      const saved = Array.isArray(fallbackImages) ? fallbackImages[index] : null;
+      const indices = region.indices || [index];
+      const saved = Array.isArray(fallbackImages) ? fallbackImages[indices[0]] : null;
       // A saved crop is already cut to this region. Match the full source range
       // before using it, so a stale or reordered piece can never stand in for it.
       const canFallback = Boolean(saved?.url && saved.page_idx === region.page_idx
@@ -5507,6 +5511,34 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         imageNotice.hidden = true;
       });
       image.addEventListener("error", () => {
+        // 整页预览失效时，按原坐标放回已存裁片，不能把某一行拉伸成整题。
+        if (stage === 0 && indices.length > 1 && saved?.url && indices.every((i) => {
+          const part = fallbackImages[i];
+          return part?.url && part.page_idx === region.page_idx && part.bbox?.length === 4
+            && pieces[i].bbox.every((value, j) => part.bbox[j] === value);
+        })) {
+          stage = 1;
+          image.dataset.cropFallback = "loading";
+          image.dataset.cropSource = "saved";
+          indices.forEach((i, n) => {
+            const tile = n ? el("img") : image;
+            const [left, top, right, bottom] = pieces[i].bbox;
+            tile.style.left = `${(left - x0) / rw * 100}%`;
+            tile.style.top = `${(top - y0) / rh * 100}%`;
+            tile.style.width = `${(right - left) / rw * 100}%`;
+            tile.style.height = `${(bottom - top) / rh * 100}%`;
+            if (n) {
+              tile.alt = `已保存的第 ${n + 1} 段`;
+              tile.addEventListener("error", () => {
+                imageNotice.textContent = "部分已保存的裁片无法加载，请查看原卷。";
+                imageNotice.hidden = false;
+              });
+              segment.append(tile);
+            }
+            tile.src = fallbackImages[i].url;
+          });
+          return;
+        }
         if (stage === 0 && canFallback) {
           stage = 1;
           image.dataset.cropSource = "saved";
@@ -5524,7 +5556,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           image.src = saved.url;
           return;
         }
-        if (stage < 2 && liveIndex >= 0) {
+        if (stage < 2 && liveIndex >= 0 && !(stage === 1 && indices.length > 1)) {
           stage = 2;
           image.dataset.cropSource = "live";
           image.dataset.cropFallback = "recrop";
@@ -5574,16 +5606,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     if (onZoom) {
       wrap.classList.add("zoomable");
-      wrap.title = "点击放大对照（Space）";
+      wrap.title = "点击定位到原卷，按空格放大对照";
       wrap.tabIndex = 0;
       wrap.setAttribute("role", "button");
-      wrap.setAttribute("aria-label", "放大查看这道题的原卷截图");
+      wrap.setAttribute("aria-label", "在原卷中定位这道题");
       wrap.addEventListener("click", onZoom);
       wrap.addEventListener("keydown", (event) => {
         if (!['Enter', ' '].includes(event.key)) return;
         event.preventDefault();
         event.stopPropagation();
-        onZoom();
+        onZoom(event);
       });
     }
     return wrap;
@@ -5999,6 +6031,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function cropAspect(regions) {
     if (!regions.length) return 1;
+    regions = window.QBIntakeSplitCanvas?.sourceFrames?.(regions) ?? regions;
     const widest = Math.max(...regions.map((r) => r.bbox[2] - r.bbox[0]));
     const height = regions.reduce((sum, r) => {
       const page = pageInfo(r.page_idx);
@@ -6570,12 +6603,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const excluded = excludedInkEntries(q);
     if (!excluded.length) return null;
     const details = el("details", "ink-audit-details");
-    const summary = el("summary", "ink-audit-summary", `已自动过滤 ${excluded.length} 张疑似手写候选 · 查看/恢复`);
+    const checked = figureReview(q)?.ink_audit?.classifier === "intake_double_check_v1";
+    const summary = el("summary", "ink-audit-summary", checked
+      ? `已排除 ${excluded.length} 张非配图 · 查看/恢复`
+      : `已自动过滤 ${excluded.length} 张疑似手写候选 · 查看/恢复`);
     const list = el("ul", "ink-audit-list");
     excluded.forEach((entry) => {
       const row = el("li", "ink-audit-item");
       const label = entry.label ? `候选图 #${entry.label}` : "候选图";
-      const note = entry.slot_proposed === "stem" ? "（识读曾认领为题干，两次确认为纯手写）" : "（两次确认为纯手写）";
+      const note = checked ? "（两次核对均未发现印刷配图）" : entry.slot_proposed === "stem" ? "（识读曾认领为题干，两次确认为纯手写）" : "（两次确认为纯手写）";
       row.append(
         el("span", "ink-audit-label", `${label} ${note}`),
         button("恢复为配图", "small", () => { void restoreInkFigure(q, entry.candidate_key); },
@@ -6845,7 +6881,73 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       item.append(el("span", "flag-spot-number", spotNumber(index + 1)));
       appendMarked(piece);
     });
+    const adoptable = q && !state.editing?.has(q.id)
+      ? (window.QBEditorHelpers?.adoptableCheckSpots?.(q) || [])
+      : [];
+    if (adoptable.length) {
+      const actions = el("div", "flag-spot-actions");
+      const summaryLabel = window.QBEditorHelpers.formatAdoptSpotSummary(adoptable);
+      const primaryBtn = el("button", "flag-spot-btn is-primary", summaryLabel);
+      primaryBtn.type = "button";
+      primaryBtn.title = adoptable.length === 1
+        ? `手动将该处改为「${adoptable[0].mineru}」（不会自动通过，请继续核对原卷）`
+        : "手动将以上可定位分歧全部改为 MinerU 符号（不会自动通过，请继续核对原卷）";
+      primaryBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void adoptCheckSpots(q, adoptable.map((spot) => spot.n), { keepViewer: inViewer, trigger: primaryBtn });
+      });
+      actions.append(primaryBtn);
+      if (adoptable.length > 1) {
+        adoptable.forEach((spot) => {
+          const singleBtn = el("button", "flag-spot-btn", `${spotNumber(spot.n)}→${spot.mineru}`);
+          singleBtn.type = "button";
+          singleBtn.title = `仅将第 ${spot.n} 处由「${spot.reading}」改为「${spot.mineru}」（保留其余分歧）`;
+          singleBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void adoptCheckSpots(q, [spot.n], { keepViewer: inViewer, trigger: singleBtn });
+          });
+          actions.append(singleBtn);
+        });
+      }
+      item.append(actions);
+    }
     return item;
+  }
+
+  /**
+   * 由人工点击后采纳指定编号的 MinerU 符号建议，保存草稿但绝不自动通过。
+   */
+  async function adoptCheckSpots(q, spotNumbers, { keepViewer = false, trigger = null } = {}) {
+    if (!q || !Array.isArray(spotNumbers) || !spotNumbers.length) return;
+    const container = trigger?.closest?.(".flag-spot-actions");
+    const buttons = container ? Array.from(container.querySelectorAll("button")) : (trigger ? [trigger] : []);
+    buttons.forEach((node) => { node.disabled = true; });
+    try {
+      const data = await api(`/api/questions/${q.id}/adopt-spots`, {
+        method: "POST",
+        body: { spots: spotNumbers, revision: q.content_revision },
+      });
+      applyQuestion(data);
+      const viewerOpen = $("viewerDialog").open && viewer.id === q.id;
+      if (viewerOpen) renderViewer();
+      const updated = data?.question || questionById(q.id) || q;
+      const remaining = Array.isArray(updated.check_spots) ? updated.check_spots.length : 0;
+      if (remaining > 0) {
+        toast(`第 ${q.number} 题已采纳 ${spotNumbers.length} 处 MinerU 符号，还剩 ${remaining} 处待核对`, "success");
+      } else {
+        toast(`第 ${q.number} 题已采纳 MinerU 符号；核对无误后可按 Enter 通过`, "success");
+      }
+      if (keepViewer && viewerOpen) {
+        $("viewerSource")?.focus({ preventScroll: true });
+      } else {
+        setCurrent(q.id, { focus: true });
+      }
+    } catch (error) {
+      buttons.forEach((node) => { node.disabled = false; });
+      toast(error.message, "error");
+    }
   }
 
   function stateChip(q) {
@@ -8433,7 +8535,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const source = el("div", "card-source");
     const sticky = el("div", "source-sticky");
     // 1.10.1：每张卡都是左图右文（以前宽的截图会改成上图下文，版式和打勾位置跟着变）。
-    sticky.append(cropView(q.regions, { figures: q.figures, spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], onZoom: () => openViewer(q), capToNatural: true, questionId: q.id, noSource: (q.flags || []).some((f) => String(f).startsWith("本题无原卷位置")) }));
+    const locateSource = (event) => {
+      if (event.key === " ") return openViewer(q);
+      const page = Number(event.target.closest(".crop-seg")?.dataset.sourcePage);
+      openPageDialog("view", q, { page: Number.isInteger(page) ? page : q.regions[0].page_idx });
+    };
+    sticky.append(cropView(q.regions, { figures: q.figures, spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], onZoom: locateSource, capToNatural: true, questionId: q.id, noSource: (q.flags || []).some((f) => String(f).startsWith("本题无原卷位置")) }));
     // 说明文字也能点：写着“点击放大对照”，点它就该打开放大对照。
     const sourceNote = el("button", "source-note");
     sourceNote.type = "button";
@@ -8442,7 +8549,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       : q.start_source === "inferred" ? "题号由本地规则补出，请对照原卷核对 · 点击放大对照"
         : q.start_source === "located" ? "原卷截图（题号由 AI 在原卷上定位）· 点击放大对照" : "原卷截图 · 点击放大对照"));
     sourceNote.addEventListener("click", () => openViewer(q));
-    if (q.regions.length) sticky.append(sourceNote);
+    if (q.regions.length) {
+      const locate = el("button", "source-note source-locate", "回到原卷");
+      locate.type = "button";
+      locate.title = "定位到本题在原卷上的位置";
+      locate.addEventListener("click", locateSource);
+      sticky.append(locate, sourceNote);
+    }
     source.append(sticky);
 
     const body = el("div", "card-body");
@@ -10446,7 +10559,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (state.paperId === paperId) void switchToManual(null, { stopMinerU: true });
     });
   });
-  if (typeof window !== "undefined") window.QBIntakeAgent?.mount({ api, loadPapers, selectPaper, current: () => state.paperId, toast });
+  if (typeof window !== "undefined") window.QBIntakeAgent?.mount({
+    api, loadPapers, selectPaper, current: () => state.paperId, toast,
+    focusCheck(item) {
+      const matches = state.questions.filter((q) => item.question_id != null ? q.id === item.question_id : q.number === item.number);
+      if (matches.length === 1) focusCutReview(matches[0].id);
+      else toast("题卡已变动或有重复题号，请在原卷中核对。", "info");
+    },
+  });
   $("paperContinueAi").addEventListener("click", () => {
     $("paperMenu").open = false;
     void continueAiCut();
@@ -11332,6 +11452,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     paperId: null, lastPage: null, session: 0, layoutFocus: null, layoutCenterMargins: false, layoutReturnContext: null
   };
   const originalLayout = window.QBOriginalLayout?.createController({
+    sourceFrames: window.QBIntakeSplitCanvas?.sourceFrames,
     dialog, state, $, el, button, api, toast, cropView, renderStage, renderPageTabs, goToDialogPage,
     pointFrom, placeBox, setCropSaving, trackCropDraft, confirmDialog, TYPE_NAMES, questionCompare, rereadQuestion, isApproved,
     deleteQuestion, questionDeleteBlockReason, restoreDeletedBatch,
@@ -13188,8 +13309,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       dialog.layoutFocus = null;
       return;
     }
-    if (!applyLayoutCenterMargins(surface)) return;
-    dialog.layoutCenterMargins = true;
+    // 从审核卡回原卷时保留整页上下文。只有编辑片段才需要额外的居中留白。
+    if (dialog.mode === "view" && dialog.zoomMode === "fit") {
+      clearLayoutCenterMargins(surface);
+    } else {
+      if (!applyLayoutCenterMargins(surface)) return;
+      dialog.layoutCenterMargins = true;
+    }
     requestAnimationFrame(() => {
       if (!surface.isConnected || !dialog.layoutWorkspace) return;
       const frame = target.getBoundingClientRect(), bounds = stage.getBoundingClientRect();
