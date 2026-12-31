@@ -376,13 +376,17 @@
           item.dismissed ? '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">曾标为独立题</span>' : ''
         ].filter(Boolean).join('');
 
+        const locExtra = [
+          item.page ? `P${item.page}` : '',
+          item.section || item.origin || ''
+        ].filter(Boolean).join(' · ');
         return `
           <div class="p-3.5 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-1.5 min-w-0">
                 <span class="text-[11px] font-mono text-slate-400">#${idx + 1}</span>
                 ${kindBadge(item)}
-                <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}</span>
+                <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}${locExtra ? ' · ' + escapeHtml(locExtra) : ''}</span>
                 <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(item.question_type_label || '')}</span>
                 <span class="px-1.5 py-0.5 rounded text-[10px] ${item.has_answer ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${item.has_answer ? '有解析' : '无解析'}</span>
                 ${statusChips}
@@ -393,6 +397,7 @@
                   ? '<span class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">✓ 已互绑变式</span>'
                   : `<button type="button" onclick="bindVariantFromSimilarModal('${escapeInlineJsArg(targetId)}', '${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">🔄 互绑变式组</button>`}
                 <button type="button" onclick="toggleBasketFromSimilarModal('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border cursor-pointer ${inBasket ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-semibold' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${inBasket ? '✓ 已在试题篮' : '+ 试题篮'}</button>
+                <button type="button" onclick="openDedupOriginalPaper('${escapeInlineJsArg(pid)}', '${escapeInlineJsArg(item.document_id || '')}', ${Number.isInteger(item.page_idx) ? item.page_idx : 0}, '${escapeInlineJsArg(item.source_filename || '')}')" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer">📄 查看原卷</button>
                 <button type="button" onclick="locateSimilarQuestionInEagle('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer">📍 定位</button>
               </div>
             </div>
@@ -486,5 +491,42 @@
         } catch (e) {}
       }
       locateQuestionById(targetId);
+    }
+
+    /**
+     * 在查重整理或相似题查找弹窗内直接查看目标题的原卷扫描件与多源证据。
+     * 若当前列表尚未缓存该题完整数据，先通过 slim 接口补齐坐标与证据信息。
+     */
+    async function openDedupOriginalPaper(pubId, docId = '', pageIdx = 0, sourceFilename = '') {
+      const targetId = String(pubId || '').trim();
+      let found = targetId ? (questionsData.find(item => String(item.id) === targetId) || null) : null;
+      if (!found && targetId) {
+        try {
+          const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(targetId)}&slim=1`, {
+            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+            cache: 'no-store'
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const raw = (data.items && data.items[0]) || null;
+            if (raw) {
+              found = convertLibraryListItem(raw, questionsData.length);
+              questionsData.push(found);
+            }
+          }
+        } catch (e) {
+          /* 拉取失败时回退到参数传入的基础文档信息打开原卷 */
+        }
+      }
+      const resolvedDocId = String(docId || (found && found.documentId) || '').trim();
+      let resolvedPageIdx = Number.isInteger(pageIdx) ? pageIdx : 0;
+      if (found) {
+        if (Number.isInteger(found.sourcePageIdx)) resolvedPageIdx = found.sourcePageIdx;
+        else if (found.sourcePage && found.sourcePage > 0) resolvedPageIdx = found.sourcePage - 1;
+      }
+      const resolvedName = String(sourceFilename || (found && found.source) || '原卷查看');
+      if (typeof openOriginalPaperModal === 'function') {
+        openOriginalPaperModal(resolvedDocId, resolvedPageIdx, resolvedName, targetId || null);
+      }
     }
 

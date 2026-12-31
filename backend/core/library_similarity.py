@@ -162,6 +162,11 @@ class _IndexedDoc:
     paper_id: str
     source_filename: str
     number: int | None
+    page: int | None
+    page_idx: int | None
+    section: str
+    source_group_title: str
+    origin: str
     question_type: str
     stem: str
     options: dict[str, str]
@@ -468,6 +473,12 @@ def _build_indexed_doc_from_parts(
         return None
     answer = str(content.get("answer") or "").strip()
     has_answer = bool(answer) or bool(str(extras.get("solution_id") or "").strip())
+    page = library.first_page(content.get("sources"))
+    page_idx = (page - 1) if page is not None else None
+    section = library.section_label(content.get("section"))
+    raw_group = content.get("source_group")
+    source_group_title = str(raw_group.get("title") or "").strip() if isinstance(raw_group, dict) else ""
+    origin = str(content.get("origin") or "").strip()
     return _IndexedDoc(
         pub_id=pub_id,
         short_id=library.short_id_for(pub_id),
@@ -475,6 +486,11 @@ def _build_indexed_doc_from_parts(
         paper_id=paper_id,
         source_filename=source_filename,
         number=number,
+        page=page,
+        page_idx=page_idx,
+        section=section,
+        source_group_title=source_group_title,
+        origin=origin,
         question_type=question_type,
         stem=stem,
         options={str(k): str(v) for k, v in options.items() if v},
@@ -682,8 +698,16 @@ def _doc_match_payload(doc: _IndexedDoc, kind: str, score: float) -> dict[str, A
         "short_id": doc.short_id,
         "kind": kind,
         "score": score,
+        "document_id": doc.paper_id or None,
+        "draft_id": doc.question_id,
         "source_filename": doc.source_filename,
         "number": doc.number,
+        "page": doc.page,
+        "page_idx": doc.page_idx,
+        "section": doc.section,
+        "source_group_title": doc.source_group_title,
+        "origin": doc.origin,
+        "has_source_paper": bool(doc.paper_id and doc.page_idx is not None),
         "question_type": doc.question_type,
         "question_type_label": qtypes.TYPE_LABELS.get(doc.question_type, "题型未定"),
         "stem": doc.stem,

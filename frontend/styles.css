@@ -4798,7 +4798,7 @@ body.split-canvas-fullscreen-open {
   font-weight: 600;
 }
 .similarity-dialog {
-  width: min(920px, calc(100vw - 32px));
+  width: min(1020px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   padding: 0;
 }
@@ -4806,6 +4806,57 @@ body.split-canvas-fullscreen-open {
   padding: 14px 20px;
   overflow-y: auto;
   max-height: calc(100dvh - 210px);
+}
+.similarity-candidate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.similarity-candidate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.similarity-candidate-pill:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+.similarity-candidate-pill.is-active {
+  background: #ecfdf5;
+  border-color: #10b981;
+  color: #065f46;
+  font-weight: 600;
+}
+.similarity-diff-strip {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.similarity-diff-strip.is-variant {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.similarity-diff-strip.is-duplicate {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
 }
 .similarity-compare-grid {
   display: grid;
@@ -4826,6 +4877,7 @@ body.split-canvas-fullscreen-open {
 }
 .similarity-pane-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4836,10 +4888,92 @@ body.split-canvas-fullscreen-open {
   font-weight: 700;
   color: #0f172a;
 }
+.similarity-pane-title-group,
+.similarity-pane-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 .similarity-pane-meta {
   font-size: 11.5px;
   color: #64748b;
   margin-bottom: 8px;
+}
+.similarity-origin-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.similarity-origin-line {
+  font-size: 12px;
+  color: #0f172a;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.similarity-origin-line.is-secondary {
+  font-size: 11.5px;
+  color: #475569;
+}
+.similarity-origin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.similarity-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.similarity-origin-badge.is-folder {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+  color: #1e293b;
+}
+.similarity-origin-badge.is-accent {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.similarity-crop-preview {
+  margin-bottom: 10px;
+  padding: 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  cursor: zoom-in;
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+.similarity-crop-preview:hover {
+  border-color: #10b981;
+}
+.similarity-crop-preview img {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #ffffff;
+}
+.similarity-crop-caption {
+  margin-top: 4px;
+  text-align: right;
+  font-size: 11px;
+  color: #64748b;
 }
 .similarity-pane-tags {
   display: flex;
@@ -4859,6 +4993,220 @@ body.split-canvas-fullscreen-open {
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 20px 16px;
+}
+
+/* 题库原题原地高清原卷查看弹窗 */
+.similarity-source-dialog {
+  width: min(1080px, calc(100vw - 28px));
+  height: min(92dvh, 860px);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  padding: 0;
+  overflow: hidden;
+}
+.similarity-source-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.similarity-source-head {
+  flex-shrink: 0;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.similarity-source-head-info {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.similarity-source-head-info p {
+  margin: 3px 0 0;
+  word-break: break-word;
+}
+.similarity-source-head-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.similarity-source-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 20px;
+  border-bottom: 1px solid #fde68a;
+  background: #fffbeb;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.similarity-source-tab {
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #fcd34d;
+  background: #ffffff;
+  color: #92400e;
+  font-size: 12px;
+  cursor: pointer;
+}
+.similarity-source-tab.is-active {
+  background: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+  font-weight: 600;
+}
+.similarity-source-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+  flex-shrink: 0;
+}
+.similarity-source-toolgroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.similarity-source-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 6px;
+  font-size: 11px;
+  color: #64748b;
+}
+.sim-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sim-legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.sim-legend-swatch.is-text {
+  border: 1.5px solid #c47f1c;
+  background: rgba(196, 127, 28, 0.16);
+}
+.sim-legend-swatch.is-figure {
+  border: 1.5px solid #16936b;
+  background: rgba(22, 147, 107, 0.16);
+}
+.similarity-source-page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.similarity-source-page-jump input {
+  width: 58px;
+  padding: 3px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 12px;
+  background: #ffffff;
+}
+.similarity-source-zoom-level {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #334155;
+}
+.similarity-source-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: #e2e8f0;
+  padding: 18px;
+  cursor: grab;
+  user-select: none;
+}
+.similarity-source-viewport.panning {
+  cursor: grabbing;
+}
+.similarity-source-canvas {
+  margin: 0 auto;
+  transform-origin: top center;
+}
+.similarity-source-page {
+  margin: 0 auto 14px;
+}
+.similarity-source-surface {
+  position: relative;
+  width: 100%;
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+.similarity-source-surface > img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.similarity-source-surface.is-cropped > img {
+  position: absolute;
+  max-width: none;
+}
+.similarity-source-caption {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 11.5px;
+  color: #475569;
+}
+.sim-source-box {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+}
+.sim-source-box.is-text {
+  border: 2px solid #c47f1c;
+  background: rgba(196, 127, 28, 0.12);
+}
+.sim-source-box.is-figure {
+  border: 2px solid #16936b;
+  background: rgba(22, 147, 107, 0.14);
+}
+.similarity-source-empty {
+  padding: 36px 20px;
+  text-align: center;
+  background: #ffffff;
+  border-radius: 8px;
+  color: #475569;
+  font-size: 13px;
+}
+.similarity-source-status {
+  margin: 0;
+  padding: 8px 20px;
+  border-top: 1px solid #e2e8f0;
+  background: #fffbeb;
+  color: #92400e;
+  flex-shrink: 0;
+}
+@media (max-width: 720px) {
+  .similarity-source-dialog {
+    width: calc(100vw - 12px);
+    height: calc(100dvh - 12px);
+  }
+  .similarity-source-toolbar,
+  .similarity-source-tabs,
+  .similarity-source-status {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .similarity-source-legend {
+    display: none;
+  }
 }
 
 /* Eagle 统一视觉抛光：录入页顶栏按钮、工具条胶囊与分屏工具条 */

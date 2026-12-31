@@ -1101,11 +1101,22 @@
       const tagsHtml = (item.tags || []).slice(0, 4).map(t => (
         `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(t)}</span>`
       )).join('');
+      const metaExtra = [
+        item.page ? `P${item.page}` : '',
+        item.section || item.origin || ''
+      ].filter(Boolean).join(' · ');
+      const canViewSource = Boolean(item.document_id || item.publication_id);
+      const sourceBtnHtml = canViewSource
+        ? `<button type="button" onclick="event.stopPropagation(); openDedupOriginalPaper('${escapeInlineJsArg(item.publication_id || '')}', '${escapeInlineJsArg(item.document_id || '')}', ${Number.isInteger(item.page_idx) ? item.page_idx : 0}, '${escapeInlineJsArg(item.source_filename || '')}')" class="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-medium shrink-0 cursor-pointer">📄 查看原卷</button>`
+        : '';
       return `
         <div class="p-3 rounded-lg border border-slate-200 bg-white space-y-1.5 min-w-0">
-          <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}</span>
-            <span class="px-1.5 py-0.5 rounded shrink-0 ${item.has_answer ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${item.has_answer ? '有解析' : '无解析'}</span>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}${metaExtra ? ' · ' + escapeHtml(metaExtra) : ''}</span>
+            <div class="inline-flex items-center gap-1.5 shrink-0">
+              <span class="px-1.5 py-0.5 rounded shrink-0 ${item.has_answer ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${item.has_answer ? '有解析' : '无解析'}</span>
+              ${sourceBtnHtml}
+            </div>
           </div>
           <div class="font-serif text-slate-800 leading-relaxed text-xs line-clamp-4">${escapeHtml(item.stem || '')}</div>
           ${tagsHtml ? `<div class="flex flex-wrap gap-1 pt-0.5">${tagsHtml}</div>` : ''}

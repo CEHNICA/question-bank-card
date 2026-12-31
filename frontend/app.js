@@ -6927,6 +6927,568 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return panel;
   }
 
+  const similarityDetailCache = new Map();
+  let similarityDialogToken = 0;
+
+  function similarityFormatDate(raw) {
+    if (!raw) return "";
+    const text = String(raw);
+    const matched = text.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (matched) return matched[1];
+    const parsed = new Date(text);
+    if (Number.isNaN(parsed.getTime())) return "";
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, "0");
+    const d = String(parsed.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function similarityExtractNumbers(text) {
+    return String(text || "").match(/(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])/g) || [];
+  }
+
+  function similarityComputeDiff(leftContent, rightContent) {
+    const leftMarks = {};
+    const rightMarks = {};
+    let hasSubstantive = false;
+
+    const compareField = (fieldKey, leftVal, rightVal) => {
+      const l = String(leftVal || "").trim();
+      const r = String(rightVal || "").trim();
+      if (!l && !r) return;
+      const cmp = R.compareTexts(l, r);
+      if (cmp.level === "content") {
+        hasSubstantive = true;
+        if (cmp.current.length) leftMarks[fieldKey] = cmp.current;
+        if (cmp.observed.length) rightMarks[fieldKey] = cmp.observed;
+      }
+    };
+
+    compareField("stem", leftContent?.stem, rightContent?.stem);
+    const leftOpts = leftContent?.options || {};
+    const rightOpts = rightContent?.options || {};
+    OPTION_KEYS.forEach((key) => {
+      compareField(key, leftOpts[key], rightOpts[key]);
+    });
+
+    const leftTextAll = [
+      String(leftContent?.stem || ""),
+      ...OPTION_KEYS.map((k) => String(leftOpts[k] || "")),
+    ].join(" ");
+    const rightTextAll = [
+      String(rightContent?.stem || ""),
+      ...OPTION_KEYS.map((k) => String(rightOpts[k] || "")),
+    ].join(" ");
+    const leftNums = similarityExtractNumbers(leftTextAll);
+    const rightNums = similarityExtractNumbers(rightTextAll);
+
+    // 计算两侧出现频次不同的数字，用于直观展示变式题关键数值变化
+    const countMap = (list) => {
+      const map = new Map();
+      list.forEach((num) => map.set(num, (map.get(num) || 0) + 1));
+      return map;
+    };
+    const lMap = countMap(leftNums);
+    const rMap = countMap(rightNums);
+    const onlyLeft = [];
+    const onlyRight = [];
+    lMap.forEach((cnt, num) => {
+      const diff = cnt - (rMap.get(num) || 0);
+      for (let i = 0; i < diff; i += 1) onlyLeft.push(num);
+    });
+    rMap.forEach((cnt, num) => {
+      const diff = cnt - (lMap.get(num) || 0);
+      for (let i = 0; i < diff; i += 1) onlyRight.push(num);
+    });
+
+    let summary = "两题题干与数值一致";
+    if (onlyLeft.length || onlyRight.length) {
+      const leftLabel = onlyLeft.length ? onlyLeft.slice(0, 6).join("、") : "无";
+      const rightLabel = onlyRight.length ? onlyRight.slice(0, 6).join("、") : "无";
+      summary = `关键数值差异：当前待审 ${leftLabel} ↔ 题库原题 ${rightLabel}`;
+    } else if (hasSubstantive) {
+      summary = "题干表述有局部差异（已标黄），请对照原卷确认是否为变式或识读误差";
+    }
+
+    return { leftMarks, rightMarks, hasSubstantive, summary };
+  }
+
+  function similarityMatchLocator(match) {
+    const parts = [`《${match?.source_filename || "题库原题"}》`];
+    if (match?.page) parts.push(`第 ${match.page} 页`);
+    if (match?.number) parts.push(`第 ${match.number} 题`);
+    else if (match?.short_id) parts.push(match.short_id);
+    return parts.join(" · ");
+  }
+
+  function similarityValidRegions(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        Number.isInteger(item.page_idx) &&
+        item.page_idx >= 0 &&
+        Array.isArray(item.bbox) &&
+        item.bbox.length === 4 &&
+        item.bbox.every((val) => Number.isFinite(Number(val)))
+    ).map((item) => ({
+      page_idx: item.page_idx,
+      bbox: item.bbox.map(Number),
+      type: item.type || "text",
+      slot: item.slot || "",
+    }));
+  }
+
+  function similarityBuildSources(match, detail) {
+    const pub = detail?.publication || null;
+    const pubId = String(pub?.id || match?.publication_id || "");
+    const sources = [];
+    const primaryRegions = similarityValidRegions(pub?.content?.sources);
+    const primaryFigures = similarityValidRegions(pub?.content?.figures);
+    const qImgs = Array.isArray(pub?.content?.question_images) ? pub.content.question_images : [];
+    const firstQImgUrl = qImgs[0]?.url || (qImgs[0]?.file && pubId ? `/api/library/${encodeURIComponent(pubId)}/question-images/${encodeURIComponent(qImgs[0].file)}` : "");
+    const primaryPageIdx = Number.isInteger(match?.page_idx) && match.page_idx >= 0
+      ? match.page_idx
+      : (primaryRegions.length ? Math.min(...primaryRegions.map((r) => r.page_idx)) : 0);
+    sources.push({
+      label: "原题出处",
+      paperId: String(pub?.document_id || match?.document_id || ""),
+      draftId: pub?.draft_id ?? match?.draft_id ?? null,
+      sourceFilename: String(pub?.source_filename || match?.source_filename || "题库原题"),
+      number: pub?.number ?? match?.number ?? null,
+      pageIdx: primaryPageIdx,
+      regions: primaryRegions,
+      figures: primaryFigures,
+      fallbackCropUrl: firstQImgUrl || (pubId ? `/api/library/${encodeURIComponent(pubId)}/crop` : ""),
+    });
+    const evidences = Array.isArray(pub?.evidence_sources) ? pub.evidence_sources : [];
+    evidences.forEach((ev, idx) => {
+      if (!ev || typeof ev !== "object") return;
+      const evRegions = similarityValidRegions(ev.regions);
+      const evFigures = similarityValidRegions(ev.figures);
+      const evPageIdx = Number.isInteger(ev.page_idx) && ev.page_idx >= 0
+        ? ev.page_idx
+        : (evRegions.length ? Math.min(...evRegions.map((r) => r.page_idx)) : 0);
+      sources.push({
+        label: `归档证据 ${idx + 1}`,
+        paperId: String(ev.paper_id || ""),
+        draftId: ev.question_id ?? null,
+        sourceFilename: String(ev.source_filename || `证据 ${idx + 1}`),
+        number: ev.number ?? null,
+        pageIdx: evPageIdx,
+        regions: evRegions,
+        figures: evFigures,
+        fallbackCropUrl: String(ev.crop_url || ""),
+      });
+    });
+    return sources;
+  }
+
+  const simSourceState = {
+    token: 0,
+    bound: false,
+    pubId: "",
+    match: null,
+    detail: null,
+    sources: [],
+    activeSourceIdx: 0,
+    mode: "question",
+    pageIdx: 0,
+    questionPageIdx: 0,
+    pageList: [],
+    zoom: 1,
+    showingFallbackCrop: false,
+  };
+
+  function simSourceCurrentSource() {
+    return simSourceState.sources[simSourceState.activeSourceIdx] || null;
+  }
+
+  function simSourceSetStatus(text) {
+    const statusEl = $("similaritySourceStatus");
+    if (!statusEl) return;
+    if (text) {
+      statusEl.textContent = text;
+      statusEl.hidden = false;
+    } else {
+      statusEl.textContent = "";
+      statusEl.hidden = true;
+    }
+  }
+
+  function simSourceSyncControls() {
+    const modeQ = $("similaritySourceModeQuestion");
+    const modeP = $("similaritySourceModePage");
+    const prevBtn = $("similaritySourcePrevPage");
+    const nextBtn = $("similaritySourceNextPage");
+    const pageInput = $("similaritySourcePageInput");
+    const pageTotal = $("similaritySourcePageTotal");
+    const backBtn = $("similaritySourceBackToQuestion");
+    const zoomLevel = $("similaritySourceZoomLevel");
+    const zoomOut = $("similaritySourceZoomOut");
+    const zoomIn = $("similaritySourceZoomIn");
+    const zoomFit = $("similaritySourceZoomFit");
+    const src = simSourceCurrentSource();
+    const hasPaper = Boolean(src?.paperId);
+    const hasRegionsOnPage = Boolean(src?.regions?.some((r) => r.page_idx === simSourceState.pageIdx));
+    const list = simSourceState.pageList;
+    const pos = list.indexOf(simSourceState.pageIdx);
+
+    if (modeQ) {
+      modeQ.setAttribute("aria-pressed", String(simSourceState.mode === "question"));
+      modeQ.disabled = !hasPaper || !hasRegionsOnPage;
+    }
+    if (modeP) {
+      modeP.setAttribute("aria-pressed", String(simSourceState.mode === "page"));
+      modeP.disabled = !hasPaper;
+    }
+    if (pageInput) {
+      pageInput.value = String(simSourceState.pageIdx + 1);
+      pageInput.disabled = !hasPaper || !list.length;
+    }
+    if (pageTotal) {
+      pageTotal.textContent = list.length ? `/ 共 ${list.length} 页` : "/ 共 ? 页";
+    }
+    if (prevBtn) prevBtn.disabled = !hasPaper || !list.length || pos <= 0;
+    if (nextBtn) nextBtn.disabled = !hasPaper || !list.length || pos < 0 || pos >= list.length - 1;
+    if (backBtn) backBtn.hidden = !hasPaper || simSourceState.pageIdx === simSourceState.questionPageIdx;
+    if (zoomLevel) zoomLevel.textContent = `${Math.round(simSourceState.zoom * 100)}%`;
+    if (zoomOut) zoomOut.disabled = simSourceState.zoom <= 0.5;
+    if (zoomIn) zoomIn.disabled = simSourceState.zoom >= 3.0;
+    if (zoomFit) zoomFit.disabled = false;
+  }
+
+  function simSourceApplyZoom() {
+    const canvas = $("similaritySourceCanvas");
+    if (canvas) canvas.style.width = `${Math.round(simSourceState.zoom * 100)}%`;
+    simSourceSyncControls();
+  }
+
+  function simSourceRenderTabs() {
+    const tabsEl = $("similaritySourceTabs");
+    if (!tabsEl) return;
+    tabsEl.replaceChildren();
+    if (simSourceState.sources.length <= 1) {
+      tabsEl.hidden = true;
+      return;
+    }
+    tabsEl.hidden = false;
+    simSourceState.sources.forEach((src, idx) => {
+      const active = idx === simSourceState.activeSourceIdx;
+      const btn = el("button", `similarity-source-tab${active ? " is-active" : ""}`, `${src.label} · ${src.sourceFilename}`);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        if (idx === simSourceState.activeSourceIdx) return;
+        simSourceState.activeSourceIdx = idx;
+        simSourceState.pageIdx = src.pageIdx;
+        simSourceState.questionPageIdx = src.pageIdx;
+        simSourceState.mode = src.regions.length ? "question" : "page";
+        simSourceState.pageList = [];
+        simSourceState.zoom = 1;
+        simSourceState.showingFallbackCrop = false;
+        simSourceRenderTabs();
+        void simSourceLoadPageList();
+        simSourceRender();
+      });
+      tabsEl.append(btn);
+    });
+  }
+
+  async function simSourceLoadPageList() {
+    const token = simSourceState.token;
+    const src = simSourceCurrentSource();
+    if (!src?.paperId) {
+      simSourceState.pageList = [];
+      simSourceSyncControls();
+      return;
+    }
+    const targetPaperId = src.paperId;
+    try {
+      const data = await api(`/api/documents/${encodeURIComponent(targetPaperId)}/pages`);
+      if (token !== simSourceState.token || simSourceCurrentSource()?.paperId !== targetPaperId) return;
+      simSourceState.pageList = Array.isArray(data?.pages) ? data.pages.filter((p) => Number.isInteger(p) && p >= 0) : [];
+    } catch {
+      if (token !== simSourceState.token) return;
+      simSourceState.pageList = [];
+    }
+    simSourceSyncControls();
+  }
+
+  function simSourceRenderFallbackCrop(canvas, src, message) {
+    canvas.replaceChildren();
+    if (!src?.fallbackCropUrl) {
+      canvas.append(el("div", "similarity-source-empty", message || "原卷扫描页暂不可用，请检查本机原卷文件是否仍在。"));
+      simSourceSetStatus("");
+      simSourceSyncControls();
+      return;
+    }
+    simSourceState.showingFallbackCrop = true;
+    const frame = el("figure", "similarity-source-page");
+    const surface = el("div", "similarity-source-surface");
+    const img = el("img");
+    img.alt = "题库原题归档裁片";
+    img.draggable = false;
+    img.src = src.fallbackCropUrl;
+    img.addEventListener("error", () => {
+      if (!surface.isConnected) return;
+      canvas.replaceChildren(el("div", "similarity-source-empty", "原卷扫描页与归档裁片均暂不可用，请检查本机文件或打开原卷录题页。"));
+      simSourceSetStatus("");
+    }, { once: true });
+    surface.append(img);
+    frame.append(surface, el("figcaption", "similarity-source-caption", `${src.sourceFilename} · 归档裁片`));
+    canvas.append(frame);
+    simSourceSetStatus(message || "原卷扫描页暂不可用，已自动切换为归档高清裁片。");
+    simSourceApplyZoom();
+  }
+
+  function simSourceRender() {
+    const canvas = $("similaritySourceCanvas");
+    const viewport = $("similaritySourceViewport");
+    const titleEl = $("similaritySourceTitle");
+    const metaEl = $("similaritySourceMeta");
+    const reviewLink = $("similaritySourceOpenReview");
+    const eagleLink = $("similaritySourceOpenEagle");
+    if (!canvas) return;
+
+    const src = simSourceCurrentSource();
+    const pub = simSourceState.detail?.publication || null;
+    const shortId = pub?.short_id || simSourceState.match?.short_id || "";
+    if (titleEl) titleEl.textContent = `题库原题 ${shortId} · 查看原卷`.trim();
+
+    if (metaEl) {
+      const parts = [];
+      if (src?.sourceFilename) parts.push(`《${src.sourceFilename}》`);
+      if (src) parts.push(`第 ${simSourceState.pageIdx + 1} 页`);
+      if (src?.number) parts.push(`第 ${src.number} 题`);
+      const origin = String(pub?.origin || simSourceState.match?.origin || "").trim();
+      if (origin) parts.push(`题源：${origin}`);
+      metaEl.textContent = parts.join(" · ");
+    }
+
+    if (reviewLink) {
+      if (src?.paperId) {
+        reviewLink.href = `/?document=${encodeURIComponent(src.paperId)}${src.draftId ? `&draft=${encodeURIComponent(src.draftId)}` : ""}`;
+        reviewLink.hidden = false;
+      } else {
+        reviewLink.hidden = true;
+      }
+    }
+    if (eagleLink) {
+      if (simSourceState.pubId) {
+        eagleLink.href = `/eagle?q=${encodeURIComponent(simSourceState.pubId)}`;
+        eagleLink.hidden = false;
+      } else {
+        eagleLink.hidden = true;
+      }
+    }
+
+    canvas.replaceChildren();
+    simSourceSetStatus("");
+    if (!src || !src.paperId) {
+      simSourceRenderFallbackCrop(canvas, src, "该题未关联可定位的原卷文件，已切换为归档裁片。");
+      return;
+    }
+
+    const page = simSourceState.pageIdx;
+    const onPageRegions = src.regions.filter((r) => r.page_idx === page);
+    const onPageFigures = src.figures.filter((f) => f.page_idx === page);
+    const cropped = simSourceState.mode === "question" && onPageRegions.length > 0;
+    const bounds = cropped ? [
+      Math.max(0, Math.min(...onPageRegions.map((r) => r.bbox[0])) - 8),
+      Math.max(0, Math.min(...onPageRegions.map((r) => r.bbox[1])) - 8),
+      Math.min(1000, Math.max(...onPageRegions.map((r) => r.bbox[2])) + 8),
+      Math.min(1000, Math.max(...onPageRegions.map((r) => r.bbox[3])) + 8),
+    ] : [0, 0, 1000, 1000];
+    const [x0, y0, x1, y1] = bounds;
+    const rw = Math.max(1, x1 - x0);
+    const rh = Math.max(1, y1 - y0);
+
+    const frame = el("figure", "similarity-source-page");
+    const surface = el("div", `similarity-source-surface${cropped ? " is-cropped" : ""}`);
+    const image = el("img");
+    image.alt = `${src.sourceFilename} 第 ${page + 1} 页${cropped ? "本题范围" : ""}`;
+    image.draggable = false;
+    if (cropped) {
+      image.style.width = `${100000 / rw}%`;
+      image.style.left = `${(-100 * x0) / rw}%`;
+      image.style.top = `${(-100 * y0) / rh}%`;
+    }
+    image.src = `/api/documents/${encodeURIComponent(src.paperId)}/pages/${page}/preview`;
+
+    const appendBox = (bbox, kindClass) => {
+      const node = el("div", `sim-source-box ${kindClass}`);
+      node.style.left = `${((bbox[0] - x0) * 100) / rw}%`;
+      node.style.top = `${((bbox[1] - y0) * 100) / rh}%`;
+      node.style.width = `${((bbox[2] - bbox[0]) * 100) / rw}%`;
+      node.style.height = `${((bbox[3] - bbox[1]) * 100) / rh}%`;
+      surface.append(node);
+    };
+
+    surface.append(image);
+    onPageRegions.forEach((region) => appendBox(region.bbox, "is-text"));
+    onPageFigures.forEach((figure) => appendBox(figure.bbox, "is-figure"));
+
+    image.addEventListener("load", () => {
+      if (!surface.isConnected) return;
+      if (cropped && image.naturalWidth > 0 && image.naturalHeight > 0) {
+        surface.style.aspectRatio = `${rw * image.naturalWidth} / ${rh * image.naturalHeight}`;
+      }
+      simSourceApplyZoom();
+      if (!cropped) {
+        const firstBox = surface.querySelector(".sim-source-box");
+        firstBox?.scrollIntoView?.({ block: "center" });
+      }
+    }, { once: true });
+
+    image.addEventListener("error", () => {
+      if (!surface.isConnected) return;
+      if (page === src.pageIdx && src.fallbackCropUrl && !simSourceState.showingFallbackCrop) {
+        simSourceRenderFallbackCrop(canvas, src, "原卷扫描页暂不可用，已切换为归档高清裁片。");
+      } else {
+        surface.classList.remove("is-cropped");
+        surface.style.aspectRatio = "auto";
+        surface.replaceChildren(el("div", "similarity-source-empty", "这页原卷暂时打不开，请检查本机原卷文件是否还在。"));
+      }
+    }, { once: true });
+
+    frame.append(surface, el("figcaption", "similarity-source-caption", `${src.sourceFilename} · 第 ${page + 1} 页${cropped ? " · 本题范围" : " · 整页位置"}`));
+    canvas.append(frame);
+    if (viewport) viewport.scrollTo({ top: 0, left: 0 });
+    simSourceApplyZoom();
+  }
+
+  function bindSimilaritySourceDialogOnce() {
+    if (simSourceState.bound) return;
+    const dlg = $("similaritySourceDialog");
+    if (!dlg) return;
+    simSourceState.bound = true;
+
+    $("similaritySourceModeQuestion")?.addEventListener("click", () => {
+      simSourceState.mode = "question";
+      simSourceState.zoom = 1;
+      simSourceRender();
+    });
+    $("similaritySourceModePage")?.addEventListener("click", () => {
+      simSourceState.mode = "page";
+      simSourceState.zoom = 1;
+      simSourceRender();
+    });
+    const jumpPage = (targetIdx) => {
+      if (!Number.isInteger(targetIdx) || targetIdx < 0) return;
+      const list = simSourceState.pageList;
+      if (list.length && !list.includes(targetIdx)) return;
+      simSourceState.pageIdx = targetIdx;
+      simSourceState.showingFallbackCrop = false;
+      const src = simSourceCurrentSource();
+      if (!src?.regions?.some((r) => r.page_idx === targetIdx)) simSourceState.mode = "page";
+      simSourceRender();
+    };
+    $("similaritySourcePrevPage")?.addEventListener("click", () => {
+      const list = simSourceState.pageList;
+      const idx = list.indexOf(simSourceState.pageIdx);
+      if (idx > 0) jumpPage(list[idx - 1]);
+    });
+    $("similaritySourceNextPage")?.addEventListener("click", () => {
+      const list = simSourceState.pageList;
+      const idx = list.indexOf(simSourceState.pageIdx);
+      if (idx >= 0 && idx < list.length - 1) jumpPage(list[idx + 1]);
+    });
+    $("similaritySourcePageInput")?.addEventListener("change", (event) => {
+      const raw = Number.parseInt(String(event.target.value || ""), 10);
+      if (!Number.isInteger(raw) || raw < 1) {
+        simSourceSyncControls();
+        return;
+      }
+      const list = simSourceState.pageList;
+      const candidate = raw - 1;
+      if (list.length) {
+        const clamped = list.includes(candidate)
+          ? candidate
+          : list[Math.max(0, Math.min(list.length - 1, candidate))];
+        jumpPage(clamped);
+      } else {
+        jumpPage(candidate);
+      }
+    });
+    $("similaritySourceBackToQuestion")?.addEventListener("click", () => {
+      const src = simSourceCurrentSource();
+      if (!src) return;
+      simSourceState.pageIdx = simSourceState.questionPageIdx;
+      simSourceState.mode = src.regions.length ? "question" : "page";
+      simSourceState.showingFallbackCrop = false;
+      simSourceRender();
+    });
+    const setZoom = (next) => {
+      simSourceState.zoom = Math.max(0.5, Math.min(3.0, Math.round(next * 100) / 100));
+      simSourceApplyZoom();
+    };
+    $("similaritySourceZoomOut")?.addEventListener("click", () => setZoom(simSourceState.zoom - 0.25));
+    $("similaritySourceZoomIn")?.addEventListener("click", () => setZoom(simSourceState.zoom + 0.25));
+    $("similaritySourceZoomFit")?.addEventListener("click", () => setZoom(1));
+
+    const viewport = $("similaritySourceViewport");
+    if (viewport) {
+      viewport.addEventListener("wheel", (event) => {
+        if (!(event.ctrlKey || event.metaKey)) return;
+        event.preventDefault();
+        setZoom(simSourceState.zoom + (event.deltaY < 0 ? 0.2 : -0.2));
+      }, { passive: false });
+      bindCanvasPan(viewport, (event) => event.button === 0, dlg);
+    }
+    dlg.addEventListener("close", () => {
+      simSourceState.token += 1;
+    });
+  }
+
+  async function openSimilaritySourceDialog(match, preloadedDetail = null) {
+    const dlg = $("similaritySourceDialog");
+    if (!dlg || !match) return;
+    bindSimilaritySourceDialogOnce();
+
+    const token = ++simSourceState.token;
+    const pubId = String(match.publication_id || "");
+    simSourceState.pubId = pubId;
+    simSourceState.match = match;
+    simSourceState.detail = preloadedDetail || (pubId ? similarityDetailCache.get(pubId) || null : null);
+    simSourceState.sources = similarityBuildSources(match, simSourceState.detail);
+    simSourceState.activeSourceIdx = 0;
+    const first = simSourceCurrentSource();
+    simSourceState.pageIdx = first ? first.pageIdx : 0;
+    simSourceState.questionPageIdx = simSourceState.pageIdx;
+    simSourceState.mode = first?.regions?.length ? "question" : "page";
+    simSourceState.pageList = [];
+    simSourceState.zoom = 1;
+    simSourceState.showingFallbackCrop = false;
+
+    simSourceRenderTabs();
+    simSourceRender();
+    if (!dlg.open) dlg.showModal();
+    void simSourceLoadPageList();
+
+    if (!simSourceState.detail && pubId) {
+      try {
+        const detail = await api(`/api/library/${encodeURIComponent(pubId)}`);
+        if (token !== simSourceState.token || !dlg.open) return;
+        similarityDetailCache.set(pubId, detail);
+        simSourceState.detail = detail;
+        simSourceState.sources = similarityBuildSources(match, detail);
+        const refreshed = simSourceCurrentSource();
+        if (refreshed) {
+          simSourceState.pageIdx = refreshed.pageIdx;
+          simSourceState.questionPageIdx = refreshed.pageIdx;
+          simSourceState.mode = refreshed.regions.length ? "question" : "page";
+        }
+        simSourceRenderTabs();
+        simSourceRender();
+        void simSourceLoadPageList();
+      } catch {
+        if (token !== simSourceState.token || !dlg.open) return;
+        simSourceSetStatus("未能读取完整原题详情，已先展示可用来源信息。");
+      }
+    }
+  }
+
   function similarityBanner(q) {
     const matches = Array.isArray(q?.similarity_matches) ? q.similarity_matches : [];
     if (!matches.length) return null;
@@ -6934,15 +7496,23 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const isVariant = match.kind === "variant";
     const banner = el("div", `similarity-banner${isVariant ? " is-variant" : ""}`);
     const text = el("div", "similarity-banner-text");
-    const numText = match.number ? `第 ${match.number} 题` : match.short_id;
+    const locText = similarityMatchLocator(match);
+    const countSuffix = matches.length > 1 ? `（共 ${matches.length} 处相似）` : "";
     const msg = isVariant
-      ? `🔗 库内发现同源变式题：《${match.source_filename || "题库原题"}》${numText}（相似度 ${Math.round((match.score || 0) * 100)}%）`
-      : `💡 库内已有高度相似原题：《${match.source_filename || "题库原题"}》${numText}`;
+      ? `🔗 库内发现同源变式题：${locText}（相似度 ${Math.round((match.score || 0) * 100)}%）${countSuffix}`
+      : `💡 库内已有高度相似原题：${locText}${countSuffix}`;
     text.append(el("span", "", msg));
     if (q.bind_variant_pub_id && q.bind_variant_pub_id === match.publication_id) {
       text.append(el("span", "similarity-variant-tag", "✓ 通过入库后自动绑为变式"));
     }
     const actions = el("div", "similarity-banner-actions");
+    if (match.has_source_paper || match.document_id || match.publication_id) {
+      const viewSourceBtn = button("查看原卷", "small quiet", (event) => {
+        event.stopPropagation();
+        void openSimilaritySourceDialog(match);
+      });
+      actions.append(viewSourceBtn);
+    }
     const compareBtn = button(isVariant ? "对比 / 绑为变式" : "点开对比处理", "small", (event) => {
       event.stopPropagation();
       openSimilarityDialog(q, match);
@@ -6960,149 +7530,380 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const bindBtn = $("similarityBindVariantBtn");
     const keepBtn = $("similarityKeepBtn");
     const skipBtn = $("similaritySkipBtn");
+    const actionsBar = dlg?.querySelector(".similarity-dialog-actions") || null;
     if (!dlg || !body) return;
 
-    const isVariant = match.kind === "variant";
-    $("similarityDialogTitle").textContent = isVariant ? "发现同源变式题 · 核对处理" : "发现高度相似原题 · 核对处理";
-    if (sub) {
-      sub.textContent = isVariant
-        ? "两题题干结构高度相似且数值/局部条件不同。你可以按独立题入库并互绑为「变式题组」，之后组卷可一键换变式。"
-        : "若本题来自学生错题卷/批注卷，建议点「合并证据」：题库列表保持 1 题不重复，同时把本卷手写截图归档进原题核验证据栏。";
-    }
+    const allMatches = Array.isArray(q?.similarity_matches) && q.similarity_matches.length
+      ? q.similarity_matches
+      : (match ? [match] : []);
+    if (!allMatches.length) return;
 
-    body.replaceChildren();
-    const grid = el("div", "similarity-compare-grid");
-
-    const leftPane = el("section", "similarity-pane");
-    const leftHead = el("div", "similarity-pane-head");
-    leftHead.append(el("span", "", `当前待审第 ${q.number} 题`), el("span", "hint", q.body_mode === "source_image" ? "原图" : "文字"));
-    leftPane.append(leftHead);
-    if (Array.isArray(q.regions) && q.regions.length) {
-      leftPane.append(cropView(q.regions, { figures: q.figures || [], capToNatural: true, questionId: q.id }));
-    }
-    const leftRendered = el("div", "rendered");
-    R.renderQuestion(leftRendered, content(q), { showNumber: false, showAnswer: "collapsed" });
-    leftPane.append(leftRendered);
-
-    const rightPane = el("section", "similarity-pane");
-    const rightHead = el("div", "similarity-pane-head");
-    rightHead.append(
-      el("span", "", `题库原题 ${match.short_id || ""}`),
-      el("span", "hint", match.has_answer ? "已有答案/解析" : "暂无解析")
-    );
-    rightPane.append(
-      rightHead,
-      el("div", "similarity-pane-meta", `来源：《${match.source_filename || "未命名"}》${match.number ? ` · 第 ${match.number} 题` : ""}`)
-    );
-    const rightRendered = el("div", "rendered");
-    R.renderQuestion(rightRendered, {
-      number: match.number || 1,
-      question_type: match.question_type || "unknown",
-      stem: match.stem || "",
-      options: match.options || {},
-      answer: match.answer || "",
-      figures: []
-    }, { showNumber: false, showAnswer: match.answer ? "collapsed" : false });
-    rightPane.append(rightRendered);
-    if (Array.isArray(match.tags) && match.tags.length) {
-      const tagsWrap = el("div", "similarity-pane-tags");
-      match.tags.forEach((tag) => tagsWrap.append(el("span", "", tag)));
-      rightPane.append(tagsWrap);
-    }
-
-    grid.append(leftPane, rightPane);
-    body.append(grid);
+    // 每次重新打开弹窗清空本次缓存，避免展示陈旧的文件夹或归档证据状态
+    similarityDetailCache.clear();
+    let activeIndex = Math.max(0, allMatches.findIndex((item) => item.publication_id === match?.publication_id));
 
     const setBusy = (busy) => {
       [mergeBtn, bindBtn, keepBtn, skipBtn].forEach((btn) => { if (btn) btn.disabled = busy; });
     };
 
-    if (mergeBtn) {
-      mergeBtn.hidden = Boolean(q.publication);
-      mergeBtn.onclick = async () => {
-        const paperId = state.paperId;
-        setBusy(true);
-        try {
-          const data = await api(`/api/questions/${q.id}/merge-duplicate`, {
-            method: "POST",
-            body: { target_publication_id: match.publication_id }
+    const renderActiveCandidate = () => {
+      const activeMatch = allMatches[activeIndex] || allMatches[0];
+      const pubId = String(activeMatch.publication_id || "");
+      const isVariant = activeMatch.kind === "variant";
+      const renderToken = ++similarityDialogToken;
+
+      $("similarityDialogTitle").textContent = isVariant ? "发现同源变式题 · 核对处理" : "发现高度相似原题 · 核对处理";
+      if (sub) {
+        sub.textContent = isVariant
+          ? "两题题干结构高度相似且数值/局部条件不同。建议按独立题入库并互绑为「变式题组」，之后组卷可一键换变式。"
+          : "若本题来自学生错题卷/批注卷，建议点「合并证据」：题库列表保持 1 题不重复，同时把本卷手写截图归档进原题核验证据栏。";
+      }
+
+      // 动态切换底部推荐主按钮顺序与强调样式
+      if (mergeBtn) {
+        mergeBtn.hidden = Boolean(q.publication);
+        mergeBtn.className = isVariant ? "button" : "button primary";
+        mergeBtn.textContent = isVariant
+          ? "合并为同一题（不重复入库，原卷截图归档为新来源）"
+          : "合并证据（不重复入库，原卷截图归档至核验证据）";
+      }
+      if (bindBtn) {
+        bindBtn.className = isVariant ? "button primary" : "button";
+        bindBtn.textContent = "存为独立题并绑为变式组";
+      }
+      if (actionsBar && mergeBtn && bindBtn) {
+        if (isVariant) actionsBar.insertBefore(bindBtn, mergeBtn);
+        else actionsBar.insertBefore(mergeBtn, bindBtn);
+      }
+
+      const leftContentData = content(q);
+      const cachedDetail = pubId ? similarityDetailCache.get(pubId) || null : null;
+
+      body.replaceChildren();
+
+      if (allMatches.length > 1) {
+        const bar = el("div", "similarity-candidate-bar");
+        bar.append(el("span", "hint", `共发现 ${allMatches.length} 条相似原题：`));
+        allMatches.forEach((cand, idx) => {
+          const kindLabel = cand.kind === "variant" ? "变式" : "重复";
+          const pct = `${Math.round((cand.score || 0) * 100)}%`;
+          const pageText = cand.page ? ` · P${cand.page}` : "";
+          const pill = el(
+            "button",
+            `similarity-candidate-pill${idx === activeIndex ? " is-active" : ""}`,
+            `${cand.short_id || `候选${idx + 1}`} · ${kindLabel} ${pct}${pageText}`
+          );
+          pill.type = "button";
+          pill.addEventListener("click", () => {
+            if (idx === activeIndex) return;
+            activeIndex = idx;
+            renderActiveCandidate();
           });
-          dlg.close();
-          if (state.paperId === paperId) {
-            state.questions = state.questions.filter((item) => item.id !== q.id);
-            state.rendered.delete(q.id);
-            state.expanded.delete(q.id);
-            state.editing.delete(q.id);
-            if (state.current === q.id) {
-              state.current = state.questions.find(visible)?.id ?? state.questions[0]?.id ?? null;
-            }
-            if (data.paper) updatePaperFromResponse(data.paper);
-            renderPaper();
+          bar.append(pill);
+        });
+        body.append(bar);
+      }
+
+      const diffResult = similarityComputeDiff(leftContentData, {
+        stem: cachedDetail?.publication?.content?.stem ?? activeMatch.stem ?? "",
+        options: cachedDetail?.publication?.content?.options ?? activeMatch.options ?? {},
+      });
+      const diffStrip = el("div", `similarity-diff-strip ${isVariant ? "is-variant" : "is-duplicate"}`, diffResult.summary);
+      body.append(diffStrip);
+
+      const grid = el("div", "similarity-compare-grid");
+
+      const leftPane = el("section", "similarity-pane");
+      const leftHead = el("div", "similarity-pane-head");
+      leftHead.append(
+        el("span", "", `当前待审第 ${q.number} 题`),
+        el("span", "hint", q.body_mode === "source_image" ? "原图" : "文字")
+      );
+      leftPane.append(leftHead);
+      if (Array.isArray(q.regions) && q.regions.length) {
+        leftPane.append(cropView(q.regions, { figures: q.figures || [], capToNatural: true, questionId: q.id }));
+      }
+      const leftRendered = el("div", "rendered");
+      R.renderQuestion(leftRendered, leftContentData, {
+        showNumber: false,
+        showAnswer: "collapsed",
+        marks: diffResult.leftMarks,
+      });
+      leftPane.append(leftRendered);
+
+      const rightPane = el("section", "similarity-pane");
+      const rightHead = el("div", "similarity-pane-head");
+      const rightTitleGroup = el("div", "similarity-pane-title-group");
+      rightTitleGroup.append(
+        el("span", "", `题库原题 ${activeMatch.short_id || ""}`),
+        el("span", "hint", activeMatch.has_answer ? "已有答案/解析" : "暂无解析")
+      );
+      const rightActions = el("div", "similarity-pane-actions");
+      const viewSourceBtn = button("查看原卷", "small", () => {
+        void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null);
+      });
+      rightActions.append(viewSourceBtn);
+      if (pubId) {
+        const eagleLink = el("a", "button small quiet", "去题库定位");
+        eagleLink.href = `/eagle?q=${encodeURIComponent(pubId)}`;
+        eagleLink.target = "_blank";
+        eagleLink.rel = "noopener noreferrer";
+        rightActions.append(eagleLink);
+      }
+      rightHead.append(rightTitleGroup, rightActions);
+      rightPane.append(rightHead);
+
+      const originCard = el("div", "similarity-origin-card");
+      const cropWrap = el("div", "similarity-crop-preview");
+      const rightRendered = el("div", "rendered");
+      const tagsWrap = el("div", "similarity-pane-tags");
+      rightPane.append(originCard, cropWrap, rightRendered, tagsWrap);
+
+      const fillOriginCard = (detail) => {
+        originCard.replaceChildren();
+        const pub = detail?.publication || null;
+        const sourceFilename = pub?.source_filename || activeMatch.source_filename || "未命名";
+        const pageNum = pub?.page ?? activeMatch.page ?? null;
+        const qNum = pub?.number ?? activeMatch.number ?? null;
+        const mainParts = [`来源：《${sourceFilename}》`];
+        if (pageNum) mainParts.push(`第 ${pageNum} 页`);
+        if (qNum) mainParts.push(`第 ${qNum} 题`);
+        originCard.append(el("div", "similarity-origin-line", mainParts.join(" · ")));
+
+        const sectionText = String(activeMatch.section || pub?.content?.section || "").trim();
+        const groupTitle = String(activeMatch.source_group_title || pub?.content?.source_group?.title || "").trim();
+        const originText = String(pub?.origin || activeMatch.origin || "").trim();
+        const secondaryParts = [];
+        if (sectionText) secondaryParts.push(`章节：${sectionText}`);
+        if (groupTitle && groupTitle !== sectionText) secondaryParts.push(`题组：${groupTitle}`);
+        if (originText) secondaryParts.push(`题源：${originText}`);
+        if (secondaryParts.length) {
+          originCard.append(el("div", "similarity-origin-line is-secondary", secondaryParts.join(" · ")));
+        }
+
+        const badges = el("div", "similarity-origin-badges");
+        const folderPaths = Array.isArray(detail?.folder_paths) ? detail.folder_paths : [];
+        folderPaths.forEach((fp) => {
+          badges.append(el("span", "similarity-origin-badge is-folder", `文件夹：${fp}`));
+        });
+        if (pub?.published_at) {
+          const dateText = similarityFormatDate(pub.published_at);
+          if (dateText) badges.append(el("span", "similarity-origin-badge", `入库：${dateText}`));
+        }
+        const evCount = Array.isArray(pub?.evidence_sources) ? pub.evidence_sources.length : 0;
+        if (evCount > 0) {
+          badges.append(el("span", "similarity-origin-badge is-accent", `核验证据：${1 + evCount} 源`));
+        }
+        const peerCount = Array.isArray(pub?.variant_peers) ? pub.variant_peers.length : 0;
+        if (peerCount > 0) {
+          badges.append(el("span", "similarity-origin-badge", `变式组：${1 + peerCount} 题`));
+        }
+        const wbCount = Number(pub?.whiteboard_count || 0);
+        if (wbCount > 0) {
+          badges.append(el("span", "similarity-origin-badge", `白板思考：${wbCount} 份`));
+        }
+        if (badges.childNodes.length) originCard.append(badges);
+      };
+
+      const fillCropPreview = (detail) => {
+        cropWrap.replaceChildren();
+        if (!pubId) {
+          cropWrap.hidden = true;
+          return;
+        }
+        const pub = detail?.publication || null;
+        const qImgs = Array.isArray(pub?.content?.question_images) ? pub.content.question_images : [];
+        const fallbackImgUrl = qImgs[0]?.url
+          || (qImgs[0]?.file ? `/api/library/${encodeURIComponent(pubId)}/question-images/${encodeURIComponent(qImgs[0].file)}` : "");
+        const img = el("img");
+        img.alt = "题库原题原卷裁片预览";
+        img.loading = "lazy";
+        let fellBack = false;
+        img.src = `/api/library/${encodeURIComponent(pubId)}/crop`;
+        img.addEventListener("error", () => {
+          if (!fellBack && fallbackImgUrl) {
+            fellBack = true;
+            img.src = fallbackImgUrl;
+            return;
           }
-          toast(`已将本题手写原图归档至 ${data.target_short_id || match.short_id || "原题"} 核验证据（不重复入库）`, "success", data.undo_batch_id ? {
-            label: "撤销",
-            onClick: () => restoreDeletedBatch(paperId, data.undo_batch_id)
-          } : null);
-        } catch (error) {
-          toast(error.message || "合并证据失败", "error");
-        } finally {
-          setBusy(false);
-        }
+          cropWrap.hidden = true;
+        });
+        cropWrap.hidden = false;
+        cropWrap.title = "点击查看高清原卷";
+        cropWrap.onclick = () => {
+          void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null);
+        };
+        cropWrap.append(img, el("div", "similarity-crop-caption", "原卷裁片（点击查看高清原卷）"));
       };
-    }
 
-    if (bindBtn) {
-      bindBtn.onclick = async () => {
-        setBusy(true);
-        try {
-          await api(`/api/questions/${q.id}/similarity-preference`, {
-            method: "POST",
-            body: { target_publication_id: match.publication_id, mode: "bind_variant" }
-          });
-          q.bind_variant_pub_id = match.publication_id;
-          state.rendered.delete(q.id);
+      const fillRightRendered = (detail) => {
+        rightRendered.replaceChildren();
+        const pub = detail?.publication || null;
+        const pContent = pub?.content || {};
+        const sol = pub?.solution || null;
+        const solAnswer = String(sol?.answer || "").trim();
+        const solAnalysis = String(sol?.analysis || "").trim();
+        const rawAnswer = String(pContent.answer ?? activeMatch.answer ?? "").trim();
+        const rawAnalysis = String(pContent.analysis || "").trim();
+        const shownAnswer = solAnswer || rawAnswer;
+        const shownAnalysis = solAnalysis || rawAnalysis;
+        const solFigs = Array.isArray(sol?.figures) ? sol.figures : [];
+        const hasRenderableAnswer = Boolean(shownAnswer || shownAnalysis || solFigs.length);
+        const resolveLibraryFigureUrl = (fig) => {
+          if (fig?.url) return fig.url;
+          if (fig?.file && pubId) return `/api/library/${encodeURIComponent(pubId)}/figures/${encodeURIComponent(fig.file)}`;
+          return "";
+        };
+        const resolveSolutionUrl = (fig) => {
+          if (fig?.url) return fig.url;
+          if (fig?.id && pubId) return `/api/library/${encodeURIComponent(pubId)}/solution-images/${encodeURIComponent(fig.id)}`;
+          return resolveLibraryFigureUrl(fig);
+        };
+        const updatedDiff = similarityComputeDiff(leftContentData, {
+          stem: pContent.stem ?? activeMatch.stem ?? "",
+          options: pContent.options ?? activeMatch.options ?? {},
+        });
+        R.renderQuestion(rightRendered, {
+          number: pub?.number ?? activeMatch.number ?? 1,
+          question_type: pub?.question_type || activeMatch.question_type || "unknown",
+          stem: pContent.stem ?? activeMatch.stem ?? "",
+          options: pContent.options ?? activeMatch.options ?? {},
+          answer: shownAnswer,
+          analysis: shownAnalysis,
+          figures: Array.isArray(pContent.figures) ? pContent.figures : [],
+          body_mode: pContent.body_mode || "text",
+          question_images: Array.isArray(pContent.question_images) ? pContent.question_images : [],
+        }, {
+          showNumber: false,
+          showAnswer: hasRenderableAnswer ? "collapsed" : "none",
+          marks: updatedDiff.rightMarks,
+          resolveUrl: resolveLibraryFigureUrl,
+          solutionFigures: solFigs,
+          resolveSolutionUrl,
+        });
+
+        tagsWrap.replaceChildren();
+        const tagsList = Array.isArray(pub?.tags) && pub.tags.length ? pub.tags : (Array.isArray(activeMatch.tags) ? activeMatch.tags : []);
+        tagsWrap.hidden = tagsList.length === 0;
+        tagsList.forEach((tag) => tagsWrap.append(el("span", "", tag)));
+      };
+
+      fillOriginCard(cachedDetail);
+      fillCropPreview(cachedDetail);
+      fillRightRendered(cachedDetail);
+
+      grid.append(leftPane, rightPane);
+      body.append(grid);
+
+      if (mergeBtn) {
+        mergeBtn.onclick = async () => {
+          if (isVariant) {
+            const confirmed = await confirmDialog({
+              title: "确认将同源变式题合并进原题？",
+              text: "检测到两题数值或条件存在差异。合并后会移除当前待审题卡，仅保留本卷截图作为原题核验证据（可在回收站撤销）。若两题确为不同变式，建议选「存为独立题并绑为变式组」。",
+              ok: "确认合并",
+              cancel: "取消",
+              focusCancel: true,
+            });
+            if (!confirmed) return;
+          }
+          const paperId = state.paperId;
+          setBusy(true);
+          try {
+            const data = await api(`/api/questions/${q.id}/merge-duplicate`, {
+              method: "POST",
+              body: { target_publication_id: activeMatch.publication_id },
+            });
+            dlg.close();
+            if (state.paperId === paperId) {
+              state.questions = state.questions.filter((item) => item.id !== q.id);
+              state.rendered.delete(q.id);
+              state.expanded.delete(q.id);
+              state.editing.delete(q.id);
+              if (state.current === q.id) {
+                state.current = state.questions.find(visible)?.id ?? state.questions[0]?.id ?? null;
+              }
+              if (data.paper) updatePaperFromResponse(data.paper);
+              renderPaper();
+            }
+            toast(`已将本题手写原图归档至 ${data.target_short_id || activeMatch.short_id || "原题"} 核验证据（不重复入库）`, "success", data.undo_batch_id ? {
+              label: "撤销",
+              onClick: () => restoreDeletedBatch(paperId, data.undo_batch_id),
+            } : null);
+          } catch (error) {
+            toast(error.message || "合并证据失败", "error");
+          } finally {
+            setBusy(false);
+          }
+        };
+      }
+
+      if (bindBtn) {
+        bindBtn.onclick = async () => {
+          setBusy(true);
+          try {
+            await api(`/api/questions/${q.id}/similarity-preference`, {
+              method: "POST",
+              body: { target_publication_id: activeMatch.publication_id, mode: "bind_variant" },
+            });
+            q.bind_variant_pub_id = activeMatch.publication_id;
+            state.rendered.delete(q.id);
+            dlg.close();
+            renderCards();
+            toast(`已标记：本题核对入库后自动与 ${activeMatch.short_id || "原题"} 互绑为变式题组`, "success");
+          } catch (error) {
+            toast(error.message || "设置失败", "error");
+          } finally {
+            setBusy(false);
+          }
+        };
+      }
+
+      if (keepBtn) {
+        keepBtn.onclick = async () => {
+          setBusy(true);
+          try {
+            await api(`/api/questions/${q.id}/similarity-preference`, {
+              method: "POST",
+              body: { target_publication_id: activeMatch.publication_id, mode: "keep_independent" },
+            });
+            q.similarity_matches = (q.similarity_matches || []).filter((item) => item.publication_id !== activeMatch.publication_id);
+            if (q.bind_variant_pub_id === activeMatch.publication_id) q.bind_variant_pub_id = null;
+            state.rendered.delete(q.id);
+            dlg.close();
+            renderCards();
+            toast("已忽略本条提醒，将保留为独立题", "info");
+          } catch (error) {
+            toast(error.message || "操作失败", "error");
+          } finally {
+            setBusy(false);
+          }
+        };
+      }
+
+      if (skipBtn) {
+        skipBtn.onclick = async () => {
           dlg.close();
-          renderCards();
-          toast(`已标记：本题核对入库后自动与 ${match.short_id || "原题"} 互绑为变式题组`, "success");
-        } catch (error) {
-          toast(error.message || "设置失败", "error");
-        } finally {
-          setBusy(false);
-        }
-      };
-    }
+          await deleteQuestion(q);
+        };
+      }
 
-    if (keepBtn) {
-      keepBtn.onclick = async () => {
-        setBusy(true);
-        try {
-          await api(`/api/questions/${q.id}/similarity-preference`, {
-            method: "POST",
-            body: { target_publication_id: match.publication_id, mode: "keep_independent" }
-          });
-          q.similarity_matches = (q.similarity_matches || []).filter((item) => item.publication_id !== match.publication_id);
-          if (q.bind_variant_pub_id === match.publication_id) q.bind_variant_pub_id = null;
-          state.rendered.delete(q.id);
-          dlg.close();
-          renderCards();
-          toast("已忽略本条提醒，将保留为独立题", "info");
-        } catch (error) {
-          toast(error.message || "操作失败", "error");
-        } finally {
-          setBusy(false);
-        }
-      };
-    }
-
-    if (skipBtn) {
-      skipBtn.onclick = async () => {
-        dlg.close();
-        await deleteQuestion(q);
-      };
-    }
+      if (pubId && !cachedDetail) {
+        api(`/api/library/${encodeURIComponent(pubId)}`).then((detail) => {
+          similarityDetailCache.set(pubId, detail);
+          if (renderToken !== similarityDialogToken || !dlg.open) return;
+          fillOriginCard(detail);
+          fillCropPreview(detail);
+          fillRightRendered(detail);
+        }).catch(() => {
+          /* 完整详情拉取失败时保留已展示的基础匹配信息 */
+        });
+      }
+    };
 
     setBusy(false);
-    dlg.showModal();
+    renderActiveCandidate();
+    if (!dlg.open) dlg.showModal();
   }
 
   function expectedOptionCount(q) {

@@ -5495,11 +5495,14 @@ def library_detail(request, publication_id):
                 }
             }
         )
+    from . import library_folders
+
     history = library.publication_history(publication)
     body = {
         "publication": library.publication_json(publication),
         "versions": [row for row in history if row["id"] != str(publication.id)],
         "history": history,
+        "folder_paths": library_folders.publication_folder_paths(str(publication.pk), str(publication.paper_id or "")),
     }
     body.update(library.related_publication_sources(publication))
     if compare_id := request.GET.get("compare"):

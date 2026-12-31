@@ -727,3 +727,75 @@ class LibrarySimilarityTests(TestCase):
         # Missing/withdrawn publication returns 404.
         missing_res = self.client.get(f"/api/library/{uuid.uuid4()}/similar")
         self.assertEqual(missing_res.status_code, 404)
+
+    def test_match_payload_includes_source_locator_and_detail_folder_paths(self) -> None:
+        from core import library_folders
+
+        paper_src = _create_ready_paper_with_page(self.data_root, filename="必修第一册.pdf")
+        paper_src.pages = [
+            {"page_idx": 0, "width": 1000, "height": 1400},
+            {"page_idx": 1, "width": 1000, "height": 1400},
+            {"page_idx": 2, "width": 1000, "height": 1400},
+        ]
+        paper_src.save(update_fields=["pages"])
+
+        q_src = Question.objects.create(
+            paper=paper_src,
+            number=259,
+            section="3.2.1 单调性与最大（小）值",
+            origin="2025·教材练习",
+            question_type="fill_blank",
+            body_mode="text",
+            stem=r"已知函数 $f(x)=4x^2-kx-8$ 在 $[5,20]$ 上具有单调性，求实数 $k$ 的取值范围。",
+            regions=[{"page_idx": 2, "bbox": [80, 100, 900, 260]}, {"page_idx": 1, "bbox": [80, 620, 900, 820]}],
+            regions_auto=[{"page_idx": 1, "bbox": [80, 620, 900, 820]}],
+            figure_review={"status": "ok"},
+            state=Question.State.GREEN,
+        )
+        pub, _created = _approve_and_publish(q_src)
+
+        paper_in = Paper.objects.create(filename="学生错题卷.pdf", status=Paper.Status.READY)
+        q_in = Question.objects.create(
+            paper=paper_in,
+            number=13,
+            question_type="fill_blank",
+            stem=r"已知函数 $f(x)=4x^2-kx-8$ 在 $[5,10]$ 上具有单调性，则实数 $k$ 的范围________。",
+        )
+
+        matches = library_similarity.find_matches_for_paper(paper_in, [q_in])[q_in.pk]
+        hit = next(item for item in matches if item["publication_id"] == str(pub.pk))
+        self.assertEqual(hit["document_id"], str(paper_src.pk))
+        self.assertEqual(hit["draft_id"], q_src.pk)
+        # 跨页题目应按最小页码计算 1-based page 与 0-based page_idx
+        self.assertEqual(hit["page"], 2)
+        self.assertEqual(hit["page_idx"], 1)
+        self.assertEqual(hit["section"], "3.2.1 单调性与最大（小）值")
+        self.assertEqual(hit["origin"], "2025·教材练习")
+        self.assertTrue(hit["has_source_paper"])
+
+        # 验证多层自定义文件夹路径与资料父级放置路径
+        state = library_folders._empty_state()
+        state["user_folders"] = [
+            {"id": "uf_root", "name": "高一数学", "parentId": None, "questionIds": [], "createdAt": 1700000000000},
+            {
+                "id": "uf_child",
+                "name": "二次函数专项",
+                "parentId": "uf_root",
+                "questionIds": [str(pub.pk)],
+                "createdAt": 1700000001000,
+            },
+            {"id": "uf_books", "name": "教材库", "parentId": None, "questionIds": [], "createdAt": 1700000002000},
+        ]
+        state["doc_placements"] = {str(paper_src.pk): {"parentId": "uf_books"}}
+        library_folders._save_unlocked(state)
+
+        paths = library_folders.publication_folder_paths(str(pub.pk), str(paper_src.pk))
+        self.assertEqual(paths, ["高一数学 / 二次函数专项", "教材库"])
+
+        detail_res = self.client.get(f"/api/library/{pub.pk}")
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertEqual(detail_res.json().get("folder_paths"), ["高一数学 / 二次函数专项", "教材库"])
+
+        light_res = self.client.get(f"/api/library/{pub.pk}?light=1")
+        self.assertEqual(light_res.status_code, 200)
+        self.assertNotIn("folder_paths", light_res.json())

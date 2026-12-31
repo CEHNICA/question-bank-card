@@ -2551,11 +2551,11 @@
       outline: none;
     }
     #quickLookModal { z-index: 10004; background-color: rgba(15, 23, 42, 0.65); }
-    #originalPaperModal { z-index: 10006; background-color: rgba(15, 23, 42, 0.72); }
+    #originalPaperModal { z-index: 10012; background-color: rgba(15, 23, 42, 0.72); }
     #originalPaperModal > div { max-height: 100%; }
     #shortcutsModal { z-index: 10007; background-color: rgba(15, 23, 42, 0.58); }
     #dedupCenterModal { z-index: 10008; background-color: rgba(15, 23, 42, 0.62); }
-    #imageLightboxModal { z-index: 10010; }
+    #imageLightboxModal { z-index: 10015; }
 
     /* ---- 工作台精细排版：空状态、右栏空闲概览卡、题卡与原卷重框选区 ---- */
     .eagle-empty-wrap {
