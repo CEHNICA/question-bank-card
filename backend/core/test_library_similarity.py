@@ -799,3 +799,68 @@ class LibrarySimilarityTests(TestCase):
         light_res = self.client.get(f"/api/library/{pub.pk}?light=1")
         self.assertEqual(light_res.status_code, 200)
         self.assertNotIn("folder_paths", light_res.json())
+
+    def test_review_preference_bind_variant_copy_tags_merges_without_overwriting(self) -> None:
+        paper_src = _create_ready_paper_with_page(self.data_root, filename="原题库卷.pdf")
+        pub_src = _create_published_question(
+            paper_src,
+            number=1,
+            question_type="fill_blank",
+            stem=r"已知函数 $f(x)=2x^2-kx+1$ 在 $[3,10]$ 上单调递增，求 $k$ 的取值范围。",
+        )
+        tag_keep = LibraryTag.objects.create(name="原有手选标签", kind=LibraryTag.Kind.KNOWLEDGE, active=True)
+        tag_inherit = LibraryTag.objects.create(name="二次函数", kind=LibraryTag.Kind.KNOWLEDGE, active=True)
+        tag_pending = LibraryTag.objects.create(name="待审标签", kind=LibraryTag.Kind.KNOWLEDGE, active=True)
+        tag_inactive = LibraryTag.objects.create(name="停用标签", kind=LibraryTag.Kind.KNOWLEDGE, active=False)
+
+        LibraryTagAssignment.objects.create(publication=pub_src, tag=tag_inherit, needs_review=False)
+        LibraryTagAssignment.objects.create(publication=pub_src, tag=tag_pending, needs_review=True)
+        LibraryTagAssignment.objects.create(publication=pub_src, tag=tag_inactive, needs_review=False)
+
+        paper_in = _create_ready_paper_with_page(self.data_root, filename="变式卷.pdf")
+        q_in = Question.objects.create(
+            paper=paper_in,
+            number=2,
+            question_type="fill_blank",
+            body_mode="text",
+            stem=r"已知函数 $f(x)=2x^2-kx+1$ 在 $[3,20]$ 上单调递增，求 $k$ 的取值范围。",
+            regions=[{"page_idx": 0, "bbox": [50, 80, 920, 320]}],
+            regions_auto=[{"page_idx": 0, "bbox": [50, 80, 920, 320]}],
+            figure_review={"status": "ok"},
+            state=Question.State.GREEN,
+            intake_tag_ids=[str(tag_keep.pk)],
+        )
+
+        # copy_tags=False 不改动现有待审标签
+        res_no_copy = self.client.post(
+            f"/api/questions/{q_in.pk}/similarity-preference",
+            data=json.dumps({"target_publication_id": str(pub_src.pk), "mode": "bind_variant", "copy_tags": False}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(res_no_copy.status_code, 200, res_no_copy.content)
+        self.assertEqual(res_no_copy.json()["copied_tag_count"], 0)
+        self.assertEqual(res_no_copy.json()["intake_tags"], [str(tag_keep.pk)])
+
+        # copy_tags=True 仅追加已确认且活跃的标签，保留原标签顺序
+        res_copy = self.client.post(
+            f"/api/questions/{q_in.pk}/similarity-preference",
+            data=json.dumps({"target_publication_id": str(pub_src.pk), "mode": "bind_variant", "copy_tags": True}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(res_copy.status_code, 200, res_copy.content)
+        body = res_copy.json()
+        self.assertEqual(body["copied_tag_count"], 1)
+        self.assertEqual(body["intake_tags"], [str(tag_keep.pk), str(tag_inherit.pk)])
+
+        q_in.refresh_from_db()
+        pub_new, _created = _approve_and_publish(q_in)
+        pub_src.refresh_from_db()
+        pub_new.refresh_from_db()
+        self.assertEqual(pub_new.extras.get("variant_group_id"), pub_src.extras.get("variant_group_id"))
+        assigned_ids = {
+            str(tid)
+            for tid in LibraryTagAssignment.objects.filter(publication=pub_new).values_list("tag_id", flat=True)
+        }
+        self.assertEqual(assigned_ids, {str(tag_keep.pk), str(tag_inherit.pk)})
