@@ -1422,7 +1422,7 @@
        白卡片会被重复组撑到数千像素高，垂直居中后只看见中间几组，
        两侧栏透过透明遮罩露出来，看起来就像被右边「题目属性」挡住。 */
     #dedupCenterModal {
-      z-index: 10008;
+      z-index: 10007;
       background-color: rgba(15, 23, 42, 0.65);
       -webkit-backdrop-filter: blur(2px);
       backdrop-filter: blur(2px);
@@ -1431,7 +1431,7 @@
       max-height: 88vh;
     }
     #similarQuestionsModal {
-      z-index: 10009;
+      z-index: 10008;
       background-color: rgba(15, 23, 42, 0.65);
       -webkit-backdrop-filter: blur(2px);
       backdrop-filter: blur(2px);
@@ -2551,10 +2551,10 @@
       outline: none;
     }
     #quickLookModal { z-index: 10004; background-color: rgba(15, 23, 42, 0.65); }
-    #originalPaperModal { z-index: 10006; background-color: rgba(15, 23, 42, 0.72); }
+    #originalPaperModal { z-index: 10009; background-color: rgba(15, 23, 42, 0.72); }
     #originalPaperModal > div { max-height: 100%; }
     #shortcutsModal { z-index: 10007; background-color: rgba(15, 23, 42, 0.58); }
-    #dedupCenterModal { z-index: 10008; background-color: rgba(15, 23, 42, 0.62); }
+    #dedupCenterModal { z-index: 10007; background-color: rgba(15, 23, 42, 0.62); }
     #imageLightboxModal { z-index: 10010; }
 
     /* ---- 工作台精细排版：空状态、右栏空闲概览卡、题卡与原卷重框选区 ---- */

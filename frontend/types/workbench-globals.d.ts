@@ -92,6 +92,7 @@ declare function refreshAiUnverifiedVisibility(): void;
 declare function renderUsageBadgeHtml(q: any): string;
 declare function getQuestionDisplayName(q: any): string;
 declare function openOriginalPageModal(qid: any, opts?: Record<string, any>): void;
+declare function openOriginalPaperModal(paperId?: any, pageIdx?: number, paperName?: string, questionId?: any, options?: Record<string, any>): void;
 declare function openUnifiedQuestionEditor(qid: any, opts?: Record<string, any>): void;
 declare function openUnifiedSolutionEditor(qid: any, opts?: Record<string, any>): void;
 declare function tagSuggestionAgeMs(suggestion: any): number;

@@ -7689,9 +7689,11 @@
             dismissCommunityUploadClosePrompt();
             return;
           }
-          // 审题弹窗上方若叠开了图片灯箱、原卷核验或右键菜单，Esc 按层级先关最顶层，不把底下的快速审题一起关掉。
+          // 审题弹窗、查重中心或相似题弹窗上方若叠开了图片灯箱、原卷核验或右键菜单，Esc 按层级先关最顶层。
           const qlVisible = document.getElementById('quickLookModal')?.classList.contains('hidden') === false;
-          if (qlVisible) {
+          const dedupVisible = document.getElementById('dedupCenterModal')?.classList.contains('hidden') === false;
+          const similarVisible = document.getElementById('similarQuestionsModal')?.classList.contains('hidden') === false;
+          if (qlVisible || dedupVisible || similarVisible) {
             const ctxMenu = document.getElementById('eagleContextMenu');
             if (ctxMenu && !ctxMenu.classList.contains('hidden')) {
               hideEagleContextMenu();
@@ -8225,6 +8227,7 @@
     window.bindVariantFromSimilarModal = bindVariantFromSimilarModal;
     window.toggleBasketFromSimilarModal = toggleBasketFromSimilarModal;
     window.locateSimilarQuestionInEagle = locateSimilarQuestionInEagle;
+    window.openDedupOriginalPaper = openDedupOriginalPaper;
     window.handleExcludeUsedChange = handleExcludeUsedChange;
     window.openUsageHistoryModal = openUsageHistoryModal;
     window.closeUsageHistoryModal = closeUsageHistoryModal;

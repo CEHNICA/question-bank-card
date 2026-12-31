@@ -144,4 +144,34 @@ describe("Stage 3: 查重提示、一题多源证据与变式题组前端集成"
       "Escape 快捷键需能关闭相似题查找弹窗"
     );
   });
+
+  it("7. 录题审核页对比弹窗与 Eagle 查重/相似题弹窗均支持查看原卷与溯源增强", () => {
+    assert.ok(indexHtml.includes('id="similaritySourceDialog"'), "index.html 需包含原地原卷弹窗 #similaritySourceDialog");
+    assert.ok(indexHtml.includes('id="similaritySourceModeQuestion"'), "原卷弹窗需包含只看本题按钮");
+    assert.ok(indexHtml.includes('id="similaritySourceModePage"'), "原卷弹窗需包含整页位置按钮");
+    assert.ok(indexHtml.includes('id="similaritySourcePrevPage"'), "原卷弹窗需包含上一页按钮");
+    assert.ok(indexHtml.includes('id="similaritySourceNextPage"'), "原卷弹窗需包含下一页按钮");
+    assert.ok(indexHtml.includes('id="similaritySourceZoomIn"'), "原卷弹窗需包含放大按钮");
+    assert.ok(indexHtml.includes('id="similaritySourceOpenReview"'), "原卷弹窗需包含打开原卷录题页外链");
+    assert.ok(indexHtml.includes('id="similaritySourceOpenEagle"'), "原卷弹窗需包含在题库中定位外链");
+
+    assert.ok(appJs.includes("async function openSimilaritySourceDialog("), "app.js 需实现 openSimilaritySourceDialog");
+    assert.ok(appJs.includes("similarity-candidate-bar"), "app.js 需支持多候选切换条");
+    assert.ok(appJs.includes("similarityComputeDiff("), "app.js 需计算题干/数值差异高亮");
+    assert.ok(appJs.includes("folder_paths"), "app.js 需渲染所属文件夹路径");
+    assert.match(appJs, /bindBtn\.className = isVariant \? "button primary" : "button"/, "变式题应突出绑为变式主按钮");
+    assert.ok(appJs.includes("confirmDialog("), "变式题点击合并时应二次确认防误删");
+
+    assert.match(
+      eagleHtml,
+      /function renderDedupItemSummaryCard[\s\S]*openDedupOriginalPaper\(/,
+      "Eagle 查重卡片需提供查看原卷按钮"
+    );
+    assert.match(
+      eagleHtml,
+      /function renderSimilarQuestionsModal[\s\S]*openDedupOriginalPaper\(/,
+      "Eagle 相似题弹窗需提供查看原卷按钮"
+    );
+    assert.ok(eagleHtml.includes("async function openDedupOriginalPaper("), "Eagle 需实现 openDedupOriginalPaper");
+  });
 });

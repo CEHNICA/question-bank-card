@@ -2437,3 +2437,131 @@ def assign_publications_to_cloud_folder(pub_ids: list[str], *, folder_name: str 
             "total_count": len(existing_qids),
             "revision": int(state.get("revision") or 0),
         }
+
+
+def publication_folder_paths(pub_id: str, document_id: str = "") -> list[str]:
+    """
+    返回指定入库题目所属的自定义文件夹路径列表（含来源资料放置路径）。
+
+    路径格式使用 `` / `` 连接，自动防环并按发现顺序去重。
+    """
+    clean_pub_id = str(pub_id or "").strip()
+    clean_doc_id = str(document_id or "").strip()
+    if not clean_pub_id and not clean_doc_id:
+        return []
+
+    with _LOCK:
+        state = _load_unlocked()
+        user_folders = state.get("user_folders") or []
+        doc_placements = state.get("doc_placements") or {}
+
+    uf_by_id: dict[str, dict] = {
+        str(item["id"]): item for item in user_folders if isinstance(item, dict) and item.get("id")
+    }
+    doc_ids_needed: set[str] = set()
+    roots: list[str] = []
+
+    if clean_pub_id:
+        for fid, item in uf_by_id.items():
+            if clean_pub_id in {str(q) for q in (item.get("questionIds") or [])}:
+                roots.append(fid)
+
+    if clean_doc_id:
+        entry = doc_placements.get(clean_doc_id)
+        if isinstance(entry, dict):
+            raw_parent = str(entry.get("parentId") or "").strip()
+            if raw_parent.startswith("userfolder:"):
+                raw_parent = raw_parent.removeprefix("userfolder:").strip()
+            if raw_parent and raw_parent not in {"__root__", "root", "section:folders", "group:papers", "group:books"}:
+                roots.append(raw_parent)
+
+    if not roots:
+        return []
+
+    # 收集路径链中涉及的资料父节点，仅在确有 paper:/book: 父节点时查询数据库
+    def _collect_doc_refs(start_ref: str) -> None:
+        visited: set[str] = set()
+        curr: str | None = start_ref
+        for _ in range(MAX_FOLDER_DEPTH + 2):
+            if not curr or curr in visited:
+                break
+            visited.add(curr)
+            if curr in {"__root__", "root", "section:folders", "group:papers", "group:books"}:
+                break
+            if curr.startswith("userfolder:"):
+                curr = curr.removeprefix("userfolder:").strip()
+                if not curr:
+                    break
+            if curr.startswith(("paper:", "book:")):
+                ref_doc_id = curr.split(":", 1)[1].strip()
+                if not ref_doc_id:
+                    break
+                doc_ids_needed.add(ref_doc_id)
+                placement = doc_placements.get(ref_doc_id)
+                next_parent = placement.get("parentId") if isinstance(placement, dict) else None
+                curr = str(next_parent).strip() if next_parent else None
+                continue
+            folder = uf_by_id.get(curr)
+            if folder is None:
+                break
+            raw_parent = folder.get("parentId")
+            curr = str(raw_parent).strip() if raw_parent else None
+
+    for ref in roots:
+        _collect_doc_refs(ref)
+
+    paper_names: dict[str, str] = {}
+    if doc_ids_needed:
+        valid_uuids: list[uuid.UUID] = []
+        for raw_id in doc_ids_needed:
+            try:
+                valid_uuids.append(uuid.UUID(raw_id))
+            except (ValueError, AttributeError):
+                continue
+        if valid_uuids:
+            for paper in Paper.objects.filter(pk__in=valid_uuids).only("id", "filename", "title"):
+                paper_names[str(paper.pk)] = paper.display_name
+
+    def _build_path(start_ref: str) -> str:
+        parts: list[str] = []
+        visited: set[str] = set()
+        curr: str | None = start_ref
+        for _ in range(MAX_FOLDER_DEPTH + 2):
+            if not curr or curr in visited:
+                break
+            visited.add(curr)
+            if curr in {"__root__", "root", "section:folders", "group:papers", "group:books"}:
+                break
+            if curr.startswith("userfolder:"):
+                curr = curr.removeprefix("userfolder:").strip()
+                if not curr:
+                    break
+            if curr.startswith(("paper:", "book:")):
+                ref_doc_id = curr.split(":", 1)[1].strip()
+                name = paper_names.get(ref_doc_id)
+                if not name:
+                    break
+                parts.append(name)
+                placement = doc_placements.get(ref_doc_id)
+                next_parent = placement.get("parentId") if isinstance(placement, dict) else None
+                curr = str(next_parent).strip() if next_parent else None
+                continue
+            folder = uf_by_id.get(curr)
+            if folder is None:
+                break
+            fname = str(folder.get("name") or "").strip()
+            if fname:
+                parts.append(fname)
+            raw_parent = folder.get("parentId")
+            curr = str(raw_parent).strip() if raw_parent else None
+        parts.reverse()
+        return " / ".join(parts)
+
+    paths: list[str] = []
+    seen_paths: set[str] = set()
+    for ref in roots:
+        path_text = _build_path(ref)
+        if path_text and path_text not in seen_paths:
+            seen_paths.add(path_text)
+            paths.append(path_text)
+    return paths
