@@ -97,6 +97,27 @@
     return "pending";
   }
 
+  // 审核与定位按原卷页取整题外框。保留首段索引，调整范围时仍编辑原始片段。
+  function sourceFrames(regions) {
+    const pages = new Map();
+    regions.forEach((region, index) => {
+      if (!Number.isInteger(region?.page_idx) || !boxRectPercent(region.bbox)) return;
+      const page = region.page_idx;
+      if (!pages.has(page)) pages.set(page, { page_idx: page, bbox: [...region.bbox], indices: [] });
+      const frame = pages.get(page);
+      frame.indices.push(index);
+      const [x, y, right, bottom] = region.bbox;
+      const b = frame.bbox;
+      frame.bbox = [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], right), Math.max(b[3], bottom)];
+    });
+    for (const frame of pages.values()) {
+      if (frame.indices.length < 2) continue;
+      const [x, y, right, bottom] = frame.bbox;
+      frame.bbox = [Math.max(0, x - 5), Math.max(0, y - 4), Math.min(1000, right + 5), Math.min(1000, bottom + 4)];
+    }
+    return [...pages.values()];
+  }
+
   /**
    * 提取指定原卷页上的所有题目边框叠加数据
    * @param {object[]} questions 题目列表
@@ -109,14 +130,14 @@
     const items = [];
     for (const q of questions) {
       const regions = Array.isArray(q?.regions) ? q.regions : [];
-      regions.forEach((region, regionIndex) => {
+      sourceFrames(regions).forEach((region) => {
         if (region?.page_idx !== pageIdx) return;
         const rect = boxRectPercent(region.bbox);
         if (!rect) return;
         items.push({
           questionId: q.id,
           number: q.number,
-          regionIndex,
+          regionIndex: region.indices[0],
           tone: questionBoxTone(q, currentId),
           approved: Boolean(q.approved),
           label: `第 ${q.number ?? "?"} 题`,
@@ -961,6 +982,7 @@
     emptyCanvasPresentation,
     boxRectPercent,
     questionBoxTone,
+    sourceFrames,
     pageBoxesForPage,
     findFirstPageForQuestion,
     computeStepperState,

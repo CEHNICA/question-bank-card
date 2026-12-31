@@ -124,6 +124,14 @@
   color: var(--accent);
   font-weight: 600;
 }
+#intakeChecks:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 3px;
+}
 #intakeDialog #intakeStatus {
   margin: 4px 0 10px;
   color: var(--ink-2);

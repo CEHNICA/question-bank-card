@@ -63,8 +63,9 @@ REREAD_PROMPT = """你是题有据的试卷结构化录入员。这是一次独�
 
 规则：
 1. 公式用 LaTeX，行内 $...$；逐字核对指数、分数、根号、正负号、上下标、字母；看不清写 "[无法辨认]" 并写 warnings，不凭常识补全。
-2. 选择题选项正文分别放 options；没有选项写 {}。选项是图片时 options 可留空；填空题看空位/横线，不看选项数；解答题 free_response。
+2. 本图可能拼接了多页。逐行检查选项，尤其是题干末尾与下一页首个选项之间的印刷公式。字母被手写划掉时仍须核对印刷正文和排列位置；证据不足时在 warnings 指明缺项，禁止编造或重排字母。选项正文分别放 options；没有选项写 {}。选项是图片时 options 可留空；填空题看空位/横线，不看选项数；解答题 free_response。
 3. 本裁图没有印答案/解析就两个字段都留空字符串，绝不自行解题或编造；忽略手写。
+若图中所有图形均为手写草稿，且无印刷配图，才额外返回 only_handwritten_diagrams=true；没有图或无法确认时省略。
 4. 只做逐字抄录复核，不要解题或验算答案，也不要在思考中预演完整 JSON；核对后直接输出紧凑 JSON，不要 Markdown 代码块或解释。
 """
 
@@ -356,6 +357,8 @@ def build_page_request(paper, idx, image, page_blocks, total_pages, previous_num
     """Return (prompt, image_data_urls, kind, visible_blocks_for_page)."""
     blocks = visible_blocks(page_blocks)
     hint = f"\n本页：第 {idx + 1}/{total_pages} 页。"
+    hint += "\n检查页末题干下方被笔迹划过的印刷选项，保留其范围。页首若从 B、C 等选项开始，按续题返回，保留原字母和正文，不要从 A 重新编号。"
+    hint += "\n有划痕的选项字母旁边仍可能有清晰的印刷公式。逐行核对，不要将右侧手绘草图、草稿演算当成题目配图或选项。"
     if previous_number is not None:
         hint += f" 上页参考末题号：{previous_number}（只有本页第一题确实是续写时才沿用该题号并设 continued=true）。"
     elif idx > 0:
@@ -1432,6 +1435,9 @@ def normalize_response(raw, paper, idx, previous, parse_page, *, blocks=None):
 
 
 def _section_choice_kind(section):
+    explicit = qtypes.section_kind(section)
+    if explicit in qtypes.CHOICE_TYPES:
+        return explicit
     head = re.split(r"[：:]", str(section or ""), maxsplit=1)[0]
     if "多选" in head or "多项选择" in head:
         return "multiple_choice"
@@ -1474,6 +1480,76 @@ def postprocess(cards):
     return notes
 
 
+def option_keys(card):
+    keys = set(card.get("options") or {})
+    keys.update(f.get("slot") for f in card.get("figures") or [])
+    return keys.intersection("ABCDEFGH")
+
+
+def mark_option_fragment(row, blocks):
+    """A stemless image draft can still contain clear printed option labels."""
+    if not blocks or (
+        row.get("stem") and not row.get("options") and row.get("question_type") not in qtypes.CHOICE_TYPES
+    ):
+        return
+    labels = re.findall(r"(?:^|\s)([A-H])\s*[.．、:：)）]", witness_text(row, blocks))
+    if len(labels) >= 2 and labels == sorted(set(labels)):
+        row["_printed_options"] = labels
+
+
+def recover_option_region(card, blocks, notes):
+    """Include the next unlabelled formula in the review crop, never guess its text."""
+    keys = option_keys(card) | set(card.get("_printed_options", []))
+    regions = card["regions"]
+    if "B" not in keys or not 1 < len(regions) <= 12:
+        return
+    first = regions[0]["page_idx"]
+    if regions[-1]["page_idx"] != first + 1 or card.get("_option_context"):
+        return
+    # A diagram in the margin can extend below the last line of print.
+    text_boxes = [b["bbox"] for b in blocks if b.get("page_idx") == first and b.get("type") == "text"]
+    front = [
+        (reg, box)
+        for reg in regions
+        if reg["page_idx"] == first
+        for box in text_boxes
+        if box and segment.center_in_regions(first, box, [reg]) and box[0] >= reg["bbox"][0] - 10
+    ]
+    if not front:
+        return
+    anchor, (x, _, right, bottom) = max(front, key=lambda pair: pair[1][3])
+    candidates = []
+    for block in blocks:
+        if block.get("page_idx") != first or not block.get("bbox"):
+            continue
+        left, t, r, b = block["bbox"]
+        if 0 <= t - bottom <= 25 and x - 10 <= left < right and left - x <= 65:
+            candidates.append((t, block["seq"], block))
+    if not candidates:
+        return
+    _, seq, block = min(candidates)
+    if block["type"] != "equation":
+        return
+    left, t, r, b = block["bbox"]
+    if b - t > 60 or r > max(box[2] for _, box in front) + 20 or left - x < 15:
+        return
+    existing = next((reg for reg in regions if reg["page_idx"] == first and reg["bbox"] == block["bbox"]), None)
+    expanded = [max(x, left - 30), t, r, b]
+    if existing:
+        existing["bbox"] = expanded
+        card["_option_context"] = True
+        return
+    if segment.center_in_regions(first, block["bbox"], regions):
+        return
+    if "A" in keys or len(regions) == 12:
+        return
+    regions.insert(regions.index(anchor) + 1, {"page_idx": first, "bbox": expanded})
+    if card.get("_block_ids"):
+        _merge_card_block_ids(card, [seq])
+    card["_option_context"] = True
+    notes.append(f"第 {card['number']} 题跨页选项从 B 开始，已纳入上页相邻公式，请核对 A 项。")
+
+
 def refresh_audit(card):
     flags = []
     stem = str(card.get("stem") or "")
@@ -1486,8 +1562,18 @@ def refresh_audit(card):
     if isinstance(confidence, (int, float)) and not isinstance(confidence, bool) and confidence < 0.80:
         flags.append(f"低置信度{confidence:.2f}")
     question_type = card.get("question_type")
+    keys = option_keys(card)
+    seen = keys | set(card.get("_printed_options", []))
+    if seen and len(keys) < ord(max(seen)) - ord("A") + 1:
+        flags.append("选项有缺读")
+    if card.get("_math_spots"):
+        flags.append("公式符号有分歧")
+    if card.get("_grid_bound"):
+        flags.append("图片选项，需看图确认")
+    if card.get("_ignored_sketches"):
+        flags.append("请核对排除的手写草图")
     if question_type in ("single_choice", "multiple_choice"):
-        if len(options) < 3:
+        if len(keys) < 3:
             if not options and len(figures) >= 2:
                 flags.append("图片选项，需看图确认")
             else:
@@ -1522,7 +1608,7 @@ def _is_geometry_only_warning(text):
 def has_hard_reread_flag(card):
     flags = card.get("_audit_flags") or refresh_audit(card)
     for flag in flags:
-        if flag in ("含[无法辨认]", "选项不足", "选项有缺读", "空题干"):
+        if flag in ("公式符号有分歧", "含[无法辨认]", "选项不足", "选项有缺读", "空题干"):
             return True
         if flag.startswith("模型疑点:"):
             body = flag[5:]
@@ -1572,7 +1658,7 @@ def has_strong_flag(card):
     for flag in flags:
         if flag in BENIGN_FLAGS:
             continue
-        if flag in ("含[无法辨认]", "选项不足", "选项有缺读"):
+        if flag in ("公式符号有分歧", "含[无法辨认]", "选项不足", "选项有缺读"):
             return True
         if flag.startswith("模型疑点:") and not _is_geometry_only_warning(flag[5:]):
             return True
@@ -1584,7 +1670,7 @@ def needs_reread(card):
     for flag in flags:
         if flag in BENIGN_FLAGS:
             continue
-        if flag.startswith("低置信度") or flag in ("含[无法辨认]", "选项不足", "选项有缺读"):
+        if flag.startswith("低置信度") or flag in ("公式符号有分歧", "含[无法辨认]", "选项不足", "选项有缺读"):
             return True
         if flag.startswith("模型疑点:") and not _is_geometry_only_warning(flag[5:]):
             return True
@@ -1677,6 +1763,7 @@ def parse_reread(raw, paper, idx, original, parse_page):
     cards, _ = parse_page(payload, paper, idx, None, structured=True)
     if not cards:
         raise ValueError("局部重读没有生成题卡。")
+    cards[0]["_only_handwriting"] = obj.get("only_handwritten_diagrams") is True
     return cards[0]
 
 
@@ -1696,6 +1783,8 @@ def apply_reread(original, updated, witness=""):
     if "[无法辨认]" in stem and "[无法辨认]" not in str(original.get("stem") or ""):
         return "rejected"
     before_flags = refresh_audit(original)
+    if updated.get("options") and not set(original.get("options") or {}).issubset(updated["options"]):
+        return "rejected"
     candidate = dict(original)
     candidate["stem"] = updated["stem"]
     if updated.get("options") or not original.get("options"):

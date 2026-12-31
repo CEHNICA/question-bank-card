@@ -125,6 +125,104 @@ class FastIntakeTests(TestCase):
             ensure_ascii=False,
         )
 
+    def test_adaptive_formula_conflict_only_changes_verified_character(self):
+        self.start["mode"] = "auto"
+        self.b11.text = "2. Solve $x^{3}+7=0$."
+        self.b11.save()
+        first = json.loads(self.block_page_zero())
+        first["questions"][1]["stem"] = "Solve $x^{2}+7=0$."
+
+        def respond(prompt, *args, **kwargs):
+            if prompt == agent.checks.LINE_PROMPT:
+                return json.dumps({"text": "Solve $x^{3}+7=0$. Other unrelated text."})
+            return self.block_page_one() if "第 2/2 页" in prompt else json.dumps(first)
+
+        self.request.side_effect = respond
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["report"]["fast"]["strategy"], "adaptive")
+        self.assertEqual(job["report"]["fast"]["checks"]["symbols"], 1)
+        self.assertEqual(self.paper.questions.get(number=2).stem, "Solve $x^{3}+7=0$.")
+        self.assertEqual(job["calls"], 3)
+
+    def test_unresolved_exponent_is_marked_on_card_when_budget_used(self):
+        self.start.update(mode="auto", budget=2)
+        self.b11.text = "2. Solve $x^{3}+7=0$."
+        self.b11.save()
+        first = json.loads(self.block_page_zero())
+        first["questions"][1]["stem"] = "Solve $x^{2}+7=0$."
+        self.request.side_effect = [json.dumps(first), self.block_page_one()]
+        job = self.run_job()
+        self.assertEqual(job["state"], "done", job)
+        self.assertEqual(job["calls"], 2)
+        question = self.paper.questions.get(number=2)
+        self.assertFalse(question.approved)
+        self.assertEqual(question.stem, "Solve $x^{2}+7=0$.")
+        spot = agent.pipeline.check_spots(question)[0]
+        self.assertEqual((spot["reading"], spot["mineru"], spot["field"]), ("2", "3", "stem"))
+        self.assertEqual(spot["bbox"], self.b11.bbox)
+        self.assertEqual(job["report"]["fast"]["flagged"][0]["question_id"], question.pk)
+        question.figure_candidates = [{"label": "img1", "page_idx": 0, "bbox": [90, 180, 190, 220]}]
+        question.save()
+        checks = self.client.get(self.url).json()["figure_checks"]
+        self.assertEqual([item["question_id"] for item in checks], [question.pk])
+        question.figure_review = {"status": "confirmed_no_figure", "source": "human"}
+        question.save()
+        self.assertFalse(self.client.get(self.url).json()["figure_checks"])
+
+    def test_grid_images_need_independent_labels_and_no_contradiction(self):
+        grid = [[130, 80, 230, 180], [410, 82, 510, 182], [133, 205, 230, 305], [414, 205, 510, 305]]
+        card = {
+            "question_type": "multiple_choice",
+            "figures": [{"slot": "stem", "bbox": b, "page_idx": 0} for b in reversed(grid)],
+        }
+        blocks = [{"page_idx": 0, "text": "A.", "bbox": [90, 114, 120, 150]}]
+        self.assertFalse(agent.checks.assign_grid(card, blocks))
+        blocks.append({"page_idx": 0, "text": "B.", "bbox": [91, 236, 120, 256]})
+        self.assertFalse(agent.checks.assign_grid(card, blocks))
+        blocks[1]["text"] = "C."
+        self.assertTrue(agent.checks.assign_grid(card, blocks))
+        self.assertEqual([(f["slot"], f["bbox"]) for f in card["figures"]], list(zip("ABCD", grid)))
+        self.assertFalse(fast.needs_reread(card))
+
+    def test_large_vision_box_still_recovers_first_option(self):
+        card = {
+            "number": 7,
+            "regions": [{"page_idx": 0, "bbox": [510, 750, 950, 844]}, {"page_idx": 1, "bbox": [60, 50, 350, 215]}],
+            "options": {"B": "乙", "C": "丙", "D": "丁"},
+        }
+        blocks = [
+            {"page_idx": 0, "type": "text", "seq": 1, "bbox": [520, 793, 665, 844]},
+            {"page_idx": 0, "type": "equation", "seq": 2, "bbox": [555, 849, 631, 875]},
+        ]
+        fast.recover_option_region(card, blocks, [])
+        self.assertEqual(card["regions"][1], {"page_idx": 0, "bbox": [525, 849, 631, 875]})
+        self.assertNotIn("A", card["options"])
+
+    def test_repeated_rate_limit_does_not_fan_out_to_regions(self):
+        self.start.update(mode="auto")
+        self.request.side_effect = agent.ai.RateLimitError("HTTP 429")
+        with (
+            patch.object(agent.time, "monotonic", side_effect=iter(range(0, 100000, 30))),
+            patch.object(agent, "_fast_fallback_page") as fallback,
+        ):
+            job = self.run_job()
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(job["calls"], 2)
+        fallback.assert_not_called()
+
+    def test_out_of_order_columns_require_contiguous_numbers(self):
+        cards = [
+            {"number": n, "regions": [{"bbox": [x, 10, x + 50, 30]}], "section": title}
+            for n, x, title in [(3, 500, "一、解答题"), (1, 50, "二、解答题：共3小题"), (2, 50, "二、解答题：共3小题")]
+        ]
+        agent.checks.order_columns(cards, [])
+        self.assertEqual([c["number"] for c in cards], [1, 2, 3])
+        self.assertEqual(cards[2]["section"], cards[0]["section"])
+        cards[0]["number"] = 4
+        agent.checks.order_columns(cards, [])
+        self.assertEqual([c["number"] for c in cards], [4, 2, 3])
+
     def test_fast_block_mode_single_pass_and_rule_postprocess(self):
         self.request.side_effect = [self.block_page_zero(), self.block_page_one()]
         status = self.run_job()
@@ -602,6 +700,147 @@ class FastIntakeTests(TestCase):
         self.assertEqual(status["report"]["fast"]["pages"]["1"]["source"], "block")
         self.assertEqual(status["report"]["fast"]["strategy"], "mixed")
         self.assertIn("[21|text|", self.request.call_args_list[1].args[0])
+
+    def test_cross_page_image_tail_recovers_unlabelled_formula_before_reread(self):
+        self.b11.bbox = [510, 770, 670, 810]
+        self.b11.save()
+        Block.objects.create(
+            paper=self.paper, seq=12, type="equation", page_idx=0, bbox=[550, 815, 650, 845], text="2+2=4"
+        )
+        self.b21.text = "B. 2+2=5"
+        self.b21.save()
+        self.b22.text = "C. 2+2=6 D. 2+2=7"
+        self.b22.save()
+        options = {"A": "2+2=4", "B": "2+2=5", "C": "2+2=6", "D": "2+2=7"}
+
+        def responder(prompt, *args, **kwargs):
+            if prompt == fast.REREAD_PROMPT:
+                return json.dumps({"stem": "选出正确等式", "options": options, "confidence": 0.99})
+            row = {"number": 11, "question_type": "unknown", "confidence": 0.99, "options": {}}
+            if "第 2/2 页" in prompt:
+                row.update(stem="", block_ids=[21, 22])
+            else:
+                row.update(stem="选出正确等式", section="二、选择题：有多项符合要求", block_ids=[11])
+            return json.dumps({"questions": [row], "warnings": []})
+
+        self.request.side_effect = responder
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(self.request.call_count, 3)
+        question = self.paper.questions.get()
+        self.assertEqual(question.options, options)
+        self.assertEqual(question.question_type, "multiple_choice")
+        self.assertEqual([r["page_idx"] for r in question.regions], [0, 0, 1, 1])
+        self.assertEqual(question.regions[1]["bbox"], [520, 815, 650, 845])
+
+    def test_option_search_uses_last_printed_line_even_with_tall_side_diagram(self):
+        blocks = [
+            {"seq": 1, "page_idx": 0, "type": "text", "bbox": [500, 740, 710, 790]},
+            {"seq": 2, "page_idx": 0, "type": "equation", "bbox": [535, 795, 640, 830]},
+            {"seq": 3, "page_idx": 0, "type": "image", "bbox": [760, 730, 900, 940]},
+        ]
+        for included in (False, True):
+            ids = [1, 2, 3] if included else [1, 3]
+            regions = [{"page_idx": 0, "bbox": b["bbox"]} for b in blocks if b["seq"] in ids]
+            regions.append({"page_idx": 1, "bbox": [60, 100, 450, 200]})
+            card = {"number": 7, "regions": regions, "options": {"B": "乙", "C": "丙"}, "_block_ids": ids}
+            fast.recover_option_region(card, blocks, [])
+            fast.recover_option_region(card, blocks, [])
+            self.assertEqual(len(regions), 4)
+            self.assertEqual(regions[1]["bbox"], [505, 795, 640, 830])
+            self.assertEqual(regions[2]["bbox"], blocks[2]["bbox"])
+            self.assertEqual(blocks[1]["bbox"][0], 535)
+
+    def test_gaps_need_reread_even_with_three_options_but_images_count(self):
+        for keys in ("BCD", "ACD", "ABD"):
+            card = {"stem": "题干", "question_type": "unknown", "options": dict.fromkeys(keys, "内容")}
+            self.assertTrue(fast.needs_reread(card))
+            self.assertTrue(fast.has_hard_reread_flag(card))
+            self.assertEqual(fast.apply_reread(card, {"stem": "题干", "options": {"A": "甲"}}), "rejected")
+        card["figures"] = [{"slot": "C"}]
+        self.assertFalse(fast.refresh_audit(card))
+        self.assertFalse(fast.needs_reread({"stem": "三选一", "options": dict.fromkeys("ABC", "内容")}))
+
+    def test_option_fragment_then_explicit_continuation_preserves_all_boxes(self):
+        def part(page, y, stem, options):
+            return {
+                "number": 11,
+                "section": "",
+                "question_type": "unknown",
+                "regions": [{"page_idx": page, "bbox": [80, y, 900, y + 40]}],
+                "stem": stem,
+                "options": options,
+                "figures": [],
+            }
+
+        cards, notes = [], []
+        head = part(0, 700, "已知某函数，则", {})
+        head["regions"].append({"page_idx": 0, "bbox": [80, 750, 400, 800]})
+        option = part(0, 840, "", {"B": "乙"})
+        tail = part(1, 50, "", {"C": "丙", "D": "丁"})
+        tail["continued"] = True
+        agent.merge(cards, [head, option], notes)
+        agent.merge(cards, [tail], notes)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["options"], {"B": "乙", "C": "丙", "D": "丁"})
+        self.assertEqual(len(cards[0]["regions"]), 4)
+        self.assertTrue(any("核对选项" in note for note in notes))
+
+    def test_option_merge_rejects_ambiguous_neighbors(self):
+        head = {
+            "number": 11,
+            "section": "二、多选题",
+            "question_type": "multiple_choice",
+            "regions": [{"page_idx": 0}],
+            "stem": "题干",
+            "options": {"A": "甲"},
+            "figures": [],
+        }
+        tail = {**head, "regions": [{"page_idx": 1}], "stem": "", "options": {"B": "乙"}}
+        for change in (
+            {"section": "三、单选题"},
+            {"number": 12},
+            {"stem": "另一道题"},
+            {"options": {"A": "冲突"}},
+            {"options": {}},
+            {"regions": [{"page_idx": 2}]},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(agent._option_continuation(head, {**tail, **change}))
+
+    def test_split_options_across_pages_without_continuation(self):
+        Block.objects.filter(paper=self.paper).delete()
+
+        def part(boxes, stem, options):
+            return {
+                "number": 11,
+                "section": "二、多选题",
+                "question_type": "unknown",
+                "boxes": boxes,
+                "stem": stem,
+                "options": options,
+                "confidence": 0.99,
+            }
+
+        first = [
+            part([[80, 720, 900, 760], [80, 770, 900, 820]], "选出偶数。", {"A": "1"}),
+            part([[80, 830, 900, 890]], "", {"B": "2"}),
+        ]
+        second = [part([[80, 50, 900, 150]], "", {"C": "3", "D": "4"})]
+
+        def responder(prompt, *args, **kwargs):
+            return json.dumps({"questions": second if "第 2/2 页" in prompt else first, "warnings": []})
+
+        self.request.side_effect = responder
+        with patch.object(fast, "needs_reread", return_value=False):
+            status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["report"]["count"], 1)
+        question = self.paper.questions.get(number=11)
+        self.assertEqual(question.stem, "选出偶数。")
+        self.assertEqual(question.options, {"A": "1", "B": "2", "C": "3", "D": "4"})
+        self.assertEqual([r["page_idx"] for r in question.regions], [0, 0, 0, 1])
+        self.assertEqual(question.question_type, "multiple_choice")
 
     def test_fast_pure_vision_continuation_with_unknown_number_merges_into_previous(self):
         Block.objects.filter(paper=self.paper).delete()

@@ -2917,9 +2917,19 @@ def agent_status(request, paper_id=None):
             return _error(str(error), 409)
     else:
         job = agent.Job.objects.filter(pk=paper_id).first()
+    # 配图取当前题卡的判定，避免用户确认后仍被上次录题报告反复提醒。
+    figure_checks = []
+    if job and job.state == "done" and not paper.archived and job.report.get("fast", {}).get("checks"):
+        for question in paper.questions.filter(approved=False):
+            review = source_images.review(question)
+            if blocks_approval(review):
+                figure_checks.append(
+                    {"question_id": question.pk, "number": question.number, "reason": review.get("reason") or "请核对配图"}
+                )
     return JsonResponse(
         {
             "job": agent.describe(job),
+            "figure_checks": figure_checks,
             "pages": len(paper.pages),
             "status": paper.status,
             "name": paper.display_name,

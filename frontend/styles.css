@@ -650,7 +650,8 @@ body.drawer-open { overflow: hidden; }
    左栏要接预览，吸顶时给原卷自己留出的高度也收窄一点。 */
 .source-sticky { position: sticky; top: calc(var(--topbar-h) + 6px); }
 .crop { display: grid; gap: 0; }
-.crop.zoomable { cursor: zoom-in; }
+.crop.zoomable { cursor: pointer; }
+.card-source .crop-figure { display: none; }
 .crop.zoomable:focus-visible { border-radius: 6px; }
 .crop-seg { position: relative; overflow: hidden; background: #fff; border-radius: 6px; box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(40,36,24,.05); }
 .crop-seg img { position: absolute; display: block; max-width: none; height: auto; user-select: none; pointer-events: none; }
@@ -666,6 +667,7 @@ body.drawer-open { overflow: hidden; }
   background: transparent; font: inherit; font-size: 11.5px; color: var(--muted); text-align: left; cursor: zoom-in; }
 .source-note:hover, .source-note:focus-visible { background: rgba(0, 0, 0, .045); color: var(--ink-2); outline: 0; }
 .source-note .icon { width: 13px; height: 13px; }
+.source-note.source-locate { color: var(--accent); margin-right: 12px; font-weight: 600; cursor: pointer; }
 .crop-missing { margin: 0; padding: 18px 14px; border: 1.5px dashed var(--red-line); border-radius: 10px; color: var(--red); font-size: 13.5px; line-height: 1.7; background: #fff; }
 
 .card-body { padding: 14px 22px 16px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -1259,6 +1261,7 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .layout-coverage.question-hovered { border: 2px solid rgb(var(--layout-color)); background: rgba(var(--layout-color), .23); box-shadow: 0 0 0 2px rgba(255,255,255,.88); }
 .layout-coverage.layout-new-draft { border-style: dashed; border-width: 2px; }
 .layout-coverage-label, .layout-box-label { position: absolute; top: 0; left: 0; padding: 1px 5px; background: rgba(var(--layout-color), .87); color: #fff; font-size: 11px; line-height: 18px; white-space: nowrap; }
+.layout-coverage.question-selected .layout-coverage-label { top: auto; bottom: 100%; }
 .layout-edit-box { border: 1px solid rgb(var(--layout-color)); }
 .layout-edit-box.selected { border: 2px solid rgb(var(--layout-color)); box-shadow: 0 0 0 1px #fff; }
 .layout-edit-box .layout-box-label { pointer-events: auto; cursor: pointer; }

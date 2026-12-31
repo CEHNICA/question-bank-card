@@ -602,6 +602,7 @@ def apply_cuts(
                         "question_type": text_fields["question_type"] if text_fields else raw_type,
                         "origin": text_fields["origin"] if text_fields else prose.clean_origin(raw_origin),
                         "snap_flags": [],
+                        "review": item.get("_intake_review", {}) if allow_unready_scan else {},
                     }
                 )
 
@@ -756,7 +757,15 @@ def apply_cuts(
                     and _has_uncovered_table_block(blocks_by_page, spec["regions"], spec["figures"])
                     else []
                 )
+                review = spec["review"]
+                check = {}
+                if review.get("spots") and is_direct_text:
+                    from . import pipeline
+
+                    check["read_c"] = {"doubtful": deepcopy(review["spots"])}
+                    pipeline._mark_spot_text(check, text_fields["stem"], text_fields["options"])
                 question = Question.objects.create(
+                    **check,
                     paper=paper,
                     group=group,
                     number=number,
@@ -794,6 +803,7 @@ def apply_cuts(
                                     else ["原图题范围已由助手切分保存，请对照原卷核对；如需识读可提交识读队列。"]
                                 ),
                                 *missing_table_flags,
+                                *review.get("flags", []),
                                 *(spec.get("snap_flags") or []),
                             ]
                         )
