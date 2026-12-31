@@ -118,6 +118,40 @@ tiyouju export --draft <草稿ID> --formats split --out "D:\试卷\二单元练�
 - 界面「组卷预览」仍可交互查看 A4 分页并导出；「分别导出题目卷与答案卷」下载含两份 DOCX 的 ZIP。默认省纸排版，也可尽量保持单题完整；选项可全卷设置自动、一行四项或两列，再按题覆盖，单题可另起页。这些选择与字号、解答留白、姓名班级栏、输出内容一起随草稿保存和读取。
 - 实际文件生成并可读取后才报告导出完成；缺题、旧版本、缺图片或不支持的公式须说明并处理，不能漏内容后报成功。PDF 与 Word 的公式能力分别检查，不把格式失败说成所有导出都不支持。Word 的选项一律走制表位（无表格线/黑框），整题同页名单沿用服务端排版判断。不因导出开启 AI 功能、生成缺失答案或调用云端错误解释；明确选用的 AI 参考答案保留“未核对”标记。
 
+## 资源社区（CLI 直接发布到内置题包社区）
+
+把题库里的试卷/教材、文件夹或单题打成题包发布到内置资源社区（community.tiyouju.com）。后台打包上传，用 `tasks` 轮询进度；发布前先在软件里完成社区账号授权。
+
+```powershell
+# 查看本机连接的社区账号与角色（只读）
+tiyouju community session
+
+# 统计选定范围可分享的题数、链接/署名/备注数量（只读）
+tiyouju community counts --paper "高一数学期末测试卷"
+
+# 先在本地打成题包（不上传、不公开），核对题数与文件
+tiyouju community export --paper <试卷/教材> --dest "D:\题包"
+
+# 后台打包并上传到社区；--confirm-rights 为必填，版权由使用者本人确认
+tiyouju community upload --paper <试卷/教材> --title "高一数学期末测试卷（必修第一册）" `
+  --stage 高中 --subject 数学 --year 2026 --tag 集合 --tag 函数 `
+  --originality compiled --price-yuan 0 --description "必修第一册期末测试卷，30 题" `
+  --confirm-rights
+
+# 单题分享：--question 只能选一道（UUID 或定位码）
+tiyouju community upload --question <题目UUID> --title "一道函数题" --confirm-rights
+
+# 查看进行中的任务与历史记录；取消正在进行的上传
+tiyouju community tasks
+tiyouju community cancel <task_id>
+```
+
+- 范围三选一：`--paper`（试卷/教材，可多次，名称/缩写/UUID）、`--folder`（目录文件夹，名称或 UUID）、`--question`（单题，只能一道）。`counts`/`export` 不支持单题；`upload` 按范围自动判定 `collection`（整卷/文件夹）或 `question`（单题）。
+- `--confirm-rights` 必填：明确确认你有权分发这份题包，版权由使用者本人确认，助手不代勾。`--include-originals` 附带原卷文件时，还要再给 `--confirm-originals` 确认原卷版权归属。
+- `--share-field` 可多次指定随题包带出的附加信息：`links` 链接、`display_name` 署名、`note` 备注；整卷范围额外允许 `drafts` 待核对草稿。默认不带这些附加信息。
+- `--include-originals=false` 仍会带出题目必需的配图（选项图/线稿图），这是题面完整性所需，不是未公开原卷；整页试卷照片不会被打包。
+- 上传是后台任务：`upload` 立即返回任务编号，`tasks` 看进度、题数、大小、链接与报错；`cancel` 只能取消还在进行的任务。历史记录里 `pending` 表示已提交、待社区审核。
+
 ## JSON 里的字段
 
 `cards --json` 的每张题卡，以及 `show --json` 的开头部分：

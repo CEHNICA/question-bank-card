@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core import DEFAULT_AGENT, VERSION
-from . import assistant, figures, intake, library, system
+from . import assistant, community, figures, intake, library, system
 from .registry import WORKFLOW, CommandRegistry
 
 
@@ -38,6 +38,7 @@ def _build_registry() -> CommandRegistry:
     system.register_ops(reg)
     assistant.register(reg)
     library.register_folders(reg)
+    community.register(reg)
     return reg
 
 
