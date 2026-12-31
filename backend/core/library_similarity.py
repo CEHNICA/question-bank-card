@@ -1768,7 +1768,9 @@ def dismiss_similarity(a_id: str, b_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-def set_review_similarity_preference(question_id: int, target_publication_id: str, mode: str) -> dict[str, Any]:
+def set_review_similarity_preference(
+    question_id: int, target_publication_id: str, mode: str, *, copy_tags: bool = False
+) -> dict[str, Any]:
     """Dismiss a review-card similarity banner or mark it to auto-bind as a variant on publish."""
     from .views import invalidate_paper_detail_cache
 
@@ -1779,20 +1781,40 @@ def set_review_similarity_preference(question_id: int, target_publication_id: st
     except (ValueError, AttributeError):
         raise SimilarityError("目标题库题目编号不正确") from None
 
+    copied_count = 0
     with transaction.atomic():
         question = get_object_or_404(Question.objects.select_for_update(), pk=question_id)
         get_object_or_404(PublishedQuestion, pk=target_uuid, status=PublishedQuestion.Status.PUBLISHED)
         read_a = deepcopy(question.read_a if isinstance(question.read_a, dict) else {})
+        update_fields = ["read_a", "updated_at"]
         if mode == "bind_variant":
             read_a["bind_variant_pub_id"] = str(target_uuid)
             read_a.pop("dismissed_similarity_ids", None)
+            if copy_tags:
+                source_tag_ids = [
+                    str(tid)
+                    for tid in LibraryTagAssignment.objects.filter(
+                        publication_id=target_uuid, tag__active=True, needs_review=False
+                    ).values_list("tag_id", flat=True)
+                ]
+                # 保留待审题已手选的标签顺序，只追加原题中尚未勾选的活跃标签
+                existing_tags = [str(v).strip() for v in (question.intake_tag_ids or []) if str(v).strip()]
+                seen = set(existing_tags)
+                for tid in source_tag_ids:
+                    if tid not in seen:
+                        seen.add(tid)
+                        existing_tags.append(tid)
+                        copied_count += 1
+                if copied_count > 0:
+                    question.intake_tag_ids = existing_tags
+                    update_fields.append("intake_tag_ids")
         else:
             dismissed = list(dict.fromkeys([*(read_a.get("dismissed_similarity_ids") or []), str(target_uuid)]))
             read_a["dismissed_similarity_ids"] = dismissed
             if read_a.get("bind_variant_pub_id") == str(target_uuid):
                 read_a.pop("bind_variant_pub_id", None)
         question.read_a = read_a
-        question.save(update_fields=["read_a", "updated_at"])
+        question.save(update_fields=update_fields)
 
     invalidate_paper_detail_cache(question.paper_id)
     return {
@@ -1800,6 +1822,8 @@ def set_review_similarity_preference(question_id: int, target_publication_id: st
         "mode": mode,
         "bind_variant_pub_id": read_a.get("bind_variant_pub_id"),
         "dismissed_similarity_ids": read_a.get("dismissed_similarity_ids") or [],
+        "intake_tags": [str(v) for v in (question.intake_tag_ids or []) if str(v).strip()],
+        "copied_tag_count": copied_count,
     }
 
 
@@ -1846,8 +1870,9 @@ def review_similarity_preference_view(request, question_id: int):
         return _error("请求内容不正确")
     target_id = str(payload.get("target_publication_id") or "").strip()
     mode = str(payload.get("mode") or "keep_independent").strip()
+    copy_tags = bool(payload.get("copy_tags"))
     try:
-        return JsonResponse(set_review_similarity_preference(question_id, target_id, mode))
+        return JsonResponse(set_review_similarity_preference(question_id, target_id, mode, copy_tags=copy_tags))
     except (SimilarityError, ValueError) as error:
         return _json_error(error)
 

@@ -174,4 +174,29 @@ describe("Stage 3: 查重提示、一题多源证据与变式题组前端集成"
     );
     assert.ok(eagleHtml.includes("async function openDedupOriginalPaper("), "Eagle 需实现 openDedupOriginalPaper");
   });
+
+  it("8. 录题审核页相似题交互完善：多候选绑标、章节清洗、裁片不重拉、编辑/继承标签/快捷通、并排对照与批量核对", () => {
+    assert.ok(indexHtml.includes('id="similarityBatchToggle"'), "工具栏需包含 #similarityBatchToggle");
+    assert.ok(indexHtml.includes('id="similarityDialogOptions"'), "对比窗需包含 #similarityDialogOptions");
+    assert.ok(indexHtml.includes('id="similarityApproveVariantBtn"'), "对比窗需包含 #similarityApproveVariantBtn");
+    assert.ok(indexHtml.includes('id="similaritySourceCompareToggle"'), "原卷窗需包含 #similaritySourceCompareToggle");
+    assert.ok(indexHtml.includes('id="similaritySourceComparePane"'), "原卷窗需包含 #similaritySourceComparePane");
+    assert.ok(indexHtml.includes('id="similarityBatchDialog"'), "index.html 需包含 #similarityBatchDialog");
+
+    assert.match(
+      appJs,
+      /matches\.find\(\(item\) => item\.publication_id === q\.bind_variant_pub_id\)/,
+      "提示条应匹配全部候选中的已绑变式项"
+    );
+    assert.ok(appJs.includes("window.QBQuestionLocator?.sectionLabel"), "fillOriginCard 应清洗 section 长说明");
+    assert.ok(appJs.includes('button("编辑本题"'), "对比窗左侧应提供编辑本题入口");
+    assert.ok(appJs.includes("copy_tags:"), "绑变式应支持 copy_tags 继承原题标签");
+    assert.ok(appJs.includes("function bindSimilarityDialogShortcutsOnce("), "对比窗应绑定键盘快捷键");
+    assert.ok(appJs.includes("function openSimilarityBatchDialog("), "应实现整卷相似题批量核对弹窗");
+    assert.ok(appJs.includes("simSourceRenderComparePane()"), "原卷弹窗应支持对照待审原卷");
+    // 确认未将批量核对按钮放进 .tool-group-icons 图标组内
+    const toolbarMatch = indexHtml.match(/<div id="toolbar"[\s\S]*?<div class="tool-group tool-group-icons">([\s\S]*?)<\/div>\s*<\/div>/);
+    assert.ok(toolbarMatch, "应能定位 #toolbar 的 .tool-group-icons");
+    assert.ok(!toolbarMatch[1].includes("similarityBatchToggle"), "similarityBatchToggle 不应放入 .tool-group-icons");
+  });
 });

@@ -523,6 +523,7 @@
           <span id="toolbarPaper" class="toolbar-paper" aria-hidden="true"></span>
           <div id="filters" class="filters" role="tablist" aria-label="筛选题卡"></div>
           <span class="toolbar-spacer"></span>
+          <button id="similarityBatchToggle" class="toggle-pill similarity-batch-toggle" type="button" hidden title="集中核对本卷命中的相似原题与同源变式">相似题汇总</button>
           <div class="tool-group tool-group-icons">
             <button id="splitCanvasToggle" class="toggle-pill tool-icon" type="button" aria-pressed="true" title="在左侧常驻对照高清原卷画布与题框" aria-label="对照原卷"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span class="tool-label">收起原卷</span></button>
             <button id="reviewFindToggle" class="toggle-pill tool-icon" type="button" aria-expanded="false" aria-controls="reviewFinderPanel" title="在当前试卷中找题（Ctrl+F）" aria-label="找题"><svg class="icon" aria-hidden="true"><use href="#i-zoom"/></svg><span class="tool-label">找题</span></button>
@@ -1053,7 +1054,9 @@
       <button class="button" type="button" data-close>关闭</button>
     </div>
     <div id="similarityDialogBody" class="similarity-dialog-body"></div>
+    <div id="similarityDialogOptions" class="similarity-dialog-options" hidden></div>
     <div class="dialog-actions similarity-dialog-actions">
+      <button id="similarityApproveVariantBtn" class="button primary" type="button" hidden>立即通过并绑为变式</button>
       <button id="similarityMergeBtn" class="button primary" type="button">合并证据（不重复入库，手写原图归档至核验证据）</button>
       <button id="similarityBindVariantBtn" class="button" type="button">存为独立题并绑为变式组</button>
       <button id="similarityKeepBtn" class="button quiet" type="button">仍存为独立题</button>
@@ -1078,6 +1081,7 @@
       <div class="similarity-source-toolgroup">
         <button id="similaritySourceModeQuestion" class="button small" type="button" aria-pressed="true">只看本题</button>
         <button id="similaritySourceModePage" class="button small" type="button" aria-pressed="false">整页位置</button>
+        <button id="similaritySourceCompareToggle" class="button small quiet" type="button" aria-pressed="false" hidden>对照待审原卷</button>
         <span class="similarity-source-legend" aria-hidden="true">
           <span class="sim-legend-item"><i class="sim-legend-swatch is-text"></i>题干框</span>
           <span class="sim-legend-item"><i class="sim-legend-swatch is-figure"></i>配图框</span>
@@ -1099,10 +1103,31 @@
         <button id="similaritySourceZoomFit" class="button small quiet" type="button">适合窗口</button>
       </div>
     </div>
-    <div id="similaritySourceViewport" class="similarity-source-viewport" tabindex="0">
-      <div id="similaritySourceCanvas" class="similarity-source-canvas"></div>
+    <div id="similaritySourceBodySplit" class="similarity-source-split">
+      <aside id="similaritySourceComparePane" class="similarity-source-compare-pane" hidden></aside>
+      <div id="similaritySourceViewport" class="similarity-source-viewport" tabindex="0">
+        <div id="similaritySourceCanvas" class="similarity-source-canvas"></div>
+      </div>
     </div>
     <p id="similaritySourceStatus" class="hint similarity-source-status" hidden></p>
+  </dialog>
+
+  <dialog id="similarityBatchDialog" class="similarity-batch-dialog" aria-labelledby="similarityBatchTitle">
+    <div class="dialog-head">
+      <div>
+        <h3 id="similarityBatchTitle">本卷相似题批量核对</h3>
+        <p id="similarityBatchSub" class="hint">按「高度相似原题」与「同源变式题」分组集中核对。默认仅勾选完全一致的重复题，变式题请确认后按需勾选。</p>
+      </div>
+      <button class="button" type="button" data-close>关闭</button>
+    </div>
+    <div id="similarityBatchBody" class="similarity-batch-body"></div>
+    <div class="dialog-actions similarity-dialog-actions">
+      <span id="similarityBatchSelectedInfo" class="hint"></span>
+      <span class="welcome-spacer"></span>
+      <button id="similarityBatchMergeBtn" class="button primary" type="button" disabled>批量合并已选重复题</button>
+      <button id="similarityBatchBindBtn" class="button" type="button" disabled>批量标记已选为变式组</button>
+      <button class="button quiet" type="button" data-close>关闭</button>
+    </div>
   </dialog>
 
   <div id="dropOverlay" class="drop-overlay" hidden aria-hidden="true">

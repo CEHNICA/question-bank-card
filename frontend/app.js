@@ -2813,6 +2813,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("paperView").hidden = false;
     $("paperName").textContent = paperDisplayName(paper);
     $("renameNudge").hidden = !looksLikeFileName(paperDisplayName(paper));
+    syncSimilarityBatchToggle();
     const c = counts();
     const statusText = $("paperStatus");
     const extraSeconds = typeof statusExtraSeconds === "function" ? statusExtraSeconds() : 0;
@@ -7099,7 +7100,47 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     pageList: [],
     zoom: 1,
     showingFallbackCrop: false,
+    compareQuestion: null,
+    comparing: false,
   };
+
+  function simSourceRenderComparePane() {
+    const toggleBtn = $("similaritySourceCompareToggle");
+    const pane = $("similaritySourceComparePane");
+    const q = simSourceState.compareQuestion;
+    const hasCompare = Boolean(q && Array.isArray(q.regions) && q.regions.length);
+    if (toggleBtn) {
+      toggleBtn.hidden = !hasCompare;
+      toggleBtn.setAttribute("aria-pressed", String(Boolean(hasCompare && simSourceState.comparing)));
+    }
+    if (!pane) return;
+    pane.replaceChildren();
+    if (!hasCompare || !simSourceState.comparing) {
+      pane.hidden = true;
+      return;
+    }
+    pane.hidden = false;
+    pane.append(el("div", "similarity-source-compare-title", `当前待审第 ${q.number} 题 · 原卷裁片`));
+    pane.append(cropView(q.regions, { figures: q.figures || [], capToNatural: true, questionId: q.id }));
+  }
+
+  function pendingSimilarityQuestions() {
+    return state.questions.filter(
+      (item) => !isDone(item) && Array.isArray(item?.similarity_matches) && item.similarity_matches.length > 0
+    );
+  }
+
+  function syncSimilarityBatchToggle() {
+    const btn = $("similarityBatchToggle");
+    if (!btn) return;
+    const list = pendingSimilarityQuestions();
+    if (list.length >= 2) {
+      btn.hidden = false;
+      btn.textContent = `相似题汇总 (${list.length})`;
+    } else {
+      btn.hidden = true;
+    }
+  }
 
   function simSourceCurrentSource() {
     return simSourceState.sources[simSourceState.activeSourceIdx] || null;
@@ -7426,6 +7467,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("similaritySourceZoomOut")?.addEventListener("click", () => setZoom(simSourceState.zoom - 0.25));
     $("similaritySourceZoomIn")?.addEventListener("click", () => setZoom(simSourceState.zoom + 0.25));
     $("similaritySourceZoomFit")?.addEventListener("click", () => setZoom(1));
+    $("similaritySourceCompareToggle")?.addEventListener("click", () => {
+      if (!simSourceState.compareQuestion) return;
+      simSourceState.comparing = !simSourceState.comparing;
+      simSourceRenderComparePane();
+    });
 
     const viewport = $("similaritySourceViewport");
     if (viewport) {
@@ -7438,10 +7484,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     dlg.addEventListener("close", () => {
       simSourceState.token += 1;
+      simSourceState.comparing = false;
+      simSourceRenderComparePane();
     });
   }
 
-  async function openSimilaritySourceDialog(match, preloadedDetail = null) {
+  async function openSimilaritySourceDialog(match, preloadedDetail = null, currentQuestion = null) {
     const dlg = $("similaritySourceDialog");
     if (!dlg || !match) return;
     bindSimilaritySourceDialogOnce();
@@ -7460,7 +7508,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     simSourceState.pageList = [];
     simSourceState.zoom = 1;
     simSourceState.showingFallbackCrop = false;
+    simSourceState.compareQuestion = currentQuestion || null;
+    simSourceState.comparing = false;
 
+    simSourceRenderComparePane();
     simSourceRenderTabs();
     simSourceRender();
     if (!dlg.open) dlg.showModal();
@@ -7502,14 +7553,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       ? `🔗 库内发现同源变式题：${locText}（相似度 ${Math.round((match.score || 0) * 100)}%）${countSuffix}`
       : `💡 库内已有高度相似原题：${locText}${countSuffix}`;
     text.append(el("span", "", msg));
-    if (q.bind_variant_pub_id && q.bind_variant_pub_id === match.publication_id) {
-      text.append(el("span", "similarity-variant-tag", "✓ 通过入库后自动绑为变式"));
+    const boundMatch = q.bind_variant_pub_id
+      ? matches.find((item) => item.publication_id === q.bind_variant_pub_id)
+      : null;
+    if (boundMatch) {
+      text.append(el("span", "similarity-variant-tag", `✓ 通过入库后自动绑为变式（${boundMatch.short_id || "原题"}）`));
     }
     const actions = el("div", "similarity-banner-actions");
     if (match.has_source_paper || match.document_id || match.publication_id) {
       const viewSourceBtn = button("查看原卷", "small quiet", (event) => {
         event.stopPropagation();
-        void openSimilaritySourceDialog(match);
+        void openSimilaritySourceDialog(match, null, q);
       });
       actions.append(viewSourceBtn);
     }
@@ -7522,10 +7576,60 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return banner;
   }
 
+  let similarityDialogKeyState = null;
+
+  function bindSimilarityDialogShortcutsOnce() {
+    const dlg = $("similarityDialog");
+    if (!dlg || dlg.dataset.simShortcutsBound === "1") return;
+    dlg.dataset.simShortcutsBound = "1";
+    dlg.addEventListener("keydown", (event) => {
+      if (!dlg.open || $("similaritySourceDialog")?.open) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+      const ctx = similarityDialogKeyState;
+      if (!ctx) return;
+      const key = String(event.key || "").toLowerCase();
+      if (key === "arrowleft" && ctx.hasMultiple) {
+        event.preventDefault();
+        ctx.stepCandidate(-1);
+      } else if (key === "arrowright" && ctx.hasMultiple) {
+        event.preventDefault();
+        ctx.stepCandidate(1);
+      } else if (key === "s") {
+        event.preventDefault();
+        ctx.openSource();
+      } else if (key === "v") {
+        const btn = $("similarityBindVariantBtn");
+        if (btn && !btn.hidden && !btn.disabled) {
+          event.preventDefault();
+          btn.click();
+        }
+      } else if (key === "m") {
+        const btn = $("similarityMergeBtn");
+        if (btn && !btn.hidden && !btn.disabled) {
+          event.preventDefault();
+          btn.click();
+        }
+      } else if (key === "k") {
+        const btn = $("similarityKeepBtn");
+        if (btn && !btn.hidden && !btn.disabled) {
+          event.preventDefault();
+          btn.click();
+        }
+      }
+    });
+    dlg.addEventListener("close", () => {
+      similarityDialogKeyState = null;
+    });
+  }
+
   function openSimilarityDialog(q, match) {
     const dlg = $("similarityDialog");
     const body = $("similarityDialogBody");
     const sub = $("similarityDialogSub");
+    const optionsBar = $("similarityDialogOptions");
+    const approveVariantBtn = $("similarityApproveVariantBtn");
     const mergeBtn = $("similarityMergeBtn");
     const bindBtn = $("similarityBindVariantBtn");
     const keepBtn = $("similarityKeepBtn");
@@ -7538,12 +7642,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       : (match ? [match] : []);
     if (!allMatches.length) return;
 
+    bindSimilarityDialogShortcutsOnce();
     // 每次重新打开弹窗清空本次缓存，避免展示陈旧的文件夹或归档证据状态
     similarityDetailCache.clear();
     let activeIndex = Math.max(0, allMatches.findIndex((item) => item.publication_id === match?.publication_id));
 
     const setBusy = (busy) => {
-      [mergeBtn, bindBtn, keepBtn, skipBtn].forEach((btn) => { if (btn) btn.disabled = busy; });
+      [approveVariantBtn, mergeBtn, bindBtn, keepBtn, skipBtn].forEach((btn) => { if (btn) btn.disabled = busy; });
     };
 
     const renderActiveCandidate = () => {
@@ -7551,6 +7656,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const pubId = String(activeMatch.publication_id || "");
       const isVariant = activeMatch.kind === "variant";
       const renderToken = ++similarityDialogToken;
+      const canApproveNow = isVariant && !q.approved && canApprove(q);
+      let copyTagsChecked = false;
+      let copyTagsCheckbox = null;
 
       $("similarityDialogTitle").textContent = isVariant ? "发现同源变式题 · 核对处理" : "发现高度相似原题 · 核对处理";
       if (sub) {
@@ -7569,12 +7677,48 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       if (bindBtn) {
         bindBtn.className = isVariant ? "button primary" : "button";
-        bindBtn.textContent = "存为独立题并绑为变式组";
+        bindBtn.textContent = canApproveNow ? "仅标记为变式（稍后通过）" : "存为独立题并绑为变式组";
+      }
+      if (approveVariantBtn) {
+        approveVariantBtn.hidden = !canApproveNow;
+        approveVariantBtn.className = "button primary";
       }
       if (actionsBar && mergeBtn && bindBtn) {
-        if (isVariant) actionsBar.insertBefore(bindBtn, mergeBtn);
-        else actionsBar.insertBefore(mergeBtn, bindBtn);
+        if (isVariant) {
+          actionsBar.insertBefore(bindBtn, mergeBtn);
+          if (approveVariantBtn && !approveVariantBtn.hidden) {
+            actionsBar.insertBefore(approveVariantBtn, bindBtn);
+          }
+        } else {
+          actionsBar.insertBefore(mergeBtn, bindBtn);
+        }
       }
+
+      const renderOptionsBar = (detail) => {
+        if (!optionsBar) return;
+        const pubTags = Array.isArray(detail?.publication?.tags) ? detail.publication.tags : [];
+        const matchTags = Array.isArray(activeMatch.tags) ? activeMatch.tags : [];
+        const sourceTagCount = pubTags.length || matchTags.length;
+        optionsBar.replaceChildren();
+        optionsBar.hidden = false;
+        if (isVariant && sourceTagCount > 0) {
+          const hasExistingTags = Array.isArray(q.intake_tags) && q.intake_tags.length > 0;
+          if (!copyTagsCheckbox) {
+            copyTagsChecked = !hasExistingTags;
+          }
+          const label = el("label", "similarity-copy-tags-label");
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = copyTagsChecked;
+          checkbox.addEventListener("change", () => {
+            copyTagsChecked = checkbox.checked;
+          });
+          copyTagsCheckbox = checkbox;
+          label.append(checkbox, el("span", "", `同时继承原题知识点标签（${sourceTagCount} 个）`));
+          optionsBar.append(label);
+        }
+        optionsBar.append(el("span", "similarity-shortcut-hint", "快捷键：S 看原卷 · V 绑变式 · M 合并 · K 独立 · ←/→ 切候选"));
+      };
 
       const leftContentData = content(q);
       const cachedDetail = pubId ? similarityDetailCache.get(pubId) || null : null;
@@ -7615,10 +7759,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
       const leftPane = el("section", "similarity-pane");
       const leftHead = el("div", "similarity-pane-head");
-      leftHead.append(
+      const leftTitleGroup = el("div", "similarity-pane-title-group");
+      leftTitleGroup.append(
         el("span", "", `当前待审第 ${q.number} 题`),
         el("span", "hint", q.body_mode === "source_image" ? "原图" : "文字")
       );
+      leftHead.append(leftTitleGroup);
+      if (!q.approved && !state.editing.has(q.id)) {
+        const editBtn = button("编辑本题", "small quiet", () => {
+          dlg.close();
+          const fresh = expandCompactCardSynchronously(q);
+          state.autoExpanded.delete(q.id);
+          if (fresh) {
+            fresh.scrollIntoView({ block: "start" });
+            openEditor(fresh, q);
+          }
+        });
+        leftHead.append(editBtn);
+      }
       leftPane.append(leftHead);
       if (Array.isArray(q.regions) && q.regions.length) {
         leftPane.append(cropView(q.regions, { figures: q.figures || [], capToNatural: true, questionId: q.id }));
@@ -7640,7 +7798,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       );
       const rightActions = el("div", "similarity-pane-actions");
       const viewSourceBtn = button("查看原卷", "small", () => {
-        void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null);
+        void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null, q);
       });
       rightActions.append(viewSourceBtn);
       if (pubId) {
@@ -7670,7 +7828,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (qNum) mainParts.push(`第 ${qNum} 题`);
         originCard.append(el("div", "similarity-origin-line", mainParts.join(" · ")));
 
-        const sectionText = String(activeMatch.section || pub?.content?.section || "").trim();
+        const cleanSection = (raw) => window.QBQuestionLocator?.sectionLabel
+          ? window.QBQuestionLocator.sectionLabel(raw)
+          : String(raw || "").trim();
+        const sectionText = cleanSection(activeMatch.section) || cleanSection(pub?.content?.section);
         const groupTitle = String(activeMatch.source_group_title || pub?.content?.source_group?.title || "").trim();
         const originText = String(pub?.origin || activeMatch.origin || "").trim();
         const secondaryParts = [];
@@ -7705,33 +7866,52 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (badges.childNodes.length) originCard.append(badges);
       };
 
+      // 裁片图只创建一次请求，异步详情返回时仅更新回退地址，避免重复拉取 /crop 和闪烁
+      let cropImg = null;
+      let cropFallbackUrl = "";
+      let cropFellBack = false;
+      let cropFailed = false;
       const fillCropPreview = (detail) => {
-        cropWrap.replaceChildren();
         if (!pubId) {
+          cropWrap.replaceChildren();
           cropWrap.hidden = true;
           return;
         }
         const pub = detail?.publication || null;
         const qImgs = Array.isArray(pub?.content?.question_images) ? pub.content.question_images : [];
-        const fallbackImgUrl = qImgs[0]?.url
+        const nextFallback = qImgs[0]?.url
           || (qImgs[0]?.file ? `/api/library/${encodeURIComponent(pubId)}/question-images/${encodeURIComponent(qImgs[0].file)}` : "");
+        if (nextFallback) cropFallbackUrl = nextFallback;
+
+        if (cropImg) {
+          if (cropFailed && !cropFellBack && cropFallbackUrl) {
+            cropFellBack = true;
+            cropFailed = false;
+            cropWrap.hidden = false;
+            cropImg.src = cropFallbackUrl;
+          }
+          return;
+        }
+
+        cropWrap.replaceChildren();
         const img = el("img");
         img.alt = "题库原题原卷裁片预览";
         img.loading = "lazy";
-        let fellBack = false;
         img.src = `/api/library/${encodeURIComponent(pubId)}/crop`;
         img.addEventListener("error", () => {
-          if (!fellBack && fallbackImgUrl) {
-            fellBack = true;
-            img.src = fallbackImgUrl;
+          if (!cropFellBack && cropFallbackUrl) {
+            cropFellBack = true;
+            img.src = cropFallbackUrl;
             return;
           }
+          cropFailed = true;
           cropWrap.hidden = true;
         });
+        cropImg = img;
         cropWrap.hidden = false;
         cropWrap.title = "点击查看高清原卷";
         cropWrap.onclick = () => {
-          void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null);
+          void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null, q);
         };
         cropWrap.append(img, el("div", "similarity-crop-caption", "原卷裁片（点击查看高清原卷）"));
       };
@@ -7791,9 +7971,59 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       fillOriginCard(cachedDetail);
       fillCropPreview(cachedDetail);
       fillRightRendered(cachedDetail);
+      renderOptionsBar(cachedDetail);
 
       grid.append(leftPane, rightPane);
       body.append(grid);
+
+      similarityDialogKeyState = {
+        hasMultiple: allMatches.length > 1,
+        stepCandidate: (delta) => {
+          if (allMatches.length <= 1) return;
+          activeIndex = (activeIndex + delta + allMatches.length) % allMatches.length;
+          renderActiveCandidate();
+        },
+        openSource: () => {
+          void openSimilaritySourceDialog(activeMatch, similarityDetailCache.get(pubId) || null, q);
+        },
+      };
+
+      const bindVariantPreference = async ({ approveNow = false } = {}) => {
+        setBusy(true);
+        try {
+          const res = await api(`/api/questions/${q.id}/similarity-preference`, {
+            method: "POST",
+            body: {
+              target_publication_id: activeMatch.publication_id,
+              mode: "bind_variant",
+              copy_tags: Boolean(isVariant && copyTagsChecked),
+            },
+          });
+          q.bind_variant_pub_id = activeMatch.publication_id;
+          if (Array.isArray(res?.intake_tags)) q.intake_tags = res.intake_tags;
+          state.rendered.delete(q.id);
+          dlg.close();
+          if (approveNow) {
+            await approveQuestion(q, true);
+            if (res?.copied_tag_count > 0) {
+              toast(`已继承 ${res.copied_tag_count} 个知识点标签并与 ${activeMatch.short_id || "原题"} 互绑为变式`, "success");
+            }
+            return;
+          }
+          renderCards();
+          syncSimilarityBatchToggle();
+          const tagHint = res?.copied_tag_count > 0 ? `，已继承 ${res.copied_tag_count} 个知识点标签` : "";
+          toast(`已标记：本题核对入库后自动与 ${activeMatch.short_id || "原题"} 互绑为变式题组${tagHint}`, "success");
+        } catch (error) {
+          toast(error.message || "设置失败", "error");
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      if (approveVariantBtn) {
+        approveVariantBtn.onclick = () => { void bindVariantPreference({ approveNow: true }); };
+      }
 
       if (mergeBtn) {
         mergeBtn.onclick = async () => {
@@ -7839,24 +8069,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
 
       if (bindBtn) {
-        bindBtn.onclick = async () => {
-          setBusy(true);
-          try {
-            await api(`/api/questions/${q.id}/similarity-preference`, {
-              method: "POST",
-              body: { target_publication_id: activeMatch.publication_id, mode: "bind_variant" },
-            });
-            q.bind_variant_pub_id = activeMatch.publication_id;
-            state.rendered.delete(q.id);
-            dlg.close();
-            renderCards();
-            toast(`已标记：本题核对入库后自动与 ${activeMatch.short_id || "原题"} 互绑为变式题组`, "success");
-          } catch (error) {
-            toast(error.message || "设置失败", "error");
-          } finally {
-            setBusy(false);
-          }
-        };
+        bindBtn.onclick = () => { void bindVariantPreference({ approveNow: false }); };
       }
 
       if (keepBtn) {
@@ -7872,6 +8085,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.rendered.delete(q.id);
             dlg.close();
             renderCards();
+            syncSimilarityBatchToggle();
             toast("已忽略本条提醒，将保留为独立题", "info");
           } catch (error) {
             toast(error.message || "操作失败", "error");
@@ -7895,6 +8109,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           fillOriginCard(detail);
           fillCropPreview(detail);
           fillRightRendered(detail);
+          renderOptionsBar(detail);
         }).catch(() => {
           /* 完整详情拉取失败时保留已展示的基础匹配信息 */
         });
@@ -7905,6 +8120,204 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     renderActiveCandidate();
     if (!dlg.open) dlg.showModal();
   }
+
+  function openSimilarityBatchDialog() {
+    const dlg = $("similarityBatchDialog");
+    const body = $("similarityBatchBody");
+    const infoEl = $("similarityBatchSelectedInfo");
+    const mergeAllBtn = $("similarityBatchMergeBtn");
+    const bindAllBtn = $("similarityBatchBindBtn");
+    if (!dlg || !body) return;
+
+    const pending = pendingSimilarityQuestions();
+    if (!pending.length) {
+      toast("本卷当前没有待核对的相似题", "info");
+      return;
+    }
+
+    const dupItems = [];
+    const varItems = [];
+    pending.forEach((q) => {
+      const m = q.similarity_matches[0];
+      if (!m) return;
+      if (m.kind === "variant") varItems.push({ q, match: m });
+      else dupItems.push({ q, match: m });
+    });
+
+    const selectedIds = new Set();
+    // 默认仅勾选完全一致的重复题，变式题需人工确认后勾选
+    dupItems.forEach(({ q, match }) => {
+      const cmp = similarityComputeDiff(content(q), { stem: match.stem || "", options: match.options || {} });
+      if (!cmp.hasSubstantive && !q.publication) selectedIds.add(q.id);
+    });
+
+    const syncBatchControls = () => {
+      const dupSelected = dupItems.filter(({ q }) => selectedIds.has(q.id) && !q.publication);
+      const anySelected = [...dupItems, ...varItems].filter(({ q }) => selectedIds.has(q.id));
+      if (infoEl) infoEl.textContent = `已选 ${anySelected.length} 题（其中可合并重复题 ${dupSelected.length} 题）`;
+      if (mergeAllBtn) mergeAllBtn.disabled = !dupSelected.length;
+      if (bindAllBtn) bindAllBtn.disabled = !anySelected.length;
+    };
+
+    const renderGroup = (title, items, kind) => {
+      if (!items.length) return null;
+      const section = el("section", "similarity-batch-section");
+      const head = el("div", "similarity-batch-section-head");
+      head.append(el("span", "", `${title}（${items.length}）`));
+      const selectToggle = button("全选/取消", "small quiet", () => {
+        const allChecked = items.every(({ q }) => selectedIds.has(q.id));
+        items.forEach(({ q }) => {
+          if (allChecked) selectedIds.delete(q.id);
+          else selectedIds.add(q.id);
+        });
+        section.querySelectorAll('input[type="checkbox"]').forEach((box) => {
+          box.checked = !allChecked;
+        });
+        syncBatchControls();
+      });
+      head.append(selectToggle);
+      section.append(head);
+
+      items.forEach(({ q, match }) => {
+        const row = el("div", `similarity-batch-row${kind === "duplicate" ? " is-duplicate" : ""}`);
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = selectedIds.has(q.id);
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) selectedIds.add(q.id);
+          else selectedIds.delete(q.id);
+          syncBatchControls();
+        });
+
+        const main = el("div", "similarity-batch-row-main");
+        const titleLine = el("div", "similarity-batch-row-title", `待审第 ${q.number} 题 ↔ 题库 ${match.short_id || ""}（${similarityMatchLocator(match)}）`);
+        const stemSnippet = shortDifferenceText(q.stem || "", 72);
+        const subLine = el("div", "similarity-batch-row-sub", stemSnippet || "（无文字题干）");
+        const diff = similarityComputeDiff(content(q), { stem: match.stem || "", options: match.options || {} });
+        const diffLine = el("div", `similarity-batch-row-diff${diff.hasSubstantive ? "" : " is-same"}`, diff.summary);
+        main.append(titleLine, subLine, diffLine);
+        if (q.bind_variant_pub_id === match.publication_id) {
+          main.append(el("span", "similarity-variant-tag", "✓ 已标记自动绑为变式"));
+        }
+
+        const actions = el("div", "similarity-batch-row-actions");
+        actions.append(button("查看原卷", "small quiet", () => {
+          void openSimilaritySourceDialog(match, null, q);
+        }));
+        actions.append(button("详细对比", "small", () => {
+          dlg.close();
+          openSimilarityDialog(q, match);
+        }));
+
+        row.append(checkbox, main, actions);
+        section.append(row);
+      });
+      return section;
+    };
+
+    body.replaceChildren();
+    const dupSec = renderGroup("高度相似原题（建议合并证据）", dupItems, "duplicate");
+    const varSec = renderGroup("同源变式题（建议互绑变式）", varItems, "variant");
+    if (dupSec) body.append(dupSec);
+    if (varSec) body.append(varSec);
+    syncBatchControls();
+
+    const setBusy = (busy) => {
+      if (mergeAllBtn) mergeAllBtn.disabled = busy;
+      if (bindAllBtn) bindAllBtn.disabled = busy;
+    };
+
+    if (mergeAllBtn) {
+      mergeAllBtn.onclick = async () => {
+        const targets = dupItems.filter(({ q }) => selectedIds.has(q.id) && !q.publication);
+        if (!targets.length) return;
+        const confirmed = await confirmDialog({
+          title: `确认批量合并 ${targets.length} 道重复题？`,
+          text: "合并后这些待审题卡将移入回收站（可撤销），各自的原卷截图会归档进对应题库原题的核验证据。",
+          ok: "确认合并",
+          cancel: "取消",
+          focusCancel: true,
+        });
+        if (!confirmed) return;
+        const paperId = state.paperId;
+        setBusy(true);
+        let successCount = 0;
+        let failCount = 0;
+        let latestPaper = null;
+        for (const { q, match } of targets) {
+          try {
+            const data = await api(`/api/questions/${q.id}/merge-duplicate`, {
+              method: "POST",
+              body: { target_publication_id: match.publication_id },
+            });
+            if (state.paperId === paperId) {
+              state.questions = state.questions.filter((item) => item.id !== q.id);
+              state.rendered.delete(q.id);
+              state.expanded.delete(q.id);
+              state.editing.delete(q.id);
+              if (data.paper) latestPaper = data.paper;
+            }
+            successCount += 1;
+          } catch {
+            failCount += 1;
+          }
+        }
+        if (state.paperId === paperId) {
+          if (latestPaper) updatePaperFromResponse(latestPaper);
+          if (!state.questions.some((item) => item.id === state.current)) {
+            state.current = state.questions.find(visible)?.id ?? state.questions[0]?.id ?? null;
+          }
+          renderPaper();
+        }
+        dlg.close();
+        toast(
+          failCount ? `已合并 ${successCount} 题，${failCount} 题失败` : `已批量合并 ${successCount} 道重复题至对应原题证据`,
+          failCount ? "error" : "success"
+        );
+      };
+    }
+
+    if (bindAllBtn) {
+      bindAllBtn.onclick = async () => {
+        const targets = [...dupItems, ...varItems].filter(({ q }) => selectedIds.has(q.id));
+        if (!targets.length) return;
+        setBusy(true);
+        let successCount = 0;
+        let failCount = 0;
+        for (const { q, match } of targets) {
+          try {
+            const res = await api(`/api/questions/${q.id}/similarity-preference`, {
+              method: "POST",
+              body: {
+                target_publication_id: match.publication_id,
+                mode: "bind_variant",
+                copy_tags: true,
+              },
+            });
+            q.bind_variant_pub_id = match.publication_id;
+            if (Array.isArray(res?.intake_tags)) q.intake_tags = res.intake_tags;
+            state.rendered.delete(q.id);
+            successCount += 1;
+          } catch {
+            failCount += 1;
+          }
+        }
+        renderCards();
+        syncSimilarityBatchToggle();
+        dlg.close();
+        toast(
+          failCount ? `已标记 ${successCount} 题为变式，${failCount} 题失败` : `已批量标记 ${successCount} 题入库后互绑为变式（并同步继承原题标签）`,
+          failCount ? "error" : "success"
+        );
+      };
+    }
+
+    if (!dlg.open) dlg.showModal();
+  }
+
+  $("similarityBatchToggle")?.addEventListener("click", () => {
+    openSimilarityBatchDialog();
+  });
 
   function expectedOptionCount(q) {
     if (q.edited || q.approved || !CHOICE.has(q.question_type)) return undefined;
