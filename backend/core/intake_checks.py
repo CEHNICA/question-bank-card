@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from . import figure_ink, figure_policy, imaging, qtypes, segment, textnorm
 
@@ -116,7 +116,7 @@ def confirm_symbols(card, transcript):
             or before + old + after in key
         ):
             continue
-        place = textnorm.spot_place(card["stem"], card.get("options"), spot)
+        place = textnorm.spot_place(card["stem"], card.get("options") or {}, spot)
         if not place:
             continue
         field, start, end = place
@@ -254,6 +254,84 @@ def split_transcripts(outcome, count):
     return [None] * count
 
 
+def build_spot_choice_prompt(spots: list[dict], *, magnified: bool = False) -> tuple[str, list[dict[str, str]]]:
+    """Build an unbiased, deterministic either/or prompt without revealing OCR source."""
+    order: list[dict[str, str]] = []
+    lines: list[str] = []
+    for index, spot in enumerate(spots, 1):
+        # 根据上下文做确定性伪随机分配，避免某个来源固定出现在“甲”位产生位置偏置
+        seed = str(spot.get("before") or "") + str(spot.get("after") or "") + str(index)
+        reading_first = sum(map(ord, seed)) % 2 == 0
+        first, second = (spot["reading"], spot["mineru"]) if reading_first else (spot["mineru"], spot["reading"])
+        order.append({"甲": "reading" if reading_first else "mineru", "乙": "mineru" if reading_first else "reading"})
+        lines.append(f"#{index}：…{spot.get('before', '')}＿{spot.get('after', '')}…　甲：{first}　乙：{second}")
+    header = (
+        "图片上方是原公式整行（可用同行分母、题号等同字体印刷数字作笔画对照），"
+        "下方 #1、#2… 是对应各处分子的局部放大图。"
+        if magnified
+        else "请仔细观察图片中的印刷体公式（忽略手写演算与涂画）。"
+    )
+    prompt = (
+        header
+        + "逐处比较墨迹几何形态（例如底部是否为平直横底的 2，还是弯曲弧线的 3，留意浅印或断墨情况），"
+        + "判断下面每一处空位上印的是候选甲还是候选乙。"
+        + '严禁根据数学公式习惯、对称性、常见不等式或语境猜测；两种写法都有可能正确，实在无法分辨填 "U"。\n'
+        + "\n".join(lines)
+        + '\n\n严格只返回一个 JSON 对象，键是 "1" 到 "'
+        + str(len(spots))
+        + '"，值只能是 "甲"、"乙" 或 "U"。'
+    )
+    return prompt, order
+
+
+def confirm_spot_choices(card: dict, raw_outcome: str, order: list[dict[str, str]], spots: list[dict]) -> int:
+    """Apply only blind verdicts that explicitly pick MinerU's printed symbol."""
+    from .intake_fast import decode_json
+
+    verdicts = decode_json(raw_outcome)
+    if not isinstance(verdicts, dict):
+        raise ValueError("局部放大核对结果格式异常")
+    changes: list[tuple[dict, str, int, int, str]] = []
+    for index, (spot, mapping) in enumerate(zip(spots, order), 1):
+        raw_verdict = verdicts.get(str(index))
+        verdict = str(raw_verdict).strip() if isinstance(raw_verdict, str) else ""
+        if mapping.get(verdict) != "mineru":
+            continue
+        old = str(spot.get("reading") or "")
+        new = str(spot.get("mineru") or "")
+        if not (1 <= len(old) <= 2 and 1 <= len(new) <= 2 and old != new):
+            continue
+        place = textnorm.spot_place(card["stem"], card.get("options") or {}, spot)
+        if not place:
+            continue
+        field, start, end = place
+        target = card if field == "stem" else card["options"]
+        if target[field][start:end] == old:
+            changes.append((target, field, start, end, new))
+    # 按字段分组并逆序替换，避免多处同时替换时索引发生偏移
+    grouped: dict[tuple[int, str], tuple[dict, list[tuple[int, int, str]]]] = {}
+    for target, field, start, end, new in changes:
+        bucket = grouped.setdefault((id(target), field), (target, []))
+        bucket[1].append((start, end, new))
+    applied = 0
+    for (_, field), (target, edits) in grouped.items():
+        edits.sort(key=lambda item: item[0], reverse=True)
+        # 防止同一字段出现重叠替换区间
+        last_start: int | None = None
+        valid_edits: list[tuple[int, int, str]] = []
+        for start, end, new in edits:
+            if last_start is not None and end > last_start:
+                continue
+            valid_edits.append((start, end, new))
+            last_start = start
+        text = target[field]
+        for start, end, new in valid_edits:
+            text = text[:start] + new + text[end:]
+            applied += 1
+        target[field] = text
+    return applied
+
+
 def magnify_numerators(crop, spots):
     """Give repeated exponent conflicts more pixels without changing the source regions."""
     if (
@@ -281,14 +359,32 @@ def magnify_numerators(crop, spots):
     if len(bars) != len(spots):
         return crop
     bars.sort()
+    tiles = [crop.crop((x0, max(0, y - (x1 - x0) // 2), x1, y)) for x0, x1, y in bars]
+    if any(tile.height < 2 for tile in tiles):
+        return crop
     # The full line stays above the enlargement. Don't pass any guessed text.
-    cell = min(w // len(bars), int(h * 2.8))
-    out = Image.new("RGB", (w, h + cell // 2 + 8), "white")
+    gap = 6 if len(bars) > 1 and (w - 6 * (len(bars) - 1)) // len(bars) >= 80 else 0
+    cell = min((w - gap * (len(bars) - 1)) // len(bars), int(h * 2.8))
+    tile_heights = [max(2, round(cell * tile.height / tile.width)) for tile in tiles]
+    label_h = 30
+    total_width = cell * len(bars) + gap * (len(bars) - 1)
+    start_x = (w - total_width) // 2
+    out = Image.new("RGB", (w, h + 12 + label_h + max(tile_heights) + 10), "white")
     out.paste(crop, (0, 0))
-    for i, (x0, x1, y) in enumerate(bars):
-        tile = crop.crop((x0, max(0, y - (x1 - x0) // 2), x1, y))
-        if tile.height < 2:
-            return crop
-        large = tile.resize((cell, round(cell * tile.height / tile.width)), Image.Resampling.LANCZOS)
-        out.paste(large, ((w - cell * len(bars)) // 2 + i * cell, h + 8))
+    draw = ImageDraw.Draw(out)
+    label_font = imaging._font(20)
+    for i, (tile, tile_h) in enumerate(zip(tiles, tile_heights)):
+        large = tile.resize((cell, tile_h), Image.Resampling.LANCZOS)
+        # 轻度拉伸对比度并锐化细笔画，凸显断墨/浅印的真实折角而不凭空补笔
+        enhanced = (
+            ImageOps.autocontrast(large.convert("L"), cutoff=1)
+            .filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=2))
+            .convert("RGB")
+        )
+        left = start_x + i * (cell + gap)
+        top = h + 12 + label_h
+        # 编号放在放大块外侧上方留白处，绝不遮挡印刷墨迹
+        draw.text((left + 4, h + 12 + 4), f"#{i + 1}", fill="#225fa8", font=label_font)
+        out.paste(enhanced, (left, top))
+        draw.rectangle((left, top, left + cell - 1, top + tile_h - 1), outline="#cbd5e1", width=1)
     return out

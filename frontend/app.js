@@ -6881,7 +6881,73 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       item.append(el("span", "flag-spot-number", spotNumber(index + 1)));
       appendMarked(piece);
     });
+    const adoptable = q && !state.editing?.has(q.id)
+      ? (window.QBEditorHelpers?.adoptableCheckSpots?.(q) || [])
+      : [];
+    if (adoptable.length) {
+      const actions = el("div", "flag-spot-actions");
+      const summaryLabel = window.QBEditorHelpers.formatAdoptSpotSummary(adoptable);
+      const primaryBtn = el("button", "flag-spot-btn is-primary", summaryLabel);
+      primaryBtn.type = "button";
+      primaryBtn.title = adoptable.length === 1
+        ? `手动将该处改为「${adoptable[0].mineru}」（不会自动通过，请继续核对原卷）`
+        : "手动将以上可定位分歧全部改为 MinerU 符号（不会自动通过，请继续核对原卷）";
+      primaryBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void adoptCheckSpots(q, adoptable.map((spot) => spot.n), { keepViewer: inViewer, trigger: primaryBtn });
+      });
+      actions.append(primaryBtn);
+      if (adoptable.length > 1) {
+        adoptable.forEach((spot) => {
+          const singleBtn = el("button", "flag-spot-btn", `${spotNumber(spot.n)}→${spot.mineru}`);
+          singleBtn.type = "button";
+          singleBtn.title = `仅将第 ${spot.n} 处由「${spot.reading}」改为「${spot.mineru}」（保留其余分歧）`;
+          singleBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void adoptCheckSpots(q, [spot.n], { keepViewer: inViewer, trigger: singleBtn });
+          });
+          actions.append(singleBtn);
+        });
+      }
+      item.append(actions);
+    }
     return item;
+  }
+
+  /**
+   * 由人工点击后采纳指定编号的 MinerU 符号建议，保存草稿但绝不自动通过。
+   */
+  async function adoptCheckSpots(q, spotNumbers, { keepViewer = false, trigger = null } = {}) {
+    if (!q || !Array.isArray(spotNumbers) || !spotNumbers.length) return;
+    const container = trigger?.closest?.(".flag-spot-actions");
+    const buttons = container ? Array.from(container.querySelectorAll("button")) : (trigger ? [trigger] : []);
+    buttons.forEach((node) => { node.disabled = true; });
+    try {
+      const data = await api(`/api/questions/${q.id}/adopt-spots`, {
+        method: "POST",
+        body: { spots: spotNumbers, revision: q.content_revision },
+      });
+      applyQuestion(data);
+      const viewerOpen = $("viewerDialog").open && viewer.id === q.id;
+      if (viewerOpen) renderViewer();
+      const updated = data?.question || questionById(q.id) || q;
+      const remaining = Array.isArray(updated.check_spots) ? updated.check_spots.length : 0;
+      if (remaining > 0) {
+        toast(`第 ${q.number} 题已采纳 ${spotNumbers.length} 处 MinerU 符号，还剩 ${remaining} 处待核对`, "success");
+      } else {
+        toast(`第 ${q.number} 题已采纳 MinerU 符号；核对无误后可按 Enter 通过`, "success");
+      }
+      if (keepViewer && viewerOpen) {
+        $("viewerSource")?.focus({ preventScroll: true });
+      } else {
+        setCurrent(q.id, { focus: true });
+      }
+    } catch (error) {
+      buttons.forEach((node) => { node.disabled = false; });
+      toast(error.message, "error");
+    }
   }
 
   function stateChip(q) {

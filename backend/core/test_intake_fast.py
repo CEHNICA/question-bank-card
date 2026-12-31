@@ -2282,3 +2282,206 @@ class FastIntakeTests(TestCase):
         self.assertEqual(info.status_code, 200)
         self.assertIn("mineru", info.json())
         self.assertIsInstance(info.json()["mineru"], bool)
+
+    def test_magnifications_add_labels_enhance_contrast_and_keep_original_line(self):
+        img = Image.new("RGB", (800, 100), (242, 242, 242))
+        draw = agent.checks.ImageDraw.Draw(img)
+        for x, y in [(30, 52), (305, 52), (550, 52)]:
+            draw.rectangle((x, y, x + 130, y + 2), fill=(25, 25, 25))
+            # 模拟浅印断墨的细小上标笔画，检验增强后不裁切且比原图更有对比度
+            draw.rectangle((x + 60, y - 22, x + 68, y - 10), fill=(150, 150, 150))
+        spot = {"page_idx": 0, "bbox": [0, 0, 800, 100], "before": "x^", "after": "/", "reading": "2", "mineru": "3"}
+        extra = agent.checks.magnify_numerators(img, [spot] * 3)
+        self.assertGreater(extra.height, img.height + 50)
+        self.assertEqual(extra.crop((0, 0, img.width, img.height)).tobytes(), img.tobytes())
+        # 下方放大区应同时存在蓝色 #1/#2/#3 编号像素与对比度拉伸后的深色墨迹
+        lower = extra.crop((0, img.height, extra.width, extra.height))
+        pixels = list(lower.getdata())
+        self.assertTrue(any(b > r + 40 for r, g, b in pixels))
+        self.assertTrue(any(r < 80 and g < 80 and b < 80 for r, g, b in pixels))
+
+    def test_spot_choice_prompt_is_symmetric_and_only_changes_mineru_verdicts(self):
+        spots = [
+            {"n": 1, "reading": "2", "mineru": "3", "before": "x^", "after": "/", "at": 3},
+            {"n": 2, "reading": "2", "mineru": "3", "before": "y^", "after": "/", "at": 10},
+            {"n": 3, "reading": "2", "mineru": "3", "before": "z^", "after": "/", "at": 17},
+        ]
+        prompt, order = agent.checks.build_spot_choice_prompt(spots, magnified=True)
+        self.assertNotIn("AI", prompt)
+        self.assertNotIn("MinerU", prompt)
+        self.assertIn("#1", prompt)
+        self.assertIn("#3", prompt)
+        self.assertEqual(len(order), 3)
+        # 相同输入必须得到完全一致的选项分配顺序
+        self.assertEqual(order, agent.checks.build_spot_choice_prompt(spots, magnified=True)[1])
+
+        card = {"stem": "$x^{2}/a + y^{2}/b + z^{2}/c$", "options": {}}
+        # 仅第 1 处盲判选 mineru，第 2 处选 reading（真 2），第 3 处选 U：只允许改第 1 处
+        pick = {}
+        for i, mapping in enumerate(order, 1):
+            if i == 1:
+                pick[str(i)] = next(k for k, v in mapping.items() if v == "mineru")
+            elif i == 2:
+                pick[str(i)] = next(k for k, v in mapping.items() if v == "reading")
+            else:
+                pick[str(i)] = "U"
+        fixed = agent.checks.confirm_spot_choices(card, json.dumps(pick, ensure_ascii=False), order, spots)
+        self.assertEqual(fixed, 1)
+        self.assertEqual(card["stem"], "$x^{3}/a + y^{2}/b + z^{2}/c$")
+
+        with self.assertRaises(ValueError):
+            agent.checks.confirm_spot_choices(card, "[]", order, spots)
+
+    def test_magnified_exponent_card_runs_dedicated_thinking_blind_check_not_batched(self):
+        q19_stem_read = (
+            "0<x,y,z<2, $\\frac{x^{2}}{(2-y)(2-z)}+\\frac{y^{2}}{(2-z)(2-x)}+\\frac{z^{2}}{(2-x)(2-y)}\\ge 3$"
+        )
+        q19_stem_mineru = (
+            "0<x,y,z<2, $\\frac{x^{3}}{(2-y)(2-z)}+\\frac{y^{3}}{(2-z)(2-x)}+\\frac{z^{3}}{(2-x)(2-y)}\\ge 3$"
+        )
+        q14_stem_read = "Let $a_{1}+b=c$ hold for all terms."
+        q14_stem_mineru = "Let $a_{i}+b=c$ hold for all terms."
+
+        for outcome_mode in ("confirm_mineru", "uncertain"):
+            with self.subTest(outcome_mode=outcome_mode):
+                self.paper.questions.all().delete()
+                agent.Job.objects.filter(paper=self.paper).delete()
+                self.start.update(mode="auto", budget=4)
+                self.b10.text = f"1. {q14_stem_mineru}"
+                self.b10.bbox = [80, 80, 900, 140]
+                self.b10.save()
+                self.b11.text = f"2. {q19_stem_mineru}"
+                self.b11.bbox = [80, 200, 900, 320]
+                self.b11.save()
+
+                first = json.loads(self.block_page_zero())
+                first["questions"][0]["stem"] = q14_stem_read
+                first["questions"][0]["question_type"] = "fill_blank"
+                first["questions"][0]["options"] = {}
+                first["questions"][1]["stem"] = q19_stem_read
+
+                # 生成带三条明显分式横线的第二题行图，触发 magnify_numerators
+                line_img = Image.new("RGB", (800, 120), "white")
+                draw = agent.checks.ImageDraw.Draw(line_img)
+                for x, y in [(40, 60), (310, 60), (580, 60)]:
+                    draw.rectangle((x, y, x + 130, y + 2), fill="black")
+
+                observed_calls = []
+
+                def fake_crop(source, loader, _line_img=line_img):
+                    regions = source.get("regions") or []
+                    if any(r.get("bbox") == self.b11.bbox for r in regions):
+                        return _line_img
+                    return Image.new("RGB", (400, 80), "white")
+
+                def respond(prompt, images, *args, _calls=observed_calls, _mode=outcome_mode, _first=first, **kwargs):
+                    _calls.append({"prompt": prompt, "n_images": len(images), "fast": kwargs.get("fast")})
+                    if "候选甲还是候选乙" in prompt:
+                        # 放大盲判必须是单图且开启 thinking (fast=False)
+                        self.assertEqual(len(images), 1)
+                        self.assertIs(kwargs.get("fast"), False)
+                        if _mode == "uncertain":
+                            return json.dumps({"1": "U", "2": "U", "3": "U"})
+                        # 解析 prompt 中每个 #k 对应的甲/乙值，模拟看清了真实印刷体为 3
+                        verdict = {}
+                        for line in prompt.splitlines():
+                            if line.startswith("#") and "甲：" in line and "乙：" in line:
+                                idx = line.split("：", 1)[0][1:]
+                                jia = line.split("甲：", 1)[1].split("　", 1)[0].strip()
+                                verdict[idx] = "甲" if jia == "3" else "乙"
+                        return json.dumps(verdict, ensure_ascii=False)
+                    if prompt == agent.checks.LINE_PROMPT:
+                        self.assertEqual(len(images), 1)
+                        self.assertIs(kwargs.get("fast"), False)
+                        return json.dumps({"text": q14_stem_mineru})
+                    self.assertNotEqual(prompt, agent.checks.BATCH_LINE_PROMPT)
+                    return self.block_page_one() if "第 2/2 页" in prompt else json.dumps(_first)
+
+                self.request.side_effect = respond
+                with patch.object(fast, "crop_card", side_effect=fake_crop):
+                    job = self.run_job()
+                self.assertEqual(job["state"], "done", job)
+                self.assertEqual(job["calls"], 4)
+                blind_calls = [c for c in observed_calls if "候选甲还是候选乙" in c["prompt"]]
+                self.assertEqual(len(blind_calls), 1)
+                self.assertEqual(blind_calls[0]["n_images"], 1)
+                self.assertIs(blind_calls[0]["fast"], False)
+                q2 = self.paper.questions.get(number=2)
+                if outcome_mode == "confirm_mineru":
+                    self.assertEqual(q2.stem, q19_stem_mineru)
+                    self.assertFalse(agent.pipeline.check_spots(q2))
+                else:
+                    self.assertEqual(q2.stem, q19_stem_read)
+                    self.assertEqual(len(agent.pipeline.check_spots(q2)), 3)
+                    self.assertEqual(q2.state, Question.State.YELLOW)
+
+    def test_adopt_spots_endpoint_partial_and_full_adoption(self):
+        stem = "$\\frac{x^{2}}{(2-y)(2-z)}+\\frac{y^{2}}{(2-z)(2-x)}+\\frac{z^{2}}{(2-x)(2-y)}\\ge 3$"
+        mineru_stem = "$\\frac{x^{3}}{(2-y)(2-z)}+\\frac{y^{3}}{(2-z)(2-x)}+\\frac{z^{3}}{(2-x)(2-y)}\\ge 3$"
+        self.b11.text = f"2. {mineru_stem}"
+        self.b11.save()
+        card = {"stem": stem, "options": {}, "regions": [{"page_idx": 0, "bbox": self.b11.bbox}], "_block_ids": [11]}
+        spots = agent.checks.math_spots(
+            card, [{"seq": 11, "page_idx": 0, "bbox": self.b11.bbox, "text": self.b11.text}]
+        )
+        self.assertEqual(len(spots), 3)
+        read_c = {"doubtful": spots}
+        check = {"read_c": read_c}
+        agent.pipeline._mark_spot_text(check, stem, {})
+        question = Question.objects.create(
+            paper=self.paper,
+            number=2,
+            question_type="fill_blank",
+            stem=stem,
+            options={},
+            regions=[{"page_idx": 0, "bbox": self.b11.bbox}],
+            read_c=check["read_c"],
+            flags=[agent.pipeline._objection_flag(spots, agent.pipeline.WITNESS_FLAG_PREFIX)],
+            state=Question.State.YELLOW,
+            body_mode="text",
+        )
+        adopt_url = f"/api/questions/{question.pk}/adopt-spots"
+
+        bad = self.client.post(adopt_url, {"spots": [0]}, content_type="application/json", **self.headers)
+        self.assertEqual(bad.status_code, 400)
+        stale = self.client.post(
+            adopt_url,
+            {"spots": [1], "revision": question.content_revision + 9},
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(stale.status_code, 409)
+
+        # 单点采纳第 1 处：仅替换第 1 处，剩余 2 处重新编号并保留黄卡
+        r1 = self.client.post(
+            adopt_url,
+            {"spots": [1], "revision": question.content_revision},
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(r1.status_code, 200, r1.content[:300])
+        question.refresh_from_db()
+        self.assertEqual(
+            question.stem, "$\\frac{x^{3}}{(2-y)(2-z)}+\\frac{y^{2}}{(2-z)(2-x)}+\\frac{z^{2}}{(2-x)(2-y)}\\ge 3$"
+        )
+        self.assertEqual(question.state, Question.State.YELLOW)
+        self.assertFalse(question.approved)
+        self.assertTrue(question.edited)
+        self.assertEqual(question.text_source, "human")
+        remaining = agent.pipeline.check_spots(question)
+        self.assertEqual([s["n"] for s in remaining], [1, 2])
+
+        # 继续采纳剩余 2 处：消除分歧 flag，转绿卡且仍不自动通过
+        r2 = self.client.post(
+            adopt_url,
+            {"spots": [1, 2], "revision": question.content_revision},
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(r2.status_code, 200, r2.content[:300])
+        question.refresh_from_db()
+        self.assertEqual(question.stem, mineru_stem)
+        self.assertEqual(question.state, Question.State.GREEN)
+        self.assertFalse(question.approved)
+        self.assertFalse(agent.pipeline.check_spots(question))
+        self.assertFalse(any("MinerU" in f for f in question.flags))

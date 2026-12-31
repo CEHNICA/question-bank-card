@@ -111,6 +111,7 @@ from .pipeline import (
     FLAG_SPLIT_RANGE_PENDING,
     TEXT_DRAFT_FLAGS,
     PageStore,
+    adopt_check_spots,
     can_resume_split_mineru,
     check_spots,
     has_mineru_source,
@@ -2924,7 +2925,11 @@ def agent_status(request, paper_id=None):
             review = source_images.review(question)
             if blocks_approval(review):
                 figure_checks.append(
-                    {"question_id": question.pk, "number": question.number, "reason": review.get("reason") or "请核对配图"}
+                    {
+                        "question_id": question.pk,
+                        "number": question.number,
+                        "reason": review.get("reason") or "请核对配图",
+                    }
                 )
     return JsonResponse(
         {
@@ -5128,6 +5133,38 @@ def question_action(request, question_id, action: str):
                 if question.state in library.REVIEWABLE_STATES:
                     question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
             _clear_approval(question)
+        elif action == "adopt-spots":
+            if question.paper.archived:
+                return _error("已归档的试卷不能修改题面", 409)
+            if question.body_mode == "source_image":
+                return _error("原图题请先转为文字后再采纳符号建议", 409)
+            raw_spots = payload.get("spots")
+            if (
+                not isinstance(raw_spots, list)
+                or not raw_spots
+                or any(type(num) is not int or num < 1 for num in raw_spots)
+            ):
+                return _error("请提供要采纳的分歧编号列表")
+            spot_numbers = list(dict.fromkeys(raw_spots))
+            try:
+                new_stem, new_options, new_read_c, new_flags, _applied = adopt_check_spots(question, spot_numbers)
+            except ValueError as error:
+                return _error(str(error))
+            previous_stem = question.stem or ""
+            if previous_stem != new_stem and question.figures:
+                question.figures = library.rebind_figure_anchors_after_stem_edit(
+                    previous_stem, new_stem, list(question.figures)
+                )
+            question.stem = new_stem
+            question.options = new_options
+            question.read_c = new_read_c
+            question.flags = new_flags
+            question.edited = True
+            question.text_source = "assistant" if actor[0] == "ai" else "human"
+            question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
+            question.error = ""
+            # 采纳符号建议不等于终审通过，仍需人工核对后手动通过
+            _clear_approval(question)
         elif action == "restore-ink-figure":
             if question.paper.archived:
                 return _error("已归档的试卷不能修改配图", 409)
@@ -5225,7 +5262,7 @@ def question_action(request, question_id, action: str):
                     question.ocr_suggestion = {}
                     question.ocr_pending = False
             question.save()
-            if action == "restore-ink-figure":
+            if action in {"restore-ink-figure", "adopt-spots"}:
                 invalidate_paper_detail_cache(question.paper_id)
         if action == "approve" and value and not demo.is_demo(question.paper):
             try:

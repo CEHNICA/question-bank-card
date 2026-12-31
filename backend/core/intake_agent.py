@@ -1076,6 +1076,19 @@ def _fast_apply_reread_outcome(card, outcome, witness, paper, notes, reread_resu
         # Keep the original page geometry and figures; only text fields are replaced.
         idx = fast.primary_page(card)
         if card.get("_line_check"):
+            if card.get("_spot_choice"):
+                choice = card["_spot_choice"]
+                fixed = checks.confirm_spot_choices(card, outcome, choice["order"], choice["spots"])
+                card["_reread"] = True
+                card["_fixed_symbols"] = fixed
+                if fixed:
+                    notes.append(
+                        f"第 {card['number']} 题局部放大核对与版面文字一致，已修正 {fixed} 处公式符号，请核对。"
+                    )
+                reread_results.append(
+                    {"number": card["number"], "ok": bool(fixed), "result": "symbols" if fixed else "diff"}
+                )
+                return
             transcript = fast.decode_json(outcome).get("text")
             if not isinstance(transcript, str) or not transcript.strip():
                 raise ValueError("局部公式转录为空")
@@ -1386,17 +1399,30 @@ def _execute_fast(job, paper):
                 card["_line_check"] = _line_only(card)
                 crop_source = {"regions": checks.line_regions(card["_math_spots"])} if card["_line_check"] else card
                 crop = fast.crop_card(crop_source, load_page)
+                magnified = False
+                active_spots = []
                 if card["_line_check"]:
-                    crop = checks.magnify_numerators(crop, card["_math_spots"])
+                    active_spots = sorted(card["_math_spots"], key=lambda s: (s.get("at", 0), s.get("n", 0)))
+                    magnified_crop = checks.magnify_numerators(crop, active_spots)
+                    magnified = magnified_crop is not crop
+                    crop = magnified_crop
             except Exception:
                 crop = None
+                magnified = False
+                active_spots = []
             if crop is None:
                 notes.append(f"第 {card.get('number')} 题无法裁剪放大，保留黄卡请人工核对。")
                 continue
             batch = [(card, fast.witness_text(card, blocks))]
             images = [imaging.jpeg_data_url(crop, long_side=2400 if card["_line_check"] else 1600)]
-            prompt = checks.LINE_PROMPT if card["_line_check"] else fast.REREAD_PROMPT
-            if card["_line_check"] and requested_strategy == "adaptive" and next_merge == total:
+            if card["_line_check"] and magnified:
+                prompt, order = checks.build_spot_choice_prompt(active_spots, magnified=True)
+                card["_spot_choice"] = {"order": order, "spots": active_spots}
+            else:
+                card.pop("_spot_choice", None)
+                prompt = checks.LINE_PROMPT if card["_line_check"] else fast.REREAD_PROMPT
+            # 局部放大的多上标核对单独占用一次单图请求，避免与其他题混批稀释视觉注意力
+            if card["_line_check"] and not magnified and requested_strategy == "adaptive" and next_merge == total:
                 # Combine independent line crops, never whole intervening pages. Each
                 # transcript still has to match the exact context on its own card.
                 for extra in list(pending_rereads):
@@ -1408,8 +1434,13 @@ def _execute_fast(job, paper):
                     other = fast.crop_card({"regions": checks.line_regions(extra["_math_spots"])}, load_page)
                     if other is None:
                         continue
-                    other = checks.magnify_numerators(other, extra["_math_spots"])
+                    extra_spots = sorted(extra["_math_spots"], key=lambda s: (s.get("at", 0), s.get("n", 0)))
+                    other_magnified = checks.magnify_numerators(other, extra_spots)
+                    if other_magnified is not other:
+                        # 让多上标放大题留待下一轮独享单图盲判
+                        continue
                     extra["_line_check"] = True
+                    extra.pop("_spot_choice", None)
                     images.append(imaging.jpeg_data_url(other, long_side=2400))
                     reread_chosen.add(id(extra))
                     batch.append((extra, fast.witness_text(extra, blocks)))
@@ -1427,7 +1458,8 @@ def _execute_fast(job, paper):
                 job.provider_token,
                 max_tokens=FAST_REREAD_MAX_TOKENS,
                 config=config,
-                fast=card["_line_check"],
+                # 公式细微上下标核对必须保持推理开启，避免关闭 thinking 后凭先验误判
+                fast=False,
             )
             active_rereads[future] = (batch, submitted_at)
             peak_in_flight = max(peak_in_flight, len(active_pages) + len(active_rereads))

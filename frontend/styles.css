@@ -963,7 +963,7 @@ body.drawer-open { overflow: hidden; }
 }
 .cut-type-bulk-btn:hover { border-color: #0f9668; background: #ecfaf2; color: #047857; }
 @media (prefers-reduced-motion: reduce) {
-  .qtype-popover, .qtype-select, .flag-type-btn, .type-decision-pill, .qb-type-seg-btn, .intake-pill, .intake-star { transition: none !important; }
+  .qtype-popover, .qtype-select, .flag-type-btn, .flag-spot-btn, .type-decision-pill, .qb-type-seg-btn, .intake-pill, .intake-star { transition: none !important; }
 }
 @media print {
   .qtype-popover { display: none !important; }
@@ -996,6 +996,18 @@ body.drawer-open { overflow: hidden; }
 .reading-difference .button { justify-self: start; }
 .flags .flag-spot { margin: 0 1px; padding: 0 2px; background: linear-gradient(transparent 55%, var(--marker-strong) 55%); color: var(--ink); font-weight: 600; }
 .flags .flag-spot-number { margin: 0 2px 0 1px; padding: 0 4px; border-radius: 3px; background: #c2410c; color: #fff; font-size: 11px; font-weight: 600; }
+.flags .flag-spot-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.flag-spot-btn {
+  display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 9px;
+  border: 1px solid #e6d7b7; border-radius: 999px; background: #ffffff; color: #5f4518;
+  font: inherit; font-size: 11.5px; font-weight: 600; line-height: 1; cursor: pointer; white-space: nowrap;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease, transform .1s ease;
+}
+.flag-spot-btn:hover:not(:disabled) { border-color: #d4b472; background: #fff6e0; color: #45300d; }
+.flag-spot-btn:active:not(:disabled) { transform: scale(.97); }
+.flag-spot-btn.is-primary { border-color: #0d8a5f; background: #0f9668; color: #ffffff; }
+.flag-spot-btn.is-primary:hover:not(:disabled) { background: #0a7f57; border-color: #09724e; color: #ffffff; }
+.flag-spot-btn:disabled { opacity: .55; cursor: wait; }
 .reading-difference-context { color: var(--muted, #7a746a); }
 .reading-difference-extra { margin: 0 1px; padding: 0 2px; background: linear-gradient(transparent 55%, var(--marker-strong) 55%); color: var(--ink); font-weight: 600; }
 .figure-review { display: grid; gap: 6px; padding: 9px 12px 10px 13px; border: 0; border-left: 3px solid var(--line-strong); border-radius: 0 8px 8px 0; background: var(--surface-2); color: var(--ink-2); }
