@@ -3,6 +3,20 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.10.11
+
+- **Word 整卷直录版式还原与切题修复**：
+  - 配图透传对齐方式（`align`）、原宽（`width_mm`）与并排分组（`row_group`）并落库；纯图选项配图按 A–D 选项槽位挂接，选择题纯图选项可判为选择题。
+  - 修复卷首「注意事项」编号误入题卡、题干内部枚举编号拆断当前题、手写题号与 Word 自动编号混排漏题等问题。
+- **旧版 MathType 公式 OLE 转可编辑 LaTeX**：
+  - 内嵌开源 `mathtypejx`（MIT）MTEF 解析至 `core/mtef_vendor`（附 transpect 字体映射 BSD 许可与第三方声明），搭配纯 Python `mml2latex` 转换，不依赖 Office 或新增运行时依赖。
+  - 替换原先成功率极低且输出乱码的自研 MTEF 读取器；修正单字母、单独度数符号、单比较符号等微型公式的置信度门禁误拦。18 份学科网真实 Word 测试卷的公式降级占位图全部清零，输出经前端 KaTeX 实渲染验证。
+- **卷末答案区切分与回填**：
+  - 支持无「参考答案」大标题、以 `【N题答案】` 标签分隔的题库导出版卷末答案区；切离答案区前的重复卷头/注意事项，避免条目内部 `2．` 解题步骤误开新题或重号，答案正确回填到对应题卡。
+- **真实 Word 测试集与质量门禁**：
+  - 新增 `testsets/intake/` 下的 `run_real_docx.py`（离线体检）、`score_real_docx.py`（原卷 XML 真值打分）与 `visual_diff.py`（KaTeX 渲染逐页对照页）及补充回归测试；18 份真实 Word 真值对照 18/18 通过。
+  - `THIRD_PARTY_LICENSES` 补充 mathtypejx 与字体映射许可材料。
+
 ## 3.10.10
 
 - **相似题出处溯源、原地查看原卷弹窗与变式交互优化（PR #211）**：
