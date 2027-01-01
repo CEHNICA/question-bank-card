@@ -325,9 +325,7 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     section_idx = 0
     section_name = ""
     current: dict[str, Any] | None = None
-    tag_block_count = sum(
-        1 for b in blocks if NUMBERED_ANSWER_TAG_RE.match(str(b.get("text") or "").strip())
-    )
+    tag_block_count = sum(1 for b in blocks if NUMBERED_ANSWER_TAG_RE.match(str(b.get("text") or "").strip()))
     uses_tag_sections = tag_block_count >= 3
 
     def flush_current() -> None:
@@ -394,7 +392,12 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
             continue
 
-        if uses_tag_sections and current is not None and tag_match is None and not word_extract.is_section_heading(text):
+        if (
+            uses_tag_sections
+            and current is not None
+            and tag_match is None
+            and not word_extract.is_section_heading(text)
+        ):
             # Inside a【N题答案】-delimited section, numbered steps (2．…) belong to
             # the current answer's solution, never start a new answer entry.
             current["lines"].append(text)

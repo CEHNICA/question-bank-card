@@ -1122,7 +1122,9 @@ def _paragraph_align(p_el: Any) -> str:
     if jc is None:
         return ""
     val = _w_attr(jc, "val")
-    return {"start": "left", "both": "left", "left": "left", "center": "center", "right": "right", "end": "right"}.get(val, "")
+    return {"start": "left", "both": "left", "left": "left", "center": "center", "right": "right", "end": "right"}.get(
+        val, ""
+    )
 
 
 def _wrap_side(container: Any) -> str:
@@ -2315,6 +2317,7 @@ def _find_numbered_tag_answer_split(blocks: list[dict[str, Any]]) -> int | None:
             return first_idx - 1
     return None
 
+
 def _next_non_empty_block(blocks: list[dict[str, Any]], start_idx: int) -> dict[str, Any] | None:
     for j in range(start_idx, len(blocks)):
         b = blocks[j]
@@ -2482,9 +2485,13 @@ def extract_docx(source: Path) -> dict[str, Any]:
                 and num <= last_plain_num_in_group
             ):
                 num = last_plain_num_in_group + 1
-            if q_match["is_plain_numeric"] and num == 1 and (
-                (last_plain_num_in_group is not None and last_plain_num_in_group >= 1)
-                or (section_fresh and raw_questions)
+            if (
+                q_match["is_plain_numeric"]
+                and num == 1
+                and (
+                    (last_plain_num_in_group is not None and last_plain_num_in_group >= 1)
+                    or (section_fresh and raw_questions)
+                )
             ):
                 # Per-section restarted numbering (e.g., 二、填空题 starts from 1 again)
                 flush_q()

@@ -21,7 +21,7 @@ class ByteStream:
 
     def __init__(self, data: bytes):
         self._data = data
-        self._pos = 0          # byte position
+        self._pos = 0  # byte position
         self._nibble: int | None = None  # pending high nibble
 
     # ── basic readers ──────────────────────────────────────
@@ -54,7 +54,7 @@ class ByteStream:
         """Read exactly n bytes."""
         if self._nibble is not None:
             raise RuntimeError("Cannot read aligned bytes with pending nibble")
-        chunk = self._data[self._pos:self._pos + n]
+        chunk = self._data[self._pos : self._pos + n]
         self._pos += n
         return chunk
 
@@ -104,7 +104,7 @@ class ByteStream:
         byte = self._data[self._pos]
         self._pos += 1
         self._nibble = byte & 0x0F  # low nibble pending
-        return (byte >> 4) & 0x0F    # high nibble
+        return (byte >> 4) & 0x0F  # high nibble
 
     def nibble_signed(self) -> int:
         """Read a signed nibble (values 0-7 positive, 8-15 negative)."""

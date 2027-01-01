@@ -28,6 +28,7 @@
 | js-draw（含 @js-draw/math、@melloware/coloris） | 1.33.0 | `js-draw-1.33.0/` |
 | packaging | 26.3 | `packaging-26.3/` |
 | setuptools 及其内嵌组件 | 84.0.0 | `setuptools-84.0.0/` |
+| mathtypejx（源码内嵌，含 jure/mathtype MIT 与 transpect 字体映射 BSD 许可） | 0.1.0 | `mathtypejx-0.1.0/` |
 
 ## 打包组件
 

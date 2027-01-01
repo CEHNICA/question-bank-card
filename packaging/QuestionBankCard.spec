@@ -93,6 +93,15 @@ ONENOTE_BRIDGE = BACKEND_ROOT / "core" / "onenote_bridge.ps1"
 if ONENOTE_BRIDGE.is_file():
     datas.append((str(ONENOTE_BRIDGE), "backend/core"))
 
+# MathType MTEF -> MathML XSLT and fontmaps required by core/mtef_vendor at runtime.
+MTEF_XSLT_ROOT = BACKEND_ROOT / "core" / "mtef_vendor" / "mtef" / "xslt"
+for source in sorted(MTEF_XSLT_ROOT.rglob("*")):
+    if not source.is_file():
+        continue
+    if source.name != "LICENSE" and source.suffix.lower() not in {".xsl", ".xml", ".rng"}:
+        continue
+    datas.append((str(source), destination_for(MTEF_XSLT_ROOT, source, "backend/core/mtef_vendor/mtef/xslt")))
+
 
 def project_modules(package_root: Path, package_name: str) -> list[str]:
     """Enumerate app modules without ever collecting tests or caches."""

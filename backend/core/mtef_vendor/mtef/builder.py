@@ -180,8 +180,17 @@ def _build_template_slots(tmpl_el, subobjects, ver):
     direct_pile_seen = False
 
     # Non-content record types that are direct template children, not slot content
-    _META_TYPES = {"color", "color_def", "font_style_def", "font_def",
-                   "encoding_def", "eqn_prefs", "ruler", "nudge", "embell"}
+    _META_TYPES = {
+        "color",
+        "color_def",
+        "font_style_def",
+        "font_def",
+        "encoding_def",
+        "eqn_prefs",
+        "ruler",
+        "nudge",
+        "embell",
+    }
 
     for obj in subobjects:
         t = obj.get("type", "")
@@ -193,14 +202,11 @@ def _build_template_slots(tmpl_el, subobjects, ver):
             etree.SubElement(tmpl_el, "end")
             return
 
-        if t in ("full", "sub", "sub2", "sym", "subsym") or \
-           (t == "size" and obj.get("size_type") in (10, 11, 12, 13, 14)):
-            if current_slot:
-                _flush_slot(tmpl_el, current_slot, ver)
-                current_slot = []
-            _build_record(tmpl_el, obj, ver)
-
-        elif t == "size":
+        if (
+            t in ("full", "sub", "sub2", "sym", "subsym")
+            or (t == "size" and obj.get("size_type") in (10, 11, 12, 13, 14))
+            or t == "size"
+        ):
             if current_slot:
                 _flush_slot(tmpl_el, current_slot, ver)
                 current_slot = []
@@ -243,19 +249,9 @@ def _is_trailing_single_fence_char(selector, variations, obj, current_slot, dire
     code = obj.get("mt_code_value")
     left_only = "tvFENCE_L" in variations and "tvFENCE_R" not in variations
     right_only = "tvFENCE_R" in variations and "tvFENCE_L" not in variations
-    left_codes = {
-        "tmPAREN": "0x0028",
-        "tmBRACE": "0x007B",
-        "tmBRACK": "0x005B",
-    }
-    right_codes = {
-        "tmPAREN": "0x0029",
-        "tmBRACE": "0x007D",
-        "tmBRACK": "0x005D",
-    }
-    return (left_only and code == left_codes.get(selector)) or (
-        right_only and code == right_codes.get(selector)
-    )
+    left_codes = {"tmPAREN": "0x0028", "tmBRACE": "0x007B", "tmBRACK": "0x005B"}
+    right_codes = {"tmPAREN": "0x0029", "tmBRACE": "0x007D", "tmBRACK": "0x005D"}
+    return (left_only and code == left_codes.get(selector)) or (right_only and code == right_codes.get(selector))
 
 
 def _flush_slot(tmpl_el, objects, ver):
@@ -385,9 +381,9 @@ def _build_eqn_prefs(parent, prefs):
         # Value nibbles
         val = s.get("value", "")
         for ch in val:
-            if ch == '.':
+            if ch == ".":
                 _leaf(sz, "nibbles", "10")  # 0xA = decimal point
-            elif ch == '-':
+            elif ch == "-":
                 _leaf(sz, "nibbles", "11")  # 0xB = minus
             else:
                 _leaf(sz, "nibbles", ch)
@@ -400,9 +396,9 @@ def _build_eqn_prefs(parent, prefs):
         _leaf(sp_el, "unit", str(sp.get("unit_nibble", 0)))
         val = sp.get("value", "")
         for ch in val:
-            if ch == '.':
+            if ch == ".":
                 _leaf(sp_el, "nibbles", "10")
-            elif ch == '-':
+            elif ch == "-":
                 _leaf(sp_el, "nibbles", "11")
             else:
                 _leaf(sp_el, "nibbles", ch)

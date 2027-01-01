@@ -10,7 +10,6 @@ known mappings are replaced with "Unsupported" markers, which are
 later stripped by the OMML cleaner.
 """
 
-import re
 from lxml import etree
 
 UNSUPPORTED = "Unsupported (Char)"
@@ -29,7 +28,6 @@ REPLACEMENTS: list[tuple] = [
     (0x0041, 0x005A, {"mathmode": "<mi>(Char)</mi>", "textmode": "(Char)"}),
     # Latin lowercase a-z
     (0x0061, 0x007A, {"mathmode": "<mi>(Char)</mi>", "textmode": "(Char)"}),
-
     # Basic operators
     (0x0021, 0x0021, {"mathmode": "<mo>(Char)</mo>"}),  # !
     (0x0028, 0x0029, {"mathmode": "<mo stretchy='false'>(Char)</mo>"}),  # ( )
@@ -44,63 +42,45 @@ REPLACEMENTS: list[tuple] = [
     (0x003D, 0x003D, {"mathmode": "<mo>(Char)</mo>"}),  # =
     (0x005B, 0x005D, {"mathmode": "<mo stretchy='false'>(Char)</mo>"}),  # [ ]
     (0x007E, 0x007E, {"mathmode": "<mo>(Char)</mo>"}),  # ~
-
     # Latin-1 Supplement
     (0x00A0, 0x00BB, {"mathmode": "<mo>(CharHex)</mo>"}),
     (0x00BC, 0x00BE, {"mathmode": "<mn>(CharHex)</mn>"}),
     # Spacing modifier letters (0x02C6-0x02FF)
     (0x02C6, 0x02FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Combining diacritical marks
     (0x0300, 0x036F, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # General Punctuation
     (0x2010, 0x2027, {"mathmode": "<mo>(CharHex)</mo>"}),
     (0x2030, 0x2069, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Superscripts and Subscripts
     (0x2070, 0x209F, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Currency
     (0x20A0, 0x20CF, {"mathmode": "<mi>(CharHex)</mi>"}),
-
     # Combining marks for symbols
     (0x20D0, 0x20FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Letterlike Symbols
     (0x2100, 0x214F, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Number Forms
     (0x2150, 0x218F, {"mathmode": "<mn>(CharHex)</mn>"}),
-
     # Arrows
     (0x2190, 0x21FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Mathematical Operators
     (0x2200, 0x22FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Miscellaneous Technical
     (0x2300, 0x23FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Box Drawing, Block Elements, Geometric Shapes
     (0x2500, 0x25FF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Miscellaneous Symbols, Dingbats
     (0x2600, 0x27BF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Supplemental Arrows
     (0x27F0, 0x2AFF, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # CJK Symbols
     (0x3000, 0x303F, {"mathmode": "<mo>(CharHex)</mo>"}),
-
     # Spaces (various Unicode ranges)
     (0x2000, 0x200B, {"mathmode": "<mtext>(CharHex)</mtext>"}),
     (0xFEFF, 0xFEFF, {"mathmode": "<mtext>(CharHex)</mtext>"}),
-
     # Fraktur, Double-Struck, Script: handled via fontmaps in XSLT,
     # fall back to mi with mathvariant
-
     # Private Use Area — MathType specific mappings
     (0xE901, 0xE901, {"mathmode": "<mo>&#x2A72;</mo>", "textmode": "&#x2A72;"}),  # + above =
     (0xE902, 0xE902, {"mathmode": "<mo>&#x2A71;</mo>", "textmode": "&#x2A71;"}),  # + below =
@@ -116,7 +96,6 @@ REPLACEMENTS: list[tuple] = [
     (0xE98F, 0xE98F, {"mathmode": "<mo>&#x00B7;</mo>", "textmode": "&#x00B7;"}),  # middle dot
     (0xED10, 0xED13, {"mathmode": "<mo>(CharHex)</mo>", "textmode": "(CharHex)"}),  # d, e, i, j
     (0xED16, 0xED16, {"mathmode": "<mo>(CharHex)</mo>", "textmode": "(CharHex)"}),  # Capital D
-
     # Unsupported ranges in Private Use Area
     (0xE000, 0xE900, {"mathmode": UNSUPPORTED, "textmode": UNSUPPORTED}),
     (0xE905, 0xE90A, {"mathmode": UNSUPPORTED, "textmode": UNSUPPORTED}),

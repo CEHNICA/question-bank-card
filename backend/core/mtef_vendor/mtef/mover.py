@@ -13,11 +13,7 @@ Handles the same edge cases as the Ruby version:
 
 from lxml import etree
 
-
-PARENS_SELECTORS = {
-    "tmPARENS", "tmBRACK", "tmBRACE", "tmOBRACK",
-    "tmOBRACE", "tmHBRACK", "tmHBRACE",
-}
+PARENS_SELECTORS = {"tmPARENS", "tmBRACK", "tmBRACE", "tmOBRACK", "tmOBRACE", "tmHBRACK", "tmHBRACE"}
 SUBSUP_SELECTORS = {"tmSUP", "tmSUB", "tmSUBSUP"}
 OPEN_PAREN_CODES = {"0x0028", "0x005B", "0x007B"}
 
@@ -45,11 +41,7 @@ _NON_BASE_CODES = {
     "0x3002",  # CJK IDEOGRAPHIC FULL STOP (。)
 }
 CLOSE_PAREN_CODES = {"0x0029", "0x005D", "0x007D"}
-OPEN_CLOSE_PAIRS = {
-    "0x0028": "0x0029",
-    "0x005B": "0x005D",
-    "0x007B": "0x007D",
-}
+OPEN_CLOSE_PAIRS = {"0x0028": "0x0029", "0x005B": "0x005D", "0x007B": "0x007D"}
 
 
 def move(xml_root: etree._Element) -> None:
@@ -99,7 +91,7 @@ def _move_following_subsup(root: etree._Element) -> None:
         base = siblings[-1]
         if _has_close_paren(base):
             siblings_rev = list(reversed(siblings))
-            keep = []
+            keep: list = []
             for s in siblings_rev:
                 if s.getnext() is not None and _has_open_paren(s.getnext()):
                     break
@@ -129,8 +121,7 @@ def _move_preceding_subsup(root: etree._Element) -> None:
         siblings = _filter_base_candidates(siblings)
 
         if not siblings:
-            preceding = _filter_base_candidates(
-                _get_new_preceding_siblings(el))
+            preceding = _filter_base_candidates(_get_new_preceding_siblings(el))
             if not preceding:
                 continue
             node = etree.Element("slot")
@@ -187,7 +178,8 @@ def _invert_char_embell(root: etree._Element) -> None:
 
 # ── helpers ──────────────────────────────────────────────
 
-_last_preceding = {}
+_last_preceding: dict[int, list] = {}
+
 
 def _get_new_preceding_siblings(el) -> list:
     """Get preceding siblings (tmpl or char) that haven't been consumed yet."""
@@ -208,7 +200,7 @@ def _find_subsup_templates(root, include_precedes=False):
     """Find all sub/sup template elements."""
     results = []
     for el in root.iter("tmpl"):
-        sel = (el.findtext("selector") or "")
+        sel = el.findtext("selector") or ""
         if sel not in SUBSUP_SELECTORS:
             continue
         variations = [v.text for v in el.findall("variation") if v.text]
@@ -287,10 +279,9 @@ def _filter_base_candidates(siblings: list) -> list:
     - Already-populated sub/sup templates (already consumed their base)
     - Delimiter/separator characters that separate formula groups
     """
-    return [s for s in siblings
-            if not _is_mt_space_char(s)
-            and not _is_populated_subsup(s)
-            and not _is_non_base_char(s)]
+    return [
+        s for s in siblings if not _is_mt_space_char(s) and not _is_populated_subsup(s) and not _is_non_base_char(s)
+    ]
 
 
 def _is_non_base_char(el) -> bool:

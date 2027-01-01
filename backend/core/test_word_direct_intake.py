@@ -258,6 +258,30 @@ class OmmlAndMtefUnitTests(SimpleTestCase):
             with self.subTest(bad=bad):
                 self.assertFalse(word_mtef._plausible_latex(bad), bad)
 
+    def test_mtef_xslt_resolves_in_frozen_layout_and_spec_bundles_it(self):
+        import sys
+
+        from .mtef_vendor.mtef import stream_mathml
+
+        # Source layout: transform.xsl and XML catalog exist next to mtef package.
+        self.assertTrue((stream_mathml._resolve_xslt_dir() / "transform.xsl").is_file())
+        self.assertTrue(
+            (stream_mathml._resolve_xslt_dir() / "xsl" / "fontmaps" / "xmlcatalog" / "catalog.xml").is_file()
+        )
+
+        # PyInstaller onedir layout: sys._MEIPASS/backend/core/mtef_vendor/mtef/xslt
+        with tempfile.TemporaryDirectory() as tmp:
+            bundled = Path(tmp) / "backend" / "core" / "mtef_vendor" / "mtef" / "xslt"
+            bundled.mkdir(parents=True)
+            (bundled / "transform.xsl").write_text("<xsl:stylesheet/>", encoding="utf-8")
+            with mock.patch.object(sys, "_MEIPASS", tmp, create=True):
+                self.assertEqual(stream_mathml._resolve_xslt_dir(), bundled)
+
+        spec_text = (Path(__file__).resolve().parents[2] / "packaging" / "QuestionBankCard.spec").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("backend/core/mtef_vendor/mtef/xslt", spec_text)
+
 
 class WordFigureLayoutExtractTests(SimpleTestCase):
     def _save(self, doc: Document, name: str) -> Path:
@@ -303,13 +327,15 @@ class WordFigureLayoutExtractTests(SimpleTestCase):
     def test_helpers_map_align_extent_and_wrap_side(self):
         from lxml import etree
 
-        p = etree.fromstring('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:jc w:val="right"/></w:pPr></w:p>')
+        p = etree.fromstring(
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:jc w:val="right"/></w:pPr></w:p>'
+        )
         self.assertEqual(word_extract._paragraph_align(p), "right")
 
         anchor = etree.fromstring(
             '<wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
             '<wp:positionH relativeFrom="column"><wp:align>left</wp:align></wp:positionH>'
-            "<wp:wrapSquare wrapText=\"right\"/></wp:anchor>"
+            '<wp:wrapSquare wrapText="right"/></wp:anchor>'
         )
         self.assertEqual(word_extract._wrap_side(anchor), "right")
 

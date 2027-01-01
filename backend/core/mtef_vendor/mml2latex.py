@@ -8,6 +8,7 @@ OLE preview images.
 Normalization helpers are adapted from mathtypejx/converter.py (MIT License,
 https://github.com/a917470154/mathtypejx).
 """
+
 from __future__ import annotations
 
 import re
@@ -17,11 +18,41 @@ from lxml import etree
 MATHML_NS = "http://www.w3.org/1998/Math/MathML"
 _TOKEN_TAGS = {"mglyph", "mi", "mo", "mn", "ms", "mtext"}
 _MATHML_TAGS = {
-    "annotation", "annotation-xml", "maction", "maligngroup", "malignmark",
-    "math", "menclose", "mfenced", "mfrac", "mglyph", "mi", "mlabeledtr",
-    "mmultiscripts", "mn", "mo", "mover", "mpadded", "mphantom", "mprescripts",
-    "mroot", "mrow", "ms", "mspace", "msqrt", "mstyle", "msub", "msubsup",
-    "msup", "mtable", "mtd", "mtext", "mtr", "munder", "munderover", "none",
+    "annotation",
+    "annotation-xml",
+    "maction",
+    "maligngroup",
+    "malignmark",
+    "math",
+    "menclose",
+    "mfenced",
+    "mfrac",
+    "mglyph",
+    "mi",
+    "mlabeledtr",
+    "mmultiscripts",
+    "mn",
+    "mo",
+    "mover",
+    "mpadded",
+    "mphantom",
+    "mprescripts",
+    "mroot",
+    "mrow",
+    "ms",
+    "mspace",
+    "msqrt",
+    "mstyle",
+    "msub",
+    "msubsup",
+    "msup",
+    "mtable",
+    "mtd",
+    "mtext",
+    "mtr",
+    "munder",
+    "munderover",
+    "none",
     "semantics",
 }
 _OPERATOR_CHARS = set("+-−=*/×÷±∓<>≤≥()[]{}|,.;:⋅·^_∈∉≈≠≡∝∞∑∏∫∮√")
@@ -29,19 +60,64 @@ _TOKEN_RE = re.compile(r"\d+(?:\.\d+)|[A-Za-zΑ-Ωα-ω]+|[^\s]")
 _FUNCTION_NAMES = {"sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "lg", "lim", "max", "min"}
 
 MML2TEX_MAP = {
-    "−": "-", "–": "-", "×": r"\times ", "÷": r"\div ", "⋅": r"\cdot ", "·": r"\cdot ",
-    "∗": r"\ast ", "∘": r"\circ ", "∵": r"\because ", "∴": r"\therefore ",
-    "≤": r"\leqslant ", "⩽": r"\leqslant ", "≥": r"\geqslant ", "⩾": r"\geqslant ", "≠": r"\neq ",
-    "≌": r"\cong ", "∽": r"\backsim ", "∼": r"\sim ", "≈": r"\approx ",
-    "⊥": r"\perp ", "∥": r"\parallel ", "∠": r"\angle ", "△": r"\triangle ", "▉": r"\blacksquare ",
-    "⊙": r"\odot ", "∈": r"\in ", "∉": r"\notin ", "⊂": r"\subset ", "⊆": r"\subseteq ",
-    "∪": r"\cup ", "∩": r"\cap ", "∅": r"\varnothing ", "∞": r"\infty ",
-    "±": r"\pm ", "∓": r"\mp ", "∑": r"\sum ", "∏": r"\prod ", "∫": r"\int ", "π": r"\pi ",
-    "α": r"\alpha ", "β": r"\beta ", "γ": r"\gamma ", "δ": r"\delta ", "θ": r"\theta ", "λ": r"\lambda ",
-    "μ": r"\mu ", "φ": r"\varphi ", "ω": r"\omega ", "ρ": r"\rho ", "η": r"\eta ",
-    "°": r"^{\circ}", "′": r"\prime ", "″": r"\prime\prime ",
-    "∶": ":", "…": r"\ldots ", "⋯": r"\cdots ",
-    "{": r"\{", "}": r"\}",
+    "−": "-",
+    "–": "-",
+    "×": r"\times ",
+    "÷": r"\div ",
+    "⋅": r"\cdot ",
+    "·": r"\cdot ",
+    "∗": r"\ast ",
+    "∘": r"\circ ",
+    "∵": r"\because ",
+    "∴": r"\therefore ",
+    "≤": r"\leqslant ",
+    "⩽": r"\leqslant ",
+    "≥": r"\geqslant ",
+    "⩾": r"\geqslant ",
+    "≠": r"\neq ",
+    "≌": r"\cong ",
+    "∽": r"\backsim ",
+    "∼": r"\sim ",
+    "≈": r"\approx ",
+    "⊥": r"\perp ",
+    "∥": r"\parallel ",
+    "∠": r"\angle ",
+    "△": r"\triangle ",
+    "▉": r"\blacksquare ",
+    "⊙": r"\odot ",
+    "∈": r"\in ",
+    "∉": r"\notin ",
+    "⊂": r"\subset ",
+    "⊆": r"\subseteq ",
+    "∪": r"\cup ",
+    "∩": r"\cap ",
+    "∅": r"\varnothing ",
+    "∞": r"\infty ",
+    "±": r"\pm ",
+    "∓": r"\mp ",
+    "∑": r"\sum ",
+    "∏": r"\prod ",
+    "∫": r"\int ",
+    "π": r"\pi ",
+    "α": r"\alpha ",
+    "β": r"\beta ",
+    "γ": r"\gamma ",
+    "δ": r"\delta ",
+    "θ": r"\theta ",
+    "λ": r"\lambda ",
+    "μ": r"\mu ",
+    "φ": r"\varphi ",
+    "ω": r"\omega ",
+    "ρ": r"\rho ",
+    "η": r"\eta ",
+    "°": r"^{\circ}",
+    "′": r"\prime ",
+    "″": r"\prime\prime ",
+    "∶": ":",
+    "…": r"\ldots ",
+    "⋯": r"\cdots ",
+    "{": r"\{",
+    "}": r"\}",
     "、": r"\text{、}",
 }
 for _i, _c in enumerate("①②③④⑤⑥⑦⑧⑨⑩", start=1):
@@ -54,10 +130,20 @@ _CMD_SPACE_RE = re.compile(
     r"|ldots|cdots|prime)\s+(?![A-Za-z])"
 )
 _ACCENTS_OVER = {
-    "‾": r"\overline", "¯": r"\overline", "–": r"\overline", "-": r"\overline",
-    "→": r"\overrightarrow", "⟶": r"\overrightarrow", "⃗": r"\overrightarrow", "←": r"\overleftarrow",
-    "^": r"\hat", "ˆ": r"\hat", "˜": r"\tilde", "~": r"\tilde",
-    "˙": r"\dot", "¨": r"\ddot",
+    "‾": r"\overline",
+    "¯": r"\overline",
+    "–": r"\overline",
+    "-": r"\overline",
+    "→": r"\overrightarrow",
+    "⟶": r"\overrightarrow",
+    "⃗": r"\overrightarrow",
+    "←": r"\overleftarrow",
+    "^": r"\hat",
+    "ˆ": r"\hat",
+    "˜": r"\tilde",
+    "~": r"\tilde",
+    "˙": r"\dot",
+    "¨": r"\ddot",
 }
 _FENCE_L = {"(": "(", "[": "[", "{": r"\{", "|": "|", "⟨": r"\langle"}
 _FENCE_R = {")": ")", "]": "]", "}": r"\}", "|": "|", "⟩": r"\rangle"}
@@ -274,8 +360,10 @@ def to_tex(el) -> str:
             before_ok = first_lt is not None and all(
                 _ltag(kids[j]) == "mo" and (kids[j].text or "").strip() == "{" for j in range(first_lt)
             )
-            after_ok = all(to_tex(kids[j]).strip() in ("", r"\;") for j in range(first_lt + 1, len(kids)))
-            if before_ok and after_ok:
+            after_ok = first_lt is not None and all(
+                to_tex(kids[j]).strip() in ("", r"\;") for j in range(first_lt + 1, len(kids))
+            )
+            if first_lt is not None and before_ok and after_ok:
                 rows = _mtable_rows(mt)
                 return r"\begin{cases} " + r" \\ ".join(rows) + r" \end{cases}"
         parts = [to_tex(c) for c in kids]

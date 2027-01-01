@@ -14,6 +14,7 @@ Local modifications:
   * Direct pure-Python MathML -> LaTeX conversion (no Office MML2OMML.XSL or
     pandoc dependency).
 """
+
 from __future__ import annotations
 
 from functools import lru_cache

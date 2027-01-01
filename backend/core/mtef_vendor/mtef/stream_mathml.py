@@ -9,9 +9,11 @@ Differences from upstream:
   * Caches the compiled lxml XSLT in a ``functools.lru_cache`` instead of parsing
     and compiling ~20 XSL files + font maps on every formula.
 """
+
 from __future__ import annotations
 
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -19,7 +21,17 @@ from lxml import etree
 
 from .stream import ByteStream
 
-_XSLT_DIR = Path(__file__).resolve().parent / "xslt"
+
+def _resolve_xslt_dir() -> Path:
+    frozen = getattr(sys, "_MEIPASS", None)
+    if frozen:
+        bundled = Path(frozen) / "backend" / "core" / "mtef_vendor" / "mtef" / "xslt"
+        if (bundled / "transform.xsl").is_file():
+            return bundled
+    return Path(__file__).resolve().parent / "xslt"
+
+
+_XSLT_DIR = _resolve_xslt_dir()
 MATHML_NS = "http://www.w3.org/1998/Math/MathML"
 
 
@@ -57,9 +69,11 @@ def mtef_stream_to_mathml(mtef_data: bytes) -> str | None:
         try:
             if ver == 5:
                 from .records5 import parse_equation
+
                 eq = parse_equation(stream)
             else:
                 from .records3 import parse_equation_v3
+
                 eq = parse_equation_v3(stream)
         except Exception:
             try:
@@ -67,9 +81,11 @@ def mtef_stream_to_mathml(mtef_data: bytes) -> str | None:
                 _skip_stream_header(stream, 5 if ver == 3 else 3)
                 if ver == 5:
                     from .records3 import parse_equation_v3
+
                     eq = parse_equation_v3(stream)
                 else:
                     from .records5 import parse_equation
+
                     eq = parse_equation(stream)
             except Exception:
                 return None

@@ -61,6 +61,7 @@ def has_multiple_cue(text: str | None) -> bool:
     """题干/说明里出现多选线索（多选、不定项、多项符合…）时为真。"""
     return bool(_MULTIPLE_CUE.search(str(text or "")))
 
+
 # 题干里“可填的位置”的全部真实写法。逐张看过 42 张候选之后补齐的：
 #   * LaTeX 转义的下划线 `\_\_\_\_\_\_`（九上第3题 id=1168，真填空题）
 #   * 空括号 `(  )` / `（　）`，半角空格也算（九上第2题 id=1312）

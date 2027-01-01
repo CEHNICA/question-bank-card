@@ -277,6 +277,7 @@ def _plausible_latex(latex: str) -> bool:
     # class would leak letters ``l,e,f,t,r,i,g,h`` into the class.
     return bool(re.search(r"[A-Za-z0-9\u4e00-\u9fff]|\\[A-Za-z]+", s))
 
+
 def mtef_to_latex(mtef: bytes) -> str | None:
     """Convert raw MTEF stream bytes (version 3 or 5) to LaTeX, or None on failure."""
     if not isinstance(mtef, (bytes, bytearray)) or len(mtef) < 6:
@@ -287,9 +288,9 @@ def mtef_to_latex(mtef: bytes) -> str | None:
         latex = mtef_bytes_to_latex(bytes(mtef))
     except Exception:
         return None
-    if not _plausible_latex(latex):
+    if not latex or not _plausible_latex(latex):
         return None
-    return latex.strip() if latex else None
+    return latex.strip()
 
 
 def _extract_mtef_from_equation_stream(eq_native: bytes) -> bytes | None:
