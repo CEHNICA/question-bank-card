@@ -22,6 +22,7 @@ from .word_omml import OMML_NS, WORD_NS, omml_to_latex
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 DRAWING_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 VML_NS = "urn:schemas-microsoft-com:vml"
 OFFICE_O_NS = "urn:schemas-microsoft-com:office:office"
@@ -1096,6 +1097,50 @@ def _object_display_pt(obj: Any) -> tuple[float, float]:
     return 0.0, 0.0
 
 
+EMU_PER_MM = 36000.0
+PT_TO_MM = 25.4 / 72.0
+
+
+def _extent_mm(container: Any) -> tuple[float, float]:
+    """Read DrawingML ``wp:extent`` display size (EMU) as millimeters; (0, 0) if absent."""
+    extent = container.find(f".//{{{WP_NS}}}extent")
+    if extent is None:
+        return 0.0, 0.0
+    try:
+        w = float(_w_attr(extent, "cx")) / EMU_PER_MM
+        h = float(_w_attr(extent, "cy")) / EMU_PER_MM
+        if w > 0 and h > 0:
+            return round(w, 2), round(h, 2)
+    except ValueError:
+        pass
+    return 0.0, 0.0
+
+
+def _paragraph_align(p_el: Any) -> str:
+    """Map the paragraph's ``w:jc`` alignment to the figure align vocabulary."""
+    jc = p_el.find(f"{{{WORD_NS}}}pPr/{{{WORD_NS}}}jc")
+    if jc is None:
+        return ""
+    val = _w_attr(jc, "val")
+    return {"start": "left", "both": "left", "left": "left", "center": "center", "right": "right", "end": "right"}.get(val, "")
+
+
+def _wrap_side(container: Any) -> str:
+    """Return "left"/"right" when the object is a floating anchor that wraps text, else ""."""
+    anchor = container.find(f".//{{{WP_NS}}}anchor")
+    if anchor is None and str(container.tag).endswith("}anchor"):
+        anchor = container
+    if anchor is None:
+        return ""
+    wraps = ("wrapSquare", "wrapTight", "wrapThrough")
+    if not any(anchor.find(f"{{{WP_NS}}}{w}") is not None for w in wraps):
+        return ""
+    pos_h = anchor.find(f"{{{WP_NS}}}positionH")
+    align_el = pos_h.find(f"{{{WP_NS}}}align") if pos_h is not None else None
+    align_val = (align_el.text or "").strip() if align_el is not None else ""
+    return "right" if align_val == "left" else ("left" if align_val == "right" else "")
+
+
 def _trim_white_margins(png_bytes: bytes, threshold: int = 245, pad: int = 1) -> tuple[bytes, int, int] | None:
     """Crop the uniform white padding around a rendered formula so the PNG is
     only as large as its ink. Returns (png_bytes, width, height) or None."""
@@ -1171,6 +1216,8 @@ class _DocxContentReader:
         # Word 给每个公式对象标的显示尺寸（pt）：archive 路径 -> (宽pt, 高pt)。
         # 没标尺寸的公式图退回默认宽度渲染，不再一律拉成 1600px 巨图。
         self._meta_display: dict[str, tuple[float, float]] = {}
+        # 同段并排配图的同行分组序号（每个含 ≥2 张题图的段落递增一个组）。
+        self._para_group_seq = 0
 
     def _archive_path(self, r_id: str) -> str:
         target = self.rels.get(r_id)
@@ -1440,11 +1487,18 @@ class _DocxContentReader:
 
         # 2. Check embedded raster images (DrawingML a:blip or VML v:imagedata)
         found_raster = False
+        ew, eh = _extent_mm(container)
+        wrap_side = _wrap_side(container)
         for blip in container.findall(f".//{{{DRAWING_A_NS}}}blip"):
             embed_id = blip.get(f"{{{REL_NS}}}embed") or ""
             if embed_id:
                 asset, unreadable_meta = self._media_asset(embed_id)
                 if asset is not None:
+                    if ew > 0:
+                        asset["extent_w_mm"] = ew
+                        asset["extent_h_mm"] = eh
+                    if wrap_side:
+                        asset["source_wrap"] = wrap_side
                     self._append_image(state, asset)
                     found_raster = True
                 elif unreadable_meta:
@@ -1456,6 +1510,11 @@ class _DocxContentReader:
                 if img_rid:
                     asset, unreadable_meta = self._media_asset(img_rid)
                     if asset is not None:
+                        if ew > 0:
+                            asset["extent_w_mm"] = ew
+                            asset["extent_h_mm"] = eh
+                        if wrap_side:
+                            asset["source_wrap"] = wrap_side
                         self._append_image(state, asset)
                         found_raster = True
                     elif unreadable_meta:
@@ -1577,6 +1636,40 @@ class _DocxContentReader:
             elif tag in {"hyperlink", "smartTag", "ins", "sdt", "sdtContent", "customXml", "fldSimple"}:
                 self._walk_inline(child, out_tokens, state)
 
+    def _annotate_paragraph_layout(self, p_el: Any, state: dict[str, Any]) -> None:
+        """Carry the source paragraph's alignment, original width, and same-row
+        grouping onto the paragraph's geometry figures. Formula fallbacks keep
+        their inline treatment and are excluded from align/row-group/width hints."""
+        align = _paragraph_align(p_el)
+
+        def _is_formula(img: dict[str, Any]) -> bool:
+            seq = img.get("formula_seq")
+            return isinstance(seq, int) and not isinstance(seq, bool) and seq > 0
+
+        geometry = [img for img in state["images"] if not _is_formula(img)]
+        row_tag = ""
+        if len(geometry) >= 2:
+            self._para_group_seq += 1
+            row_tag = f"g{self._para_group_seq}"
+
+        for img in state["images"]:
+            if _is_formula(img):
+                continue
+            if align:
+                img["align"] = align
+            w_mm = img.get("extent_w_mm")
+            if not isinstance(w_mm, (int, float)) or isinstance(w_mm, bool) or w_mm <= 0:
+                pt = img.get("display_w_pt")
+                if isinstance(pt, (int, float)) and not isinstance(pt, bool) and pt > 0:
+                    w_mm = pt * PT_TO_MM
+            if isinstance(w_mm, (int, float)) and not isinstance(w_mm, bool) and w_mm > 0:
+                img["width_mm"] = round(min(float(w_mm), 178.0), 1)
+            if row_tag:
+                img["row_group"] = row_tag
+            wrap = img.get("source_wrap")
+            if wrap in ("left", "right"):
+                img["layout"] = wrap
+
     def read_paragraph(self, p_el: Any, *, allow_numbering: bool = True) -> dict[str, Any]:
         state: dict[str, Any] = {
             "images": [],
@@ -1590,10 +1683,12 @@ class _DocxContentReader:
             "page_break": False,
         }
         prefix = self.num.prefix_for_paragraph(p_el) if allow_numbering else ""
+        auto_number = bool(prefix)
         tokens: list[tuple[str, str]] = []
         self._walk_inline(p_el, tokens, state)
         self.sym_warnings.extend(state["sym_warnings"])
         self.omml_warnings.extend(state["omml_warnings"])
+        self._annotate_paragraph_layout(p_el, state)
 
         # Merge adjacent superscript/subscript runs into clean LaTeX
         assembled: list[str] = []
@@ -1631,6 +1726,7 @@ class _DocxContentReader:
             "ole_fallback": state["ole_fallback"],
             "unreadable_meta": state["unreadable_meta"],
             "is_table": False,
+            "auto_number": auto_number,
         }
         if state["images"] and "\n" in block["text"]:
             block["_image_lines"] = list(state["image_lines"])
@@ -2037,7 +2133,11 @@ def _infer_word_question_type(
             return sec_choice
         if re.fullmatch(r"[A-H]{2,8}", clean_ans):
             return "multiple_choice"
-        return qtypes.infer("unknown", stem, options or {"A": "x", "B": "y"})
+        # 选项可能是纯图片（A–D 槽位各挂一张图，选项文本为空）：只要有选项槽位
+        # 就是选择题；题干没有多选线索时按单选处理，避免整道图象题落到 unknown。
+        if qtypes.infer("unknown", stem, options) != "unknown":
+            return qtypes.infer("unknown", stem, options)
+        return "multiple_choice" if qtypes.has_multiple_cue(stem) else "single_choice"
     if sec_word in {"fill_blank", "true_false", "free_response"}:
         return sec_word
     if clean_ans in {"√", "×", "✓", "✗", "对", "错"}:
@@ -2141,7 +2241,7 @@ def find_answer_chapter_split(blocks: list[dict[str, Any]]) -> int | None:
             counts[norm_key] = counts.get(norm_key, 0) + 1
 
     if not candidates:
-        return None
+        return _find_numbered_tag_answer_split(blocks)
 
     for idx, norm_key in candidates:
         # A heading text repeated multiple times (e.g. 【参考答案】 under every question) is inline, not a chapter.
@@ -2175,8 +2275,45 @@ def find_answer_chapter_split(blocks: list[dict[str, Any]]) -> int | None:
                     if later_questions >= 1:
                         continue
         return idx
-    return None
 
+    return _find_numbered_tag_answer_split(blocks)
+
+
+def _find_numbered_tag_answer_split(blocks: list[dict[str, Any]]) -> int | None:
+    """Fallback for question-bank exports whose answer chapter uses【N题答案】tags."""
+    # Fallback: question-bank export answer chapters delimited by【N题答案】tags
+    # instead of a "参考答案" chapter heading (e.g. 03青州卷).
+    tag_seq_re = re.compile(r"^\s*[【\[（(]\s*(\d{1,3})\s*题答案\s*[】\]）)]\s*$")
+    tag_indices: dict[int, int] = {}
+    for i, b in enumerate(blocks):
+        if b.get("is_table"):
+            continue
+        m = tag_seq_re.match(str(b.get("text") or ""))
+        if m:
+            num = int(m.group(1))
+            tag_indices.setdefault(num, i)
+
+    if 1 in tag_indices:
+        first_idx = tag_indices[1]
+        consecutive = 0
+        expected = 1
+        for n in sorted({k for k in tag_indices if tag_indices[k] >= first_idx}, key=lambda x: tag_indices[x]):
+            if n == expected:
+                consecutive += 1
+                expected += 1
+            else:
+                break
+        tail = blocks[first_idx:]
+        if (
+            consecutive >= 5
+            and not any(_block_has_option_pair(b) for b in tail)
+            and first_idx >= 1
+            and not match_question_start(str(blocks[first_idx - 1].get("text") or ""))
+        ):
+            # Return index of the block immediately before【1题答案】so slicing
+            # [split_idx + 1:] starts right at【1题答案】and excludes the repeated header.
+            return first_idx - 1
+    return None
 
 def _next_non_empty_block(blocks: list[dict[str, Any]], start_idx: int) -> dict[str, Any] | None:
     for j in range(start_idx, len(blocks)):
@@ -2252,6 +2389,7 @@ def extract_docx(source: Path) -> dict[str, Any]:
     current_section = ""
     group_idx = 0
     last_plain_num_in_group: int | None = None
+    section_fresh = False
     in_notice = False
     current_q: dict[str, Any] | None = None
 
@@ -2277,6 +2415,8 @@ def extract_docx(source: Path) -> dict[str, Any]:
             in_notice = False
             flush_q()
             current_section = text[:120]
+            last_plain_num_in_group = None
+            section_fresh = True
             continue
 
         allow_rp = current_q is None or current_q.get("style") == "right_paren"
@@ -2286,6 +2426,22 @@ def extract_docx(source: Path) -> dict[str, Any]:
             if block.get("is_table")
             else match_question_start(text, allow_right_paren=allow_rp, allow_paren_num=allow_pn, allow_unnumbered=True)
         )
+        # “注意事项/考生须知”标题之下的编号条目（1．… 2．…）是须知正文，不是题目，
+        # 在进入首个章节标题前一律不计为题卡。
+        if in_notice and q_match is not None:
+            continue
+        # 题干内的枚举说明（如 "1．本次满分…；2．得分情况…"）被当成新题号时，
+        # 题号在同一大题内倒退（≤上一题号）且不在章节标题后，应并入当前题，不另切卡。
+        if (
+            q_match is not None
+            and q_match["is_plain_numeric"]
+            and current_q is not None
+            and last_plain_num_in_group is not None
+            and int(q_match["number"]) <= last_plain_num_in_group
+            and not section_fresh
+            and not block.get("auto_number")
+        ):
+            q_match = None
         if q_match is not None and q_match["is_unnumbered"]:
             # Distinguish unnumbered section banner (e.g. 【变式训练】 followed by 1. / 变式1-1)
             # from an unnumbered single question (e.g. 【变式】已知... or 【变式】\n已知...).
@@ -2317,11 +2473,18 @@ def extract_docx(source: Path) -> dict[str, Any]:
             if in_notice and not raw_questions and not current_section and _INSTRUCTION_RE.search(rest):
                 continue
             in_notice = False
+            # 手写题号与 Word 自动编号混用的卷里，自动编号计数可能与手写题号错位；
+            # 自动编号段若编号不大于上一真题，按上一真题 +1 校正，避免并入上一题或重号。
             if (
                 q_match["is_plain_numeric"]
-                and num == 1
+                and block.get("auto_number")
                 and last_plain_num_in_group is not None
-                and last_plain_num_in_group >= 1
+                and num <= last_plain_num_in_group
+            ):
+                num = last_plain_num_in_group + 1
+            if q_match["is_plain_numeric"] and num == 1 and (
+                (last_plain_num_in_group is not None and last_plain_num_in_group >= 1)
+                or (section_fresh and raw_questions)
             ):
                 # Per-section restarted numbering (e.g., 二、填空题 starts from 1 again)
                 flush_q()
@@ -2331,6 +2494,7 @@ def extract_docx(source: Path) -> dict[str, Any]:
                 flush_q()
             if q_match["is_plain_numeric"]:
                 last_plain_num_in_group = num
+            section_fresh = False
             first_block = {**block, "text": rest}
             current_q = {
                 "group_idx": group_idx,

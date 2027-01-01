@@ -1,0 +1,290 @@
+[
+  {
+    "file": "七年级下学期第二次月考质量监测卷【范围：七年级下册第1章-第5章】（北师大版2024）(解析版）.docx",
+    "truth_count": 20,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 194,
+      "extracted": 22
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "七年级下学期第二次月考质量监测卷【范围：七年级下册第1章-第5章】（北师大版2024）.docx",
+    "truth_count": 20,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 92,
+      "extracted": 22
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "七年级下学期第二次月考质量监测卷【范围：七年级下册第7章-第11章】（人教版2024）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 84,
+      "extracted": 7
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "七年级下学期第二次月考质量监测卷【范围：七年级下册第7章-第11章】（人教版2024）（解析版）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 197,
+      "extracted": 7
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "山东青州市王坟初级中学2025-2026学年初一下学期6月阶段学情自测数学试题.docx",
+    "truth_count": 23,
+    "extracted_count": 23,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 152,
+      "extracted": 15
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "七年级下学期第二次月考质量监测试题【测试范围：七年级下册第7章-第11章】（人教版2024）.docx",
+    "truth_count": 24,
+    "extracted_count": 25,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 98,
+      "extracted": 7
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "七年级下学期第二次月考质量监测试题【测试范围：七年级下册第7章-第11章】（人教版2024）（解析版）.docx",
+    "truth_count": 24,
+    "extracted_count": 25,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 254,
+      "extracted": 7
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东聊城市东昌府区部分校2023—2024学年第二学期第一次巩固练习 七年级数学试题（原卷版）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 70,
+      "extracted": 11
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东聊城市东昌府区部分校2023—2024学年第二学期第一次巩固练习 七年级数学试题（解析版）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 187,
+      "extracted": 11
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东省菏泽市单县湖西学校2025-2026学年七年级下学期6月阶段检测数学试题（原卷版）.docx",
+    "truth_count": 23,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 141,
+      "extracted": 10
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东省菏泽市单县湖西学校2025-2026学年七年级下学期6月阶段检测数学试题（解析版）.docx",
+    "truth_count": 23,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 335,
+      "extracted": 10
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东聊城市东昌府区山东聊城第六中学2026-2027学年八年级上学期数学第三次学情调研（原卷版）.docx",
+    "truth_count": 19,
+    "extracted_count": 19,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 103,
+      "extracted": 10
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东聊城市东昌府区山东聊城第六中学2026-2027学年八年级上学期数学第三次学情调研（解析版）.docx",
+    "truth_count": 19,
+    "extracted_count": 19,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 265,
+      "extracted": 10
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "山东济南市市中区济南育英中学2026-2027学年上学期八年级12月学情自测数学试题.docx",
+    "truth_count": 25,
+    "extracted_count": 25,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 184,
+      "extracted": 20
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东青岛西海岸新区隐珠初级中学2026-2027学年上学期八年级第二次学情自测数学试题（原卷版）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 146,
+      "extracted": 15
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：山东青岛西海岸新区隐珠初级中学2026-2027学年上学期八年级第二次学情自测数学试题（解析版）.docx",
+    "truth_count": 24,
+    "extracted_count": 24,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 378,
+      "extracted": 15
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：江苏无锡市天一实验学校2026~2027学年第一学期12月八年级数学学情调研（原卷版）.docx",
+    "truth_count": 26,
+    "extracted_count": 26,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 146,
+      "extracted": 17
+    },
+    "problems": [],
+    "passed": true
+  },
+  {
+    "file": "精品解析：江苏无锡市天一实验学校2026~2027学年第一学期12月八年级数学学情调研（解析版）.docx",
+    "truth_count": 26,
+    "extracted_count": 26,
+    "missing": [],
+    "duplicate": [],
+    "option_bad": [],
+    "unknown": [],
+    "empty_stem": [],
+    "figures": {
+      "source_media": 411,
+      "extracted": 17
+    },
+    "problems": [],
+    "passed": true
+  }
+]

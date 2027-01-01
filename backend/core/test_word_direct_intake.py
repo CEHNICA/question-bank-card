@@ -12,11 +12,13 @@ from unittest import mock
 
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
+from docx.shared import Mm
 from PIL import Image
 
-from . import library, library_solutions, views, word, word_extract, word_mtef, word_omml
+from . import library, library_solutions, printed_answers, views, word, word_extract, word_mtef, word_omml
 from .models import LibrarySolution, Paper, PublishedQuestion, Question
 
 
@@ -245,6 +247,149 @@ class OmmlAndMtefUnitTests(SimpleTestCase):
         ole = _build_ole2_single_stream("Equation Native", b"\x00" * 30)
         self.assertIsNone(word_mtef.ole_equation_to_latex(ole))
         self.assertIsNone(word_mtef.ole_equation_to_latex(b"not an ole file"))
+
+    def test_mtef_confidence_gate_accepts_standalone_operators_and_degree(self):
+        # Real MathType cases from xueke/学科网 papers: standalone comparison
+        # operators, single-letter variables, t(h) and a lone degree symbol.
+        for good in (">", "<", "=", "t", "l", "t(h)", r"^{\circ}"):
+            with self.subTest(good=good):
+                self.assertTrue(word_mtef._plausible_latex(good), good)
+        for bad in (r"\left(\right)", "^{3}", "_2"):
+            with self.subTest(bad=bad):
+                self.assertFalse(word_mtef._plausible_latex(bad), bad)
+
+
+class WordFigureLayoutExtractTests(SimpleTestCase):
+    def _save(self, doc: Document, name: str) -> Path:
+        path = Path(tempfile.gettempdir()) / name
+        doc.save(path)
+        return path
+
+    def test_centered_picture_carries_align_and_source_width_mm(self):
+        doc = Document()
+        p = doc.add_paragraph("1. 如图所示，求图形面积。")
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.add_run().add_picture(io.BytesIO(_png_bytes()), width=Mm(40), height=Mm(30))
+        res = word_extract.extract_docx(self._save(doc, "layout-center.docx"))
+        self.assertEqual(len(res["questions"]), 1)
+        fig = res["questions"][0]["figures"][0]
+        self.assertEqual(fig["align"], "center")
+        self.assertAlmostEqual(fig["width_mm"], 40.0, delta=0.2)
+        self.assertNotIn("row_group", fig)
+
+    def test_two_pictures_same_paragraph_share_row_group(self):
+        doc = Document()
+        p = doc.add_paragraph("1. 如图，甲、乙两个示意图。")
+        run = p.add_run()
+        run.add_picture(io.BytesIO(_png_bytes()), width=Mm(25), height=Mm(20))
+        run.add_picture(io.BytesIO(_png_bytes()), width=Mm(25), height=Mm(20))
+        res = word_extract.extract_docx(self._save(doc, "layout-rowgroup.docx"))
+        figs = res["questions"][0]["figures"]
+        self.assertEqual(len(figs), 2)
+        self.assertTrue(figs[0]["row_group"])
+        self.assertEqual(figs[0]["row_group"], figs[1]["row_group"])
+        for fig in figs:
+            self.assertAlmostEqual(fig["width_mm"], 25.0, delta=0.2)
+
+    def test_default_left_paragraph_does_not_force_center_align(self):
+        doc = Document()
+        p = doc.add_paragraph("1. 如图所示。")
+        p.add_run().add_picture(io.BytesIO(_png_bytes()), width=Mm(30), height=Mm(22))
+        res = word_extract.extract_docx(self._save(doc, "layout-left.docx"))
+        fig = res["questions"][0]["figures"][0]
+        self.assertNotIn("align", fig)
+        self.assertAlmostEqual(fig["width_mm"], 30.0, delta=0.2)
+
+    def test_helpers_map_align_extent_and_wrap_side(self):
+        from lxml import etree
+
+        p = etree.fromstring('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:jc w:val="right"/></w:pPr></w:p>')
+        self.assertEqual(word_extract._paragraph_align(p), "right")
+
+        anchor = etree.fromstring(
+            '<wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+            '<wp:positionH relativeFrom="column"><wp:align>left</wp:align></wp:positionH>'
+            "<wp:wrapSquare wrapText=\"right\"/></wp:anchor>"
+        )
+        self.assertEqual(word_extract._wrap_side(anchor), "right")
+
+        inline = etree.fromstring(
+            '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+            '<wp:extent cx="1440000" cy="1080000"/></wp:inline>'
+        )
+        w_mm, h_mm = word_extract._extent_mm(inline)
+        self.assertAlmostEqual(w_mm, 40.0, delta=0.01)
+        self.assertAlmostEqual(h_mm, 30.0, delta=0.01)
+
+
+class WordSegmentationTests(SimpleTestCase):
+    def _save(self, doc: Document, name: str) -> Path:
+        path = Path(tempfile.gettempdir()) / name
+        doc.save(path)
+        return path
+
+    def test_notice_numbered_items_not_treated_as_questions(self):
+        doc = Document()
+        doc.add_paragraph("注意事项：")
+        doc.add_paragraph("1．共6页，满分120分，时长120分钟．")
+        doc.add_paragraph("2．答题前将密封线内的项目填写清楚．")
+        doc.add_paragraph("一、选择题（每小题3分）")
+        doc.add_paragraph("1. 下列图形中是轴对称图形的是（  ）")
+        doc.add_paragraph("A. 甲  B. 乙  C. 丙  D. 丁")
+        res = word_extract.extract_docx(self._save(doc, "seg-notice.docx"))
+        self.assertEqual([q["number"] for q in res["questions"]], [1])
+        self.assertNotIn("密封线", res["questions"][0]["stem"])
+
+    def test_stem_enumeration_items_merge_into_current_question(self):
+        doc = Document()
+        doc.add_paragraph("三、解答题")
+        doc.add_paragraph("17．某社团计划开展竞赛活动。")
+        doc.add_paragraph("1．本次竞赛满分为10分；")
+        doc.add_paragraph("2．得分情况只有7分、8分、9分、10分。")
+        doc.add_paragraph("（1）求甲组的平均分。")
+        res = word_extract.extract_docx(self._save(doc, "seg-enumeration.docx"))
+        self.assertEqual([q["number"] for q in res["questions"]], [17])
+        stem = res["questions"][0]["stem"]
+        self.assertIn("本次竞赛满分为10分", stem)
+        self.assertIn("得分情况只有7分", stem)
+
+    def test_image_only_options_infer_choice_type(self):
+        # 选项是纯图片（A–D 槽位各挂一图、选项文本为空），仍应判为选择题；
+        # 题干没有多选线索时按单选处理。
+        figures = [{"slot": letter} for letter in "ABCD"]
+        single = word_extract._infer_word_question_type(
+            "一、选择题", None, "下列图象中不能表示 y 是函数的是（  ）", {}, figures, ""
+        )
+        self.assertEqual(single, "single_choice")
+        multiple = word_extract._infer_word_question_type(
+            "一、选择题", None, "下列结论中，有多项符合要求的是（  ）", {}, figures, ""
+        )
+        self.assertEqual(multiple, "multiple_choice")
+
+    def test_bracketed_numbered_answer_tags_split_chapter_and_bind_answers(self):
+        # Question-bank export (e.g. 学科网 青州卷) repeats paper header before an
+        # answer tail delimited by【N题答案】, where solution steps use 1．/2．numbers.
+        doc = Document()
+        doc.add_paragraph("一、选择题")
+        for i in range(1, 6):
+            doc.add_paragraph(f"{i}. 题目{i}题干")
+            doc.add_paragraph("A. 甲  B. 乙  C. 丙  D. 丁")
+        # repeated header block just before answer tags must not cut Q5
+        doc.add_paragraph("注意事项：")
+        doc.add_paragraph("一、选择题")
+        for i in range(1, 6):
+            doc.add_paragraph(f"【{i}题答案】")
+            doc.add_paragraph(f"【答案】{'ABCAB'[i - 1]}")
+            if i == 5:
+                doc.add_paragraph("【解析】解：第一步推导；")
+                doc.add_paragraph("2．第二步得出结论；")
+        res = word_extract.extract_docx(self._save(doc, "seg-tag-answers.docx"))
+        self.assertEqual([q["number"] for q in res["questions"]], [1, 2, 3, 4, 5])
+        self.assertEqual([q.get("answer") for q in res["questions"]], list("ABCAB"))
+        q5 = res["questions"][-1]
+        self.assertIn("第一步推导", str(q5.get("analysis") or ""))
+        self.assertIn("2．第二步得出结论", str(q5.get("analysis") or ""))
+        self.assertNotIn("【5题答案】", str(q5.get("stem") or ""))
 
 
 class WordFormulaDisplaySizeTests(SimpleTestCase):
@@ -501,6 +646,10 @@ class WordDirectIntakeTests(TestCase):
         # Q2: stem figure bound losslessly, chapter answer C & analysis attached
         self.assertEqual(len(q2.figures), 1)
         self.assertEqual(q2.figures[0]["slot"], "stem")
+        # 原卷显示宽度随图入库（来自 docx extent），不再退回默认巨图。
+        self.assertIn("width_mm", q2.figures[0])
+        self.assertGreater(q2.figures[0]["width_mm"], 20.0)
+        self.assertNotIn("align", q2.figures[0])
         self.assertEqual(q2.answer, "C")
         self.assertIn("几何关系", q2.analysis)
         self.assertEqual(q2.state, Question.State.GREEN, q2.flags)
@@ -658,6 +807,11 @@ class WordDirectIntakeTests(TestCase):
         self.assertEqual(fig.get("formula_seq"), 1)
         self.assertEqual(fig.get("display_w_pt"), 103.85)
         self.assertEqual(fig.get("display_h_pt"), 8.4)
+        # 旧公式降级图是行内公式，不带题图的对齐 / 原宽 / 同行分组版式。
+        self.assertNotIn("align", fig)
+        self.assertNotIn("width_mm", fig)
+        self.assertNotIn("row_group", fig)
+        self.assertNotIn("layout", fig)
 
     def test_legacy_doc_upload_converts_via_com_or_reports_actionable_message(self):
         real_docx = self.folder / "template.docx"
@@ -1042,3 +1196,46 @@ class WordDirectIntakeTests(TestCase):
         res = word_extract.extract_docx(patched)
         self.assertEqual([q["label"] for q in res["questions"]], ["例1", "变式1-1", "变式1-2"])
         self.assertEqual([q["number"] for q in res["questions"]], [1, 2, 3])
+
+    def test_mixed_handwritten_and_auto_numbering_recovers_missing_question(self):
+        # 手写题号与 Word 自动编号混用：自动编号计数与手写题号错位，自动编号段
+        # 不应被"题号倒退并入"保护吞掉；新开题时按上一真题 +1 校正。
+        base = self.folder / "mix_num_base.docx"
+        doc = Document()
+        doc.add_paragraph("三、填空题")
+        doc.add_paragraph("12．已知，求的值为______。")
+        doc.add_paragraph("如图是手推车的平面示意图，求角度。")
+        doc.add_paragraph("14．在三角形中，于点E，求度数。")
+        doc.add_paragraph("如图，在三角形中，垂足为D，求最小值。")
+        doc.add_paragraph("16．如图，C为线段上一动点。")
+        doc.save(base)
+
+        numbering_xml = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b'<w:abstractNum w:abstractNumId="1">'
+            b'<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+            b'<w:lvlText w:val="%1"/><w:suff w:val="space"/></w:lvl>'
+            b"</w:abstractNum>"
+            b'<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+            b"</w:numbering>"
+        )
+
+        patched = self.folder / "mix_num.docx"
+        with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(patched, "w") as zout:
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                if item.filename == "word/document.xml":
+                    xml_str = raw.decode("utf-8")
+                    parts = xml_str.split("<w:p>")
+                    # parts[3]、parts[5] 为自动编号段（其余为手写题号段）
+                    parts[3] = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>' + parts[3]
+                    parts[5] = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>' + parts[5]
+                    raw = "<w:p>".join(parts).encode("utf-8")
+                elif item.filename == "word/numbering.xml":
+                    continue
+                zout.writestr(item, raw)
+            zout.writestr("word/numbering.xml", numbering_xml)
+
+        res = word_extract.extract_docx(patched)
+        self.assertEqual([q["number"] for q in res["questions"]], [12, 13, 14, 15, 16])

@@ -73,3 +73,6 @@ promo_video/
 # 本地并行开发 worktree（不进仓库与发布源码包）
 .worktrees/
 
+# 真实卷对照页本地产物（PDF/PNG/HTML，仅留 manifest/results/score JSON）
+testsets/intake/real_docx/visual/
+

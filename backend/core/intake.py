@@ -362,6 +362,12 @@ def _prepare_word_direct(paper: Paper) -> Paper:
                     raw_pt = raw_fig.get(pt_key)
                     if isinstance(raw_pt, (int, float)) and not isinstance(raw_pt, bool) and raw_pt > 0:
                         fig_entry[pt_key] = round(float(raw_pt), 2)
+                # 原卷版式元数据（对齐 / 原宽 mm / 同行分组 / 环绕方向）随图入库，
+                # 导出时按原卷版面还原，不再默认堆到题后或绕到文字右侧。
+                for layout_key in ("align", "width_mm", "row_group", "layout"):
+                    raw_val = raw_fig.get(layout_key)
+                    if raw_val is not None and raw_val != "":
+                        fig_entry[layout_key] = raw_val
                 saved_figs.append(fig_entry)
 
             sol_fig_specs: list[dict] = []

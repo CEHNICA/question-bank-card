@@ -64,6 +64,8 @@ SECTION_HEADING_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.．]|第[一二三四五六七八九十]+[部分大题]|[ⅠⅡⅢⅣ]+\s*[、.．])\s*(.+)$"
 )
 ANSWER_ITEM_START_RE = re.compile(r"^\s*[*※▲]?\s*(\d{1,3})\s*[.．、:：]\s*(.*)$", re.S)
+# 题库导出的卷末答案区常用【N题答案】标记分隔每题答案（后面跟【答案】…或解题过程）。
+NUMBERED_ANSWER_TAG_RE = re.compile(r"^\s*[【\[（(]\s*(\d{1,3})\s*题答案\s*[】\]）)]\s*(.*)$", re.S)
 COMPACT_RANGE_RE = re.compile(r"(\d{1,3})\s*[-~～—–至]\s*(\d{1,3})\s*[:：]?\s*([A-Ha-h][A-Ha-h\s,，、;；]*)")
 COMPACT_PAIR_RE = re.compile(
     r"(?<![\dA-Za-z])(\d{1,3})\s*[.．、:：)）]\s*([A-Ha-h]{1,6}|[√×✓✗对错TFtf])(?=\s|[;；,，、]|$|\d)"
@@ -323,6 +325,10 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     section_idx = 0
     section_name = ""
     current: dict[str, Any] | None = None
+    tag_block_count = sum(
+        1 for b in blocks if NUMBERED_ANSWER_TAG_RE.match(str(b.get("text") or "").strip())
+    )
+    uses_tag_sections = tag_block_count >= 3
 
     def flush_current() -> None:
         nonlocal current
@@ -370,6 +376,31 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
         if not text and not imgs:
             continue
+
+        tag_match = NUMBERED_ANSWER_TAG_RE.match(text)
+        if tag_match is not None and tag_block_count >= 3:
+            flush_current()
+            num = int(tag_match.group(1))
+            rest = tag_match.group(2).strip()
+            current = {
+                "section_idx": section_idx,
+                "section": section_name,
+                "number": num,
+                "label": str(num),
+                "label_key": f"num:{num}",
+                "alias_key": f"num:{num}",
+                "lines": [rest] if rest else [],
+                "images": list(imgs),
+            }
+            continue
+
+        if uses_tag_sections and current is not None and tag_match is None and not word_extract.is_section_heading(text):
+            # Inside a【N题答案】-delimited section, numbered steps (2．…) belong to
+            # the current answer's solution, never start a new answer entry.
+            current["lines"].append(text)
+            current["images"].extend(imgs)
+            continue
+
         item_match_legacy = ANSWER_ITEM_START_RE.match(text)
         item_match_rich = word_extract.match_question_start(text, allow_right_paren=True, allow_unnumbered=False)
         unnumbered_banner = (
