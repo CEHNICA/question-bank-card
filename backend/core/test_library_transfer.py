@@ -1003,6 +1003,94 @@ class CommunityPackTests(TransferFixture):
         paper = Paper.objects.get()
         self.assertTrue((self.data / str(paper.pk) / "figures" / self.figure_name).is_file())
 
+    def test_community_pack_round_trips_custom_book_folder_tree(self):
+        pub = self._community_publish()
+        paper_id = str(self.paper.pk)
+        folders = [
+            {
+                "id": "uf_1_root",
+                "name": "第一章 集合与常用逻辑用语",
+                "parentId": f"book:{paper_id}",
+                "questionIds": [],
+                "createdAt": 1798872182749,
+                "sortOrder": 0,
+            },
+            {
+                "id": "uf_2_section",
+                "name": "1.1 集合的概念",
+                "parentId": "uf_1_root",
+                "questionIds": [],
+                "createdAt": 1798872182750,
+                "sortOrder": 0,
+            },
+            {
+                "id": "uf_3_lesson",
+                "name": "第1课时 集合的含义",
+                "parentId": "uf_2_section",
+                "questionIds": [str(pub.pk)],
+                "createdAt": 1798872182751,
+                "sortOrder": 0,
+            },
+        ]
+        (self.data / "library-folders.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "revision": 1,
+                    "updated_at": "2027-01-02T08:00:00+00:00",
+                    "user_folders": folders,
+                    "doc_overrides": {},
+                    "doc_placements": {},
+                    "custom_tree_docs": [paper_id],
+                    "smart_folders": [],
+                    "sort_modes": {},
+                    "paper_sort_mode": "time_desc",
+                    "history": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        bundle = Path(self._export()["file"])
+        with zipfile.ZipFile(bundle) as archive:
+            self.assertIn(library_transfer.FOLDER_TREE_NAME, archive.namelist())
+            tree = json.loads(archive.read(library_transfer.FOLDER_TREE_NAME).decode("utf-8"))
+        self.assertEqual(len(tree["user_folders"]), 3)
+        self.assertEqual(tree["custom_tree_docs"], [paper_id])
+
+        # 模拟另一台电脑：清空题库与目录，只剩题包。
+        LibraryTagAssignment.objects.all().delete()
+        LibraryTag.objects.all().delete()
+        PublishedQuestion.objects.all().delete()
+        Question.all_objects.all().delete()
+        Block.objects.all().delete()
+        Paper.objects.all().delete()
+        (self.data / "library-folders.json").unlink()
+        shutil.rmtree(self.data / paper_id, ignore_errors=True)
+
+        merged = library_transfer.merge_bundle(bundle)
+        self.assertEqual(merged["report"].get("恢复自定义目录"), 3)
+        new_paper = Paper.objects.get()
+        new_pub = PublishedQuestion.objects.get()
+        state = json.loads((self.data / "library-folders.json").read_text(encoding="utf-8"))
+        restored = {item["name"]: item for item in state["user_folders"]}
+        self.assertEqual(set(restored), {"第一章 集合与常用逻辑用语", "1.1 集合的概念", "第1课时 集合的含义"})
+        root = restored["第一章 集合与常用逻辑用语"]
+        section = restored["1.1 集合的概念"]
+        lesson = restored["第1课时 集合的含义"]
+        self.assertEqual(root["parentId"], f"book:{new_paper.pk}")
+        self.assertEqual(section["parentId"], root["id"])
+        self.assertEqual(lesson["parentId"], section["id"])
+        self.assertEqual(lesson["questionIds"], [str(new_pub.pk)])
+        self.assertEqual(state["custom_tree_docs"], [str(new_paper.pk)])
+        self.assertNotEqual(root["id"], "uf_1_root")
+
+        # 同一台电脑再合一次：本机已有目录树，不重复创建。
+        merged_again = library_transfer.merge_bundle(bundle)
+        self.assertIsNone(merged_again["report"].get("恢复自定义目录"))
+        state_again = json.loads((self.data / "library-folders.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(state_again["user_folders"]), 3)
+
     def test_community_field_choices_and_personal_backup(self):
         pub = self._community_publish()
         links = [{"url": "https://example.invalid/video", "t": 270, "t_end": 300}]

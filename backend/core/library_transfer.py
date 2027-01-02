@@ -53,6 +53,7 @@ from django.utils import timezone
 BUNDLE_FORMAT = 1
 MANIFEST_NAME = "题有据备份.json"
 COMMUNITY_PREVIEW_NAME = "community-preview.json"
+FOLDER_TREE_NAME = "library-folders.json"
 COMMUNITY_COVER_STEM = "community-cover"
 COMMUNITY_PREVIEW_FORMAT = 1
 COMMUNITY_PREVIEW_QUESTIONS = 3
@@ -1565,6 +1566,7 @@ def _export_bundle(
     explicit_max_pack_bytes = community.get("max_pack_bytes") if community else None
     preview: dict | None = None
     onenote_meta = {"attached": 0, "skipped": 0, "preview_data_uri": None, "files": []}
+    folder_tree: dict | None = None
     try:
         _check_cancelled()
         _emit("snapshot", 0, 1, "正在生成题库快照…")
@@ -1606,6 +1608,15 @@ def _export_bundle(
                 files_iter = _bundle_files(
                     data_root(), allowed_papers=allowed_papers, allowed_publications=allowed_publications
                 )
+                if community is not None and selected_folders is None and keep_publication_hexes is None:
+                    from . import library_folders
+
+                    tree = library_folders.export_community_tree(
+                        [str(paper.pk) for paper in selected_papers],
+                        allowed_publications,
+                    )
+                    if tree.get("user_folders"):
+                        folder_tree = tree
             _check_cancelled()
             original_names: set[str] = set()
             if community is not None:
@@ -1686,6 +1697,8 @@ def _export_bundle(
             with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
                 archive.write(snapshot, DATABASE_NAME)
+                if folder_tree is not None:
+                    archive.writestr(FOLDER_TREE_NAME, json.dumps(folder_tree, ensure_ascii=False, indent=2))
                 for path in files_list:
                     _check_cancelled()
                     relative = path.relative_to(data_root())
@@ -1961,6 +1974,7 @@ class _Merge:
         try:
             self._merge_tags()
             self._merge_papers()
+            self._merge_folder_tree()
             self._merge_question_relations()
             # 文件最后还原：这时候"对方编号 → 本机编号"的对照才全了，
             # 卷子换了新编号、入库快照换了新编号，图片才知道该放哪。
@@ -2014,6 +2028,29 @@ class _Merge:
         if not self.dry_run:
             QuestionRelation.objects.bulk_create(additions)
             self.added["question_relations"].extend(item.id.hex for item in additions)
+
+    def _merge_folder_tree(self) -> None:
+        """恢复社区题包附带的书本自定义目录树（章 -> 节 -> 课时）。"""
+        if FOLDER_TREE_NAME not in self._names:
+            return
+        try:
+            raw = self.archive.read(FOLDER_TREE_NAME)
+            tree = json.loads(raw.decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if not isinstance(tree, dict) or not tree.get("user_folders"):
+            return
+        from . import library_folders
+
+        result = library_folders.merge_community_tree(
+            tree,
+            self.paper_map,
+            self.publication_map,
+            dry_run=self.dry_run,
+        )
+        if result.get("folders_added"):
+            self.report["恢复自定义目录"] = result["folders_added"]
+            self.folder_tree_result = result
 
     def _merge_tags(self) -> None:
         group_map = self.tag_group_map
