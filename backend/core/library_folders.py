@@ -2519,7 +2519,7 @@ def publication_folder_paths(pub_id: str, document_id: str = "") -> list[str]:
             except (ValueError, AttributeError):
                 continue
         if valid_uuids:
-            for paper in Paper.objects.filter(pk__in=valid_uuids).only("id", "filename", "title"):
+            for paper in Paper.objects.filter(pk__in=valid_uuids).only("id", "filename", "task_name"):
                 paper_names[str(paper.pk)] = paper.display_name
 
     def _build_path(start_ref: str) -> str:
