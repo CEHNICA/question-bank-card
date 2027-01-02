@@ -1432,6 +1432,7 @@
           label: item.name,
           icon: '🔖',
           count: countQuestionsForFilterSpec(item.filter),
+          ruleSummary: typeof summarizeSmartFolderFilter === 'function' ? summarizeSmartFolderFilter(item.filter) : '',
           createdAtMs,
           createdLabel: formatFolderCreatedLabel(createdAtMs),
           sortOrder: Number.isFinite(sortRaw) ? sortRaw : undefined,

@@ -6,6 +6,7 @@
   <title>试题篮 A4 预览</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/library.css">
+  <link rel="stylesheet" href="/qb-figure-wysiwyg.css">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <style>
     /* 这个页面活在 iframe 里，专门给「试题篮 → A4 预览」用。
@@ -102,6 +103,11 @@
       font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
     }
     html.embedded .exam-page:has(.print-question-tools[open]) { z-index: 3; }
+    .exam-page-frame:has(.qb-fig-selected),
+    .exam-page:has(.qb-fig-selected) { z-index: 4; }
+    .exam-page .qb-fig-handle { width: 12px; height: 12px; }
+    .exam-page .qb-fig-hover-pill,
+    .exam-page .qb-fig-size-badge { font-size: 12px; }
     html.embedded .print-question-tools > summary {
       display: inline-flex;
       align-items: center;
@@ -326,6 +332,7 @@
   <script src="/exam-layout.js"></script>
   <script src="/exam-export.js"></script>
   <script src="/library-solutions.js"></script>
+  <script src="/qb-figure-wysiwyg.js"></script>
   <script src="/eagle-print-preview.js"></script>
 </body>
 </html>

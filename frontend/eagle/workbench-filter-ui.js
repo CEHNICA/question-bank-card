@@ -245,7 +245,68 @@
       }
     }
 
+    /**
+     * 获取当前激活的自定义智能文件夹内置筛选条件。
+     * 用于去重渲染顶栏芯片与筛选徽标，避免把智能文件夹自身条件重复算作额外筛选。
+     */
+    function getActiveCustomSmartFilter() {
+      if (typeof folderTreeState === 'undefined' || !folderTreeState) return null;
+      const activeId = String(folderTreeState.activeId || '');
+      if (!activeId.startsWith('custom:')) return null;
+      if (typeof filterState !== 'undefined' && filterState && filterState.folderType && filterState.folderType !== 'custom') {
+        return null;
+      }
+      if (typeof readCustomSmartFolders !== 'function') return null;
+      const customId = activeId.slice('custom:'.length);
+      const found = readCustomSmartFolders().find(x => x && String(x.id) === customId);
+      return (found && found.filter && typeof found.filter === 'object') ? found.filter : null;
+    }
+
+    function countExtraCustomSmartFilters(customBase) {
+      const base = customBase || null;
+      const toSet = (arr) => new Set((Array.isArray(arr) ? arr : []).map(String));
+      const baseSelTags = base ? toSet(base.selectedTagIds) : null;
+      const baseExclTags = base ? toSet(base.excludedTagIds) : null;
+      const baseTypes = base ? toSet(base.questionTypes) : null;
+      const baseStars = base ? toSet(base.difficultyStars) : null;
+      const tagCount = (filterState.selectedTagIds || []).filter(id => !baseSelTags || !baseSelTags.has(String(id))).length;
+      const exclTagCount = (filterState.excludedTagIds || []).filter(id => !baseExclTags || !baseExclTags.has(String(id))).length;
+      const tagAgeCount = filterState.tagAgePreset && (!base || filterState.tagAgePreset !== (base.tagAgePreset || '')) ? 1 : 0;
+      const typeCount = (filterState.questionTypes || []).filter(t => !baseTypes || !baseTypes.has(String(t))).length;
+      const exactStarCount = (filterState.difficultyStars || []).filter(s => !baseStars || !baseStars.has(String(s))).length;
+      const minStarCount = filterState.difficultyMinStar && (!base || Number(filterState.difficultyMinStar) !== Number(base.difficultyMinStar || 0)) ? 1 : 0;
+      const statusCount = (
+        (filterState.hasAnswer && (!base || !base.hasAnswer) ? 1 : 0) +
+        (filterState.missingAnswer && (!base || !base.missingAnswer) ? 1 : 0) +
+        (filterState.hasAnalysis && (!base || !base.hasAnalysis) ? 1 : 0) +
+        (filterState.missingAnalysis && (!base || !base.missingAnalysis) ? 1 : 0) +
+        (filterState.hasOneNote && (!base || !base.hasOneNote) ? 1 : 0) +
+        (filterState.bodyMode && (!base || filterState.bodyMode !== (base.bodyMode || '')) ? 1 : 0)
+      );
+      const dateSame = Boolean(
+        base &&
+        (filterState.datePreset || '') === (base.datePreset || '') &&
+        (filterState.dateFrom || '') === (base.dateFrom || '') &&
+        (filterState.dateTo || '') === (base.dateTo || '')
+      );
+      const dateCount = filterState.datePreset && !dateSame ? 1 : 0;
+      const usageCount = filterState.excludeUsedMode && (!base || filterState.excludeUsedMode !== (base.excludeUsedMode || '')) ? 1 : 0;
+      return {
+        tag: tagCount + exclTagCount + tagAgeCount,
+        type: typeCount,
+        star: exactStarCount + minStarCount,
+        status: statusCount,
+        date: dateCount,
+        usage: usageCount,
+        total: tagCount + exclTagCount + tagAgeCount + typeCount + exactStarCount + minStarCount + statusCount + dateCount + usageCount
+      };
+    }
+
     function countContentFilters() {
+      const customBase = typeof getActiveCustomSmartFilter === 'function' ? getActiveCustomSmartFilter() : null;
+      if (customBase && typeof countExtraCustomSmartFilters === 'function') {
+        return countExtraCustomSmartFilters(customBase).total;
+      }
       return (
         (filterState.selectedTagIds || []).length +
         (filterState.excludedTagIds || []).length +
@@ -254,7 +315,9 @@
         (filterState.difficultyStars || []).length +
         (filterState.difficultyMinStar ? 1 : 0) +
         (filterState.hasAnswer ? 1 : 0) +
+        (filterState.missingAnswer ? 1 : 0) +
         (filterState.hasAnalysis ? 1 : 0) +
+        (filterState.missingAnalysis ? 1 : 0) +
         (filterState.hasOneNote ? 1 : 0) +
         (filterState.bodyMode ? 1 : 0) +
         (filterState.datePreset ? 1 : 0) +
@@ -275,10 +338,22 @@
           el.textContent = '';
         }
       };
+      const customBase = typeof getActiveCustomSmartFilter === 'function' ? getActiveCustomSmartFilter() : null;
+      if (customBase && typeof countExtraCustomSmartFilters === 'function') {
+        const extraBadges = countExtraCustomSmartFilters(customBase);
+        setBadge('pillBadgeTag', extraBadges.tag, 'bg-emerald-500');
+        setBadge('pillBadgeType', extraBadges.type, 'bg-sky-500');
+        setBadge('pillBadgeStar', extraBadges.star, 'bg-amber-500');
+        setBadge('pillBadgeStatus', extraBadges.status, 'bg-teal-500');
+        setBadge('pillBadgeDate', extraBadges.date, 'bg-violet-500');
+        setBadge('pillBadgeUsage', extraBadges.usage, 'bg-amber-500');
+        setBadge('filterPanelBadge', extraBadges.total, 'bg-emerald-500');
+        return;
+      }
       setBadge('pillBadgeTag', filterState.selectedTagIds.length + filterState.excludedTagIds.length + (filterState.tagAgePreset ? 1 : 0), 'bg-emerald-500');
       setBadge('pillBadgeType', filterState.questionTypes.length, 'bg-sky-500');
       setBadge('pillBadgeStar', filterState.difficultyStars.length + (filterState.difficultyMinStar ? 1 : 0), 'bg-amber-500');
-      setBadge('pillBadgeStatus', (filterState.hasAnswer ? 1 : 0) + (filterState.hasAnalysis ? 1 : 0) + (filterState.hasOneNote ? 1 : 0) + (filterState.bodyMode ? 1 : 0), 'bg-teal-500');
+      setBadge('pillBadgeStatus', (filterState.hasAnswer ? 1 : 0) + (filterState.missingAnswer ? 1 : 0) + (filterState.hasAnalysis ? 1 : 0) + (filterState.missingAnalysis ? 1 : 0) + (filterState.hasOneNote ? 1 : 0) + (filterState.bodyMode ? 1 : 0), 'bg-teal-500');
       setBadge('pillBadgeDate', filterState.datePreset ? 1 : 0, 'bg-violet-500');
       setBadge('pillBadgeUsage', filterState.excludeUsedMode ? 1 : 0, 'bg-amber-500');
       setBadge('filterPanelBadge', countContentFilters(), 'bg-emerald-500');
@@ -319,6 +394,7 @@
 
     function clearActiveFolderScope() {
       const folderNode = folderNodeRegistry.get(folderTreeState.activeId);
+      const wasCustomSmart = filterState.folderType === 'custom' || String(folderTreeState.activeId || '').startsWith('custom:');
       const covers = folderCoversPaperChip(folderNode);
       folderTreeState.activeId = 'all';
       filterState.folderType = 'all';
@@ -326,9 +402,37 @@
       filterState.folderPaperIds = [];
       filterState.folderTagIds = [];
       filterState.folderSections = [];
-      if (covers) {
+      if (covers || wasCustomSmart) {
         filterState.paperId = '';
         filterState.paperName = '';
+      }
+      if (wasCustomSmart) {
+        filterState.smartFilter = '';
+        filterState.recentWindow = '';
+        filterState.recentOnlyOneNote = false;
+        if (typeof clearCustomSmartFolderCriteria === 'function') {
+          clearCustomSmartFolderCriteria();
+        } else {
+          filterState.selectedTagIds = [];
+          filterState.excludedTagIds = [];
+          filterState.tagLogic = 'and';
+          filterState.tagAgePreset = '';
+          filterState.questionTypes = [];
+          filterState.difficultyStars = [];
+          filterState.difficultyMinStar = null;
+          filterState.hasAnswer = false;
+          filterState.missingAnswer = false;
+          filterState.hasAnalysis = false;
+          filterState.missingAnalysis = false;
+          filterState.hasOneNote = false;
+          filterState.bodyMode = '';
+          filterState.chapter = '';
+          filterState.datePreset = '';
+          filterState.dateFrom = '';
+          filterState.dateTo = '';
+          filterState.excludeUsedMode = '';
+          filterState.keyword = '';
+        }
       }
       if (typeof renderFolderTree === 'function') renderFolderTree();
       applyFilters();
@@ -361,7 +465,9 @@
         filterState.difficultyStars.length > 0 ||
         Boolean(filterState.difficultyMinStar) ||
         filterState.hasAnswer ||
+        filterState.missingAnswer ||
         filterState.hasAnalysis ||
+        filterState.missingAnalysis ||
         filterState.hasOneNote ||
         Boolean(filterState.bodyMode) ||
         Boolean(filterState.datePreset) ||
@@ -401,7 +507,19 @@
       let html = '';
 
       const folderNode = folderNodeRegistry.get(folderTreeState.activeId);
-      const paperCoveredByFolder = folderCoversPaperChip(folderNode);
+      const customBase = (folderNode && folderNode.type === 'custom')
+        ? ((typeof getActiveCustomSmartFilter === 'function' ? getActiveCustomSmartFilter() : null)
+          || (typeof readCustomSmartFolders === 'function'
+            ? (readCustomSmartFolders().find(x => x && String(x.id) === String(folderNode.customId || String(folderTreeState.activeId || '').slice(7)))?.filter || null)
+            : null))
+        : null;
+      const toStrSet = (arr) => new Set((Array.isArray(arr) ? arr : []).map(String));
+      const baseSelTagSet = customBase ? toStrSet(customBase.selectedTagIds) : null;
+      const baseExclTagSet = customBase ? toStrSet(customBase.excludedTagIds) : null;
+      const baseTypeSet = customBase ? toStrSet(customBase.questionTypes) : null;
+      const baseStarSet = customBase ? toStrSet(customBase.difficultyStars) : null;
+      const paperCoveredByFolder = folderCoversPaperChip(folderNode)
+        || Boolean(customBase && filterState.paperId && String(filterState.paperId) === String(customBase.paperId || ''));
       if (filterState.paperId && !paperCoveredByFolder) {
         const paperFull = filterState.paperName || '指定试卷';
         html += `
@@ -416,17 +534,46 @@
       const folderCoveredBySmart = folderNode && folderNode.type === 'smart' && Boolean(filterState.smartFilter);
       if (folderNode && folderTreeState.activeId !== 'all' && !folderCoveredBySmart) {
         const folderFull = folderNode.pathLabel || folderNode.label || '';
-        // 不写「文件夹:」前缀：标签/试卷/自建夹都只显示名称本身
-        html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs max-w-[260px]">
-            <span class="truncate min-w-0" data-tip-title="${escapeHtml(folderFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(folderFull))}</span>
-            <button onclick="clearActiveFolderScope()" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer shrink-0" aria-label="清除文件夹范围">×</button>
-          </span>
-        `;
+        const isCustomSmartNode = folderNode.type === 'custom';
+        if (isCustomSmartNode) {
+          const customNodeId = String(folderNode.customId || String(folderTreeState.activeId || '').slice('custom:'.length));
+          const safeCustomNodeId = customNodeId.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const customRuleTip = typeof summarizeSmartFolderFilter === 'function'
+            ? ('规则：' + summarizeSmartFolderFilter(customBase || {}))
+            : '';
+          const customTipAttr = customRuleTip
+            ? `data-tip-title="${escapeHtml(folderFull)}" data-tip-body="${escapeHtml(customRuleTip)}" data-tip-always="1"`
+            : `data-tip-title="${escapeHtml(folderFull)}" data-tip-when-truncated="1"`;
+          html += `
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs max-w-[260px]">
+              <span class="truncate min-w-0" ${customTipAttr}>${escapeHtml(shortFilterLabel(folderFull))}</span>
+              <button type="button" onclick="openSmartFolderModal({ mode: 'edit', customId: '${safeCustomNodeId}' })" class="text-indigo-600 hover:text-indigo-950 hover:bg-indigo-100 rounded px-1 py-0 cursor-pointer shrink-0 transition-colors" aria-label="编辑智能文件夹规则">✎</button>
+              <button onclick="clearActiveFolderScope()" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer shrink-0" aria-label="清除文件夹范围">×</button>
+            </span>
+          `;
+        } else {
+          // 不写「文件夹:」前缀：标签/试卷/自建夹都只显示名称本身
+          html += `
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs max-w-[260px]">
+              <span class="truncate min-w-0" data-tip-title="${escapeHtml(folderFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(folderFull))}</span>
+              <button onclick="clearActiveFolderScope()" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer shrink-0" aria-label="清除文件夹范围">×</button>
+            </span>
+          `;
+        }
       }
 
       // 作用域（智能视图）排在搜索关键词之前，直观表达「在此范围内 → 搜索关键词」
-      if (filterState.smartFilter) {
+      const normRecentWin = (v) => (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(v) : (v || '30d'));
+      const smartCoveredByCustom = Boolean(
+        customBase &&
+        filterState.smartFilter &&
+        filterState.smartFilter === (customBase.smartFilter || '') &&
+        (filterState.smartFilter !== 'recent' || (
+          normRecentWin(filterState.recentWindow) === normRecentWin(customBase.recentWindow) &&
+          Boolean(filterState.recentOnlyOneNote) === Boolean(customBase.recentOnlyOneNote)
+        ))
+      );
+      if (filterState.smartFilter && !smartCoveredByCustom) {
         if (filterState.smartFilter === 'recent') {
           const activeWin = resolveRecentWindowKey(filterState.recentWindow);
           const activeWinLabel = recentWindowLabel(activeWin);
@@ -488,17 +635,21 @@
         }
       }
 
+      const keywordCoveredByCustom = Boolean(customBase && filterState.keyword && filterState.keyword === (customBase.keyword || ''));
       if (filterState.keyword) {
-        const keywordFull = '搜索「' + filterState.keyword + '」';
-        html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-xs max-w-[260px]">
-            <span class="truncate min-w-0" data-tip-title="${escapeHtml(keywordFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(keywordFull, 28))}</span>
-            <button onclick="clearKeywordFilter()" class="font-bold cursor-pointer opacity-60 hover:opacity-100 shrink-0" aria-label="清除搜索关键词">×</button>
-          </span>
-        `;
+        if (!keywordCoveredByCustom) {
+          const keywordFull = '搜索「' + filterState.keyword + '」';
+          html += `
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-xs max-w-[260px]">
+              <span class="truncate min-w-0" data-tip-title="${escapeHtml(keywordFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(keywordFull, 28))}</span>
+              <button onclick="clearKeywordFilter()" class="font-bold cursor-pointer opacity-60 hover:opacity-100 shrink-0" aria-label="清除搜索关键词">×</button>
+            </span>
+          `;
+        }
       }
 
-      if (filterState.chapter) {
+      const chapterCoveredByCustom = Boolean(customBase && filterState.chapter && filterState.chapter === (customBase.chapter || ''));
+      if (filterState.chapter && !chapterCoveredByCustom) {
         html += `
           <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-xs">
             <span>章节: ${escapeHtml(filterState.chapter)}</span>
@@ -510,12 +661,14 @@
       // ---- 标签组（AND/OR 必须显性化，否则不知道勾的标签是「都要有」还是「有任一」）----
       const tagChips = [];
       filterState.selectedTagIds.forEach(id => {
+        if (baseSelTagSet && baseSelTagSet.has(String(id))) return;
         tagChips.push(renderFilterChip('tag', '🏷 ' + escapeHtml(filterTagName(id)), "removeFilterChip('tag', '" + id + "')"));
       });
       filterState.excludedTagIds.forEach(id => {
+        if (baseExclTagSet && baseExclTagSet.has(String(id))) return;
         tagChips.push(renderFilterChip('tagx', '🏷 −' + escapeHtml(filterTagName(id)), "removeFilterChip('excltag', '" + id + "')"));
       });
-      if (filterState.tagAgePreset) {
+      if (filterState.tagAgePreset && (!customBase || filterState.tagAgePreset !== (customBase.tagAgePreset || ''))) {
         tagChips.push(renderFilterChip('tag', '🕒 ' + escapeHtml(tagAgePresetLabel(filterState.tagAgePreset)), "removeFilterChip('tag_age', '')"));
       }
       // 一个维度只有一个值时，只画那一颗具体值，不再多画「标签·全含 / 题型 / 评分」组头。
@@ -529,10 +682,12 @@
       }
 
       // ---- 题型组 ----
-      const typeChips = filterState.questionTypes.map(t => {
-        const opt = FILTER_TYPE_OPTIONS.find(o => o.code === t);
-        return renderFilterChip('type', '📑 ' + (opt ? opt.label : t), "removeFilterChip('type', '" + t + "')");
-      });
+      const typeChips = filterState.questionTypes
+        .filter(t => !baseTypeSet || !baseTypeSet.has(String(t)))
+        .map(t => {
+          const opt = FILTER_TYPE_OPTIONS.find(o => o.code === t);
+          return renderFilterChip('type', '📑 ' + (opt ? opt.label : t), "removeFilterChip('type', '" + t + "')");
+        });
       if (typeChips.length) {
         if (typeChips.length > 1) html += renderFilterGroupHead('题型', 'type', 'bg-sky-100 text-sky-900 border-sky-200');
         html += renderFilterGroupChips('type', typeChips);
@@ -541,9 +696,10 @@
       // ---- 评分组（精确 / 及以上 分开写清楚）----
       const starChips = [];
       filterState.difficultyStars.forEach(s => {
+        if (baseStarSet && baseStarSet.has(String(s))) return;
         starChips.push(renderFilterChip('star', '⭐ 恰好' + s + '★', "removeFilterChip('star', '" + s + "')"));
       });
-      if (filterState.difficultyMinStar) {
+      if (filterState.difficultyMinStar && (!customBase || Number(filterState.difficultyMinStar) !== Number(customBase.difficultyMinStar || 0))) {
         starChips.push(renderFilterChip('star', '⭐ ' + filterState.difficultyMinStar + '★及以上', "removeFilterChip('minstar', '')"));
       }
       if (starChips.length) {
@@ -553,17 +709,25 @@
 
       // ---- 解析、答案与 OneNote 状态组 ----
       const statusChips = [];
-      if (filterState.hasAnswer) statusChips.push(renderFilterChip('status', '✓ 有答案', "removeFilterChip('answer', '')"));
-      if (filterState.hasAnalysis) statusChips.push(renderFilterChip('status', '✓ 有解析', "removeFilterChip('analysis', '')"));
-      if (filterState.hasOneNote) statusChips.push(renderFilterChip('status', '📝 OneNote有笔记', "removeFilterChip('onenote', '')"));
-      if (filterState.bodyMode === 'source_image') statusChips.push(renderFilterChip('status', '🖼️ 仅原图题', "removeFilterChip('bodymode', '')"));
-      if (filterState.bodyMode === 'text') statusChips.push(renderFilterChip('status', '📝 仅文字题', "removeFilterChip('bodymode', '')"));
+      if (filterState.hasAnswer && (!customBase || !customBase.hasAnswer)) statusChips.push(renderFilterChip('status', '✓ 有答案', "removeFilterChip('answer', '')"));
+      if (filterState.missingAnswer && (!customBase || !customBase.missingAnswer)) statusChips.push(renderFilterChip('status', '✗ 缺答案', "removeFilterChip('no_answer', '')"));
+      if (filterState.hasAnalysis && (!customBase || !customBase.hasAnalysis)) statusChips.push(renderFilterChip('status', '✓ 有解析', "removeFilterChip('analysis', '')"));
+      if (filterState.missingAnalysis && (!customBase || !customBase.missingAnalysis)) statusChips.push(renderFilterChip('status', '✗ 缺解析', "removeFilterChip('no_analysis', '')"));
+      if (filterState.hasOneNote && (!customBase || !customBase.hasOneNote)) statusChips.push(renderFilterChip('status', '📝 OneNote有笔记', "removeFilterChip('onenote', '')"));
+      if (filterState.bodyMode === 'source_image' && (!customBase || customBase.bodyMode !== 'source_image')) statusChips.push(renderFilterChip('status', '🖼️ 仅原图题', "removeFilterChip('bodymode', '')"));
+      if (filterState.bodyMode === 'text' && (!customBase || customBase.bodyMode !== 'text')) statusChips.push(renderFilterChip('status', '📝 仅文字题', "removeFilterChip('bodymode', '')"));
       if (statusChips.length) {
         if (statusChips.length > 1) html += renderFilterGroupHead('完整度与笔记', 'status', 'bg-teal-100 text-teal-900 border-teal-200');
         html += renderFilterGroupChips('status', statusChips);
       }
 
-      if (filterState.datePreset) {
+      const dateCoveredByCustom = Boolean(
+        customBase &&
+        (filterState.datePreset || '') === (customBase.datePreset || '') &&
+        (filterState.dateFrom || '') === (customBase.dateFrom || '') &&
+        (filterState.dateTo || '') === (customBase.dateTo || '')
+      );
+      if (filterState.datePreset && !dateCoveredByCustom) {
         const names = { today: '今天', '7d': '近7天', '30d': '近30天', custom: '自定义' };
         let dateText = '📅 ' + (names[filterState.datePreset] || filterState.datePreset);
         if (filterState.datePreset === 'custom') {
@@ -572,7 +736,7 @@
         html += renderFilterChip('date', dateText, "removeFilterChip('date', '')");
       }
 
-      if (filterState.excludeUsedMode) {
+      if (filterState.excludeUsedMode && (!customBase || filterState.excludeUsedMode !== (customBase.excludeUsedMode || ''))) {
         let exclText = '🕒 排除历史用题';
         if (filterState.excludeUsedMode === '30') exclText = '🕒 排除近 30 天用题';
         else if (filterState.excludeUsedMode === '90') exclText = '🕒 排除近 90 天用题';
@@ -583,6 +747,22 @@
           exclText = '🕒 排除《' + escapeHtml(shortFilterLabel(found ? found.title : '指定试卷', 16)) + '》';
         }
         html += renderFilterChip('status', exclText, "removeFilterChip('exclude_used', '')");
+      }
+
+      // 在自定义智能文件夹内叠加或改动了额外筛选条件时，提供一键回写当前夹或另存新夹入口。
+      if (folderNode && folderNode.type === 'custom' && customBase) {
+        const extraTotal = typeof countExtraCustomSmartFilters === 'function' ? countExtraCustomSmartFilters(customBase).total : 0;
+        const extraKw = Boolean(filterState.keyword && filterState.keyword !== (customBase.keyword || ''));
+        if (extraTotal > 0 || extraKw) {
+          const cid = String(folderNode.customId || String(folderTreeState.activeId || '').slice('custom:'.length));
+          const safeCid = cid.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          html += `
+            <span class="inline-flex items-center gap-1 ml-1 shrink-0">
+              <button type="button" onclick="overwriteCustomSmartFolder('${safeCid}')" class="px-2 py-0.5 rounded border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-medium cursor-pointer transition-colors">更新到当前智能夹</button>
+              <button type="button" onclick="saveCurrentAsSmartFolder(null, { prefillCurrent: true })" class="px-2 py-0.5 rounded border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 text-xs font-medium cursor-pointer transition-colors">另存为新智能夹</button>
+            </span>
+          `;
+        }
       }
 
       container.innerHTML = html;
@@ -611,8 +791,14 @@
         case 'answer':
           filterState.hasAnswer = false;
           break;
+        case 'no_answer':
+          filterState.missingAnswer = false;
+          break;
         case 'analysis':
           filterState.hasAnalysis = false;
+          break;
+        case 'no_analysis':
+          filterState.missingAnalysis = false;
           break;
         case 'onenote':
           filterState.hasOneNote = false;
@@ -644,7 +830,9 @@
             filterState.difficultyMinStar = null;
           } else if (val === 'status') {
             filterState.hasAnswer = false;
+            filterState.missingAnswer = false;
             filterState.hasAnalysis = false;
+            filterState.missingAnalysis = false;
             filterState.hasOneNote = false;
             filterState.bodyMode = '';
           } else if (val === 'date') {
@@ -673,7 +861,9 @@
       filterState.difficultyStars = [];
       filterState.difficultyMinStar = null;
       filterState.hasAnswer = false;
+      filterState.missingAnswer = false;
       filterState.hasAnalysis = false;
+      filterState.missingAnalysis = false;
       filterState.hasOneNote = false;
       filterState.bodyMode = '';
       filterState.keyword = '';
@@ -750,12 +940,14 @@
 
     function toggleRequireAnswer() {
       filterState.hasAnswer = !filterState.hasAnswer;
+      if (filterState.hasAnswer) filterState.missingAnswer = false;
       syncFilterDropdownStates();
       applyFilters();
     }
 
     function toggleRequireAnalysis() {
       filterState.hasAnalysis = !filterState.hasAnalysis;
+      if (filterState.hasAnalysis) filterState.missingAnalysis = false;
       syncFilterDropdownStates();
       applyFilters();
     }
@@ -976,9 +1168,22 @@
     }
 
     function clearTagFilters() {
+      const customBase = typeof getActiveCustomSmartFilter === 'function' ? getActiveCustomSmartFilter() : null;
+      const hadCustomTags = Boolean(
+        customBase && (
+          (Array.isArray(customBase.selectedTagIds) && customBase.selectedTagIds.length) ||
+          (Array.isArray(customBase.excludedTagIds) && customBase.excludedTagIds.length) ||
+          customBase.tagAgePreset
+        )
+      );
       filterState.selectedTagIds = [];
       filterState.excludedTagIds = [];
       filterState.tagAgePreset = '';
+      if (hadCustomTags && typeof folderTreeState !== 'undefined' && folderTreeState) {
+        folderTreeState.activeId = 'all';
+        filterState.folderType = 'all';
+        if (typeof renderFolderTree === 'function') renderFolderTree();
+      }
       renderTagAgeFilterRow();
       renderTagFilterDropdownList();
       updateFilterPillBadges();
@@ -1066,6 +1271,17 @@
       }
       const picked = filterState.selectedTagIds.includes(tagId);
       const banned = filterState.excludedTagIds.includes(tagId);
+      const customBase = typeof getActiveCustomSmartFilter === 'function' ? getActiveCustomSmartFilter() : null;
+      if (customBase && typeof folderTreeState !== 'undefined' && folderTreeState) {
+        const key = String(tagId);
+        const inBaseSel = Array.isArray(customBase.selectedTagIds) && customBase.selectedTagIds.map(String).includes(key);
+        const inBaseExcl = Array.isArray(customBase.excludedTagIds) && customBase.excludedTagIds.map(String).includes(key);
+        if ((inBaseSel && !picked) || (inBaseExcl && !banned)) {
+          folderTreeState.activeId = 'all';
+          filterState.folderType = 'all';
+          if (typeof renderFolderTree === 'function') renderFolderTree();
+        }
+      }
       // 只更新这一行的对号/排除态，保留列表 DOM、滚动位置与 CSS 过渡；重筛题表延后一帧。
       updateTagFilterRow(tagId, picked, banned, rowEl);
       updateFilterPillBadges();

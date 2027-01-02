@@ -2117,6 +2117,8 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
   .qb-stem > .qb-figure.is-float-left { float: left; margin-right: 16px; }
   .qb-stem > .qb-figure.is-float-right img,
   .qb-stem > .qb-figure.is-float-left img { width: 100%; max-width: 100%; max-height: none; }
+  .qb-stem:has(> .qb-figure.is-float-right) .qb-table-wrap + .qb-text-run,
+  .qb-stem:has(> .qb-figure.is-float-left) .qb-table-wrap + .qb-text-run { clear: both; }
   .library-card.compact .qb-stem > .qb-figure.is-float-right,
   .library-card.compact .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 6px 0; }
   @media (max-width: 640px) {
@@ -2267,6 +2269,14 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
    一起印到纸上（教材里 12 列的数列表右侧就印了一条）。纸面上没有「横向拖动」这回事，
    溢出就让它按纸的宽度排；卡片预览仍保留 overflow-x: auto，窄屏上还能拖着看。 */
 .print-flow .qb-table-wrap, .exam-page-body .qb-table-wrap { overflow: visible; }
+/* 表格与显式左右环绕配图并排：恢复 BFC 让表格自然收进浮图旁剩余列宽（不产生打印滚动条），
+   表格后的题干/小问正文清浮另起一行，与 Word 无边框双栏并排面板保持 1:1 一致。 */
+.print-flow .qb-stem.has-print-float .qb-table-wrap,
+.exam-page .qb-stem.has-print-float .qb-table-wrap { display: flow-root; }
+.print-flow .qb-stem.has-print-float .qb-stem-body > .qb-table-wrap:first-child,
+.exam-page .qb-stem.has-print-float .qb-stem-body > .qb-table-wrap:first-child { margin-top: 0; }
+.print-flow .qb-stem.has-print-float .qb-table-wrap + .qb-text-run,
+.exam-page .qb-stem.has-print-float .qb-table-wrap + .qb-text-run { clear: both; }
 .qb-table { border-collapse: collapse; margin: 0 auto; white-space: normal; line-height: 1.6; }
 .qb-table td, .qb-table th { min-width: 2.6em; height: 2.1em; padding: .2em .7em; border: 1px solid var(--paper-ink); text-align: center;
   vertical-align: middle; font-weight: 400; overflow-wrap: normal; word-break: keep-all; white-space: nowrap; }

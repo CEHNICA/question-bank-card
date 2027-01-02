@@ -244,3 +244,138 @@ class WordNativeWrapAndSizeExportTests(ExportFixture, TestCase):
         self.assertGreaterEqual(len(tables), 1)
         all_text = "".join(root.itertext())
         self.assertIn("图 1", all_text)
+
+    def test_table_and_right_wrapped_figure_export_side_by_side_panel_and_valid_ooxml(self):
+        from . import library_export as export
+        from .test_library_export import field, units
+
+        intro = "某校数学兴趣小组对问卷测试成绩分为 A、B、C、D 四组，绘制了如下统计图表：\n问卷测试成绩统计表\n"
+        raw_table = "| 组别 | 分数/分 | 频数 |\n| --- | --- | --- |\n| A | 60 < x ≤ 70 | 38 |\n| B | 70 < x ≤ 80 | 72 |"
+        trailing = "\n依据以上统计信息，解答下列问题：\n(1) 求得 m 的值；"
+        stem = intro + raw_table + trailing
+
+        pub = self.publication(stem=stem, kind="free_response")
+        _, pub = _attach_figure(self.root, pub, width=320, height=280, layout="auto")
+
+        rows = export._table_source(raw_table, "合成表格")
+        for row in rows:
+            for cell in row:
+                cell["segments"] = field(cell["source"])["blocks"][0]["segments"] if cell["source"] else []
+        intro_u = units(intro)
+        table_u = units(raw_table)
+        total_u = units(stem)
+        stem_rendered = {
+            "source": stem,
+            "blocks": [
+                {
+                    "type": "text",
+                    "start": 0,
+                    "end": intro_u,
+                    "segments": [{"type": "text", "start": 0, "end": intro_u}],
+                },
+                {"type": "table", "start": intro_u, "end": intro_u + table_u, "rows": rows},
+                {
+                    "type": "text",
+                    "start": intro_u + table_u,
+                    "end": total_u,
+                    "segments": [{"type": "text", "start": intro_u + table_u, "end": total_u}],
+                },
+            ],
+        }
+        payload = self.payload(
+            [pub],
+            print_options={
+                "document": "questions",
+                "figure_overrides": {
+                    str(pub.id): {"anchor": "问卷测试成绩统计表", "layout": "right", "width": {"0": 52.0}}
+                },
+            },
+        )
+        payload["rendered_fields"][str(pub.id)]["stem"] = stem_rendered
+        res = self.post(payload)
+        self.assertEqual(res.status_code, 200, res.content.decode("utf-8", errors="ignore"))
+        docx_bytes = res.content
+        self.assertEqual(order_problems(docx_bytes), [])
+        root = _read_docx_root(docx_bytes)
+        body = root.find("w:body", NS)
+        top_tables = body.findall("w:tbl", NS)
+        self.assertEqual(len(top_tables), 1, "表格与右侧配图应合成一个顶层无边框双栏面板")
+        panel = top_tables[0]
+        row = panel.find("w:tr", NS)
+        self.assertIsNotNone(row.find("w:trPr/w:cantSplit", NS), "并排面板行应声明 w:cantSplit 防止跨页拆分")
+        cells = row.findall("w:tc", NS)
+        self.assertEqual(len(cells), 2)
+        left_cell, right_cell = cells
+
+        # 左侧单元格：首内容直接是嵌套统计表（上方无空白段），且末尾保留合法 w:p（符合 ECMA-376）
+        left_children = [el for el in left_cell if etree.QName(el).localname != "tcPr"]
+        self.assertEqual(etree.QName(left_children[0]).localname, "tbl")
+        self.assertEqual(etree.QName(left_children[-1]).localname, "p")
+        self.assertIn("组别", "".join(left_cell.itertext()))
+
+        # 右侧单元格：包含指定 52mm 宽度的配图
+        extents = right_cell.findall(".//wp:inline/wp:extent", NS)
+        self.assertEqual(len(extents), 1)
+        self.assertAlmostEqual(int(extents[0].get("cx")) / 36000.0, 52.0, delta=0.2)
+
+        # 表格之后的小问正文应接在双栏面板下方（整栏宽，不挤进表格格子里）
+        self.assertNotIn("依据以上统计信息", "".join(left_cell.itertext()))
+        body_children = list(body)
+        panel_idx = body_children.index(panel)
+        trailing_text = "".join("".join(el.itertext()) for el in body_children[panel_idx + 1 :])
+        self.assertIn("依据以上统计信息", trailing_text)
+        self.assertIn("求得m的值", trailing_text)
+
+    def test_multi_figure_per_item_overrides_export_independent_positions_in_word_and_pdf_html(self):
+        from . import library_drafts, library_export as export, library_pdf
+
+        stem = "第一段已知条件如图所示。\n第二段补充测量结果如下。\n第三段根据上述图形完成推理与计算过程。"
+        pub = self.publication(stem=stem, kind="free_response")
+        # 挂载两张题干配图
+        _, pub = _attach_figure(self.root, pub, width=320, height=240, layout="auto", bbox=[60, 100, 380, 340])
+        _, pub = _attach_figure(self.root, pub, width=300, height=220, layout="auto", bbox=[420, 100, 720, 320])
+
+        per_item_override = {
+            str(pub.id): {
+                "items": {
+                    "0": {"anchor": "第一段已知条件如图所示。", "layout": "block", "align": "left", "width_mm": 46.0},
+                    "1": {"anchor": "第二段补充测量结果如下。", "layout": "right", "width_mm": 54.0},
+                }
+            }
+        }
+        # 1. 草稿校验放行合法 items，拒绝非法子字段
+        checked = library_drafts._figure_overrides(per_item_override)
+        self.assertEqual(checked[str(pub.id)]["items"][0]["align"], "left")
+        self.assertEqual(checked[str(pub.id)]["items"][1]["layout"], "right")
+        with self.assertRaises(library_drafts.DraftError):
+            library_drafts._figure_overrides({str(pub.id): {"items": {"0": {"bad_key": 1}}}})
+
+        # 2. Word 导出：图 0 靠左整行 46mm、图 1 右上环绕 54mm，OOXML 结构完全合法
+        docx_bytes = self._export_docx(
+            pub, print_options={"document": "questions", "figure_overrides": per_item_override}
+        )
+        self.assertEqual(order_problems(docx_bytes), [])
+        root = _read_docx_root(docx_bytes)
+        inlines = root.findall(".//wp:inline/wp:extent", NS)
+        anchors = root.findall(".//wp:anchor/wp:extent", NS)
+        self.assertEqual(len(inlines), 1, "图 0 应按 block 整行导出")
+        self.assertEqual(len(anchors), 1, "图 1 应按 right 环绕导出")
+        self.assertAlmostEqual(int(inlines[0].get("cx")) / 36000.0, 46.0, delta=0.2)
+        self.assertAlmostEqual(int(anchors[0].get("cx")) / 36000.0, 54.0, delta=0.2)
+        inline_jc = inlines[0].xpath("ancestor::w:p[1]", namespaces=NS)[0].find("w:pPr/w:jc", NS)
+        self.assertIsNotNone(inline_jc)
+        self.assertEqual(inline_jc.get(f"{{{NS['w']}}}val"), "left")
+
+        # 3. PDF HTML 渲染文档：准确透传两张图各自的 anchor / layout / align / width_mm
+        options = library_drafts._print_options(
+            {"document": "questions", "figure_overrides": per_item_override},
+            {"answer_layout": "appendix"},
+            ids=[str(pub.id)],
+        )
+        captured, _ = export._capture([str(pub.id)], self.payload([pub])["rendered_fields"], options, "pdf")
+        html_doc = library_pdf._html_document(captured, "测试卷", options)
+        self.assertIn('"width_mm": 46.0', html_doc)
+        self.assertIn('"align": "left"', html_doc)
+        self.assertIn('"width_mm": 54.0', html_doc)
+        self.assertIn('"layout": "right"', html_doc)
+        self.assertIn("columnWidthMm:colWidthMm", html_doc)

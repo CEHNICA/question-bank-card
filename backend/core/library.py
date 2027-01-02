@@ -444,7 +444,7 @@ def rebind_figure_anchors_after_stem_edit(old_stem: str, new_stem: str, figures:
 
 
 def apply_figure_layout_overrides(figures: list[dict], override: dict | None) -> list[dict]:
-    """Apply per-paper ``figure_overrides`` (``anchor``, ``same_row``, ``layout``) onto stem figures without mutating input."""
+    """Apply per-paper ``figure_overrides`` (``anchor``, ``same_row``, ``layout``, ``width``, ``items``) onto stem figures without mutating input."""
     items = list(figures or ())
     if not items or not isinstance(override, dict):
         return items
@@ -452,12 +452,27 @@ def apply_figure_layout_overrides(figures: list[dict], override: dict | None) ->
     has_same_row = "same_row" in override and isinstance(override.get("same_row"), bool)
     raw_layout = override.get("layout")
     has_layout = isinstance(raw_layout, str) and raw_layout in FIGURE_LAYOUTS
-    if not has_anchor and not has_same_row and not has_layout:
+    raw_items = override.get("items") if isinstance(override.get("items"), dict) else None
+    has_items = bool(raw_items)
+    raw_widths = override.get("width") if isinstance(override.get("width"), dict) else None
+    has_widths = bool(raw_widths)
+    if not has_anchor and not has_same_row and not has_layout and not has_items and not has_widths:
         return items
     stem_count = sum(1 for fig in items if isinstance(fig, dict) and fig.get("slot") == "stem")
     anchor_val = clean_figure_anchor(override["anchor"]) if has_anchor else ""
     same_row_val = bool(override["same_row"]) if has_same_row else False
+    # 「同行一行」要求多张图真的挨在一起：题干按段落锚点分块时，挂在不同段落后的图即使
+    # row_group 相同也会被拆进不同块。老师没有显式指定插入位置时，统一跟随第一张题干图的
+    # 位置（它没有锚点就都放题干末尾）。与 frontend/qb-render.js 的同名函数保持一致。
+    unify_anchor = has_same_row and same_row_val and stem_count >= 2 and not has_anchor
+    group_anchor = ""
+    if unify_anchor:
+        first_stem = next((fig for fig in items if isinstance(fig, dict) and fig.get("slot") == "stem"), None)
+        if first_stem is not None and first_stem.get("anchor_host") != "analysis":
+            group_anchor = _optional_figure_anchor(first_stem)
     out = []
+    stem_entries: list[dict] = []
+    stem_ord = 0
     for fig in items:
         if not isinstance(fig, dict) or fig.get("slot") != "stem":
             out.append(fig)
@@ -480,9 +495,63 @@ def apply_figure_layout_overrides(figures: list[dict], override: dict | None) ->
                 cloned["row_group"] = "paper_r1"
                 if cloned.get("layout") in {"left", "right"}:
                     cloned["layout"] = "block"
+                if unify_anchor:
+                    if group_anchor:
+                        cloned["anchor"] = group_anchor
+                        cloned["anchor_host"] = "stem"
+                    else:
+                        cloned.pop("anchor", None)
+                        cloned.pop("anchor_host", None)
             else:
                 cloned.pop("row_group", None)
+        # 逐图覆写（按题干图稳定序号 0, 1, 2...）：让多图题拖动/缩放其中一张图时绝不误伤其它图。
+        item_ov = None
+        if raw_items is not None:
+            item_ov = raw_items.get(stem_ord)
+            if item_ov is None:
+                item_ov = raw_items.get(str(stem_ord))
+        if isinstance(item_ov, dict):
+            if "anchor" in item_ov and isinstance(item_ov.get("anchor"), str):
+                item_anchor = clean_figure_anchor(item_ov["anchor"])
+                if item_anchor:
+                    cloned["anchor"] = item_anchor
+                    cloned["anchor_host"] = "stem"
+                else:
+                    cloned.pop("anchor", None)
+                    cloned.pop("anchor_host", None)
+            item_layout = item_ov.get("layout")
+            if isinstance(item_layout, str) and item_layout in FIGURE_LAYOUTS:
+                cloned["layout"] = item_layout
+                if item_layout in {"left", "right"}:
+                    cloned.pop("row_group", None)
+                    cloned.pop("align", None)
+            if "align" in item_ov and isinstance(item_ov.get("align"), str):
+                item_align = item_ov["align"].strip()
+                if item_align in FIGURE_ALIGNS and cloned.get("layout") not in {"left", "right"}:
+                    cloned["align"] = item_align
+                elif item_align == "":
+                    cloned.pop("align", None)
+            if "width_mm" in item_ov and item_ov.get("width_mm") is not None:
+                mm = _optional_figure_width_mm({"width_mm": item_ov["width_mm"]})
+                if mm is not None:
+                    cloned["width_mm"] = mm
         out.append(cloned)
+        stem_entries.append(cloned)
+        stem_ord += 1
+    # NOTE: 将整题 override.width 同步到 width_mm，确保 PDF/预览在进入 isEligibleFloat 与 row_group
+    # 权重计算前就能感知老师缩窄/放宽后的真实宽度（例如原宽 130mm 缩到 55mm 后应允许左右环绕）。
+    if has_widths and stem_entries:
+        floats = [f for f in stem_entries if f.get("layout") in {"left", "right"} and not _optional_figure_row_group(f)]
+        float_ids = {id(f) for f in floats}
+        ordered = [*floats, *(f for f in stem_entries if id(f) not in float_ids)]
+        for idx, fig_entry in enumerate(ordered):
+            val = raw_widths.get(idx)
+            if val is None:
+                val = raw_widths.get(str(idx))
+            if val is not None:
+                mm = _optional_figure_width_mm({"width_mm": val})
+                if mm is not None:
+                    fig_entry["width_mm"] = mm
     return out
 
 

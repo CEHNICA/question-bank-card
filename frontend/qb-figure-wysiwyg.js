@@ -45,9 +45,10 @@
     { label: "还原", mm: null },
   ];
 
-  function formatSizeBadge(mm, snapped = false) {
+  function formatSizeBadge(mm, snapped = false, note = "") {
     const pct = Math.max(1, Math.min(100, Math.round((mm / MAX_MM) * 100)));
-    return snapped ? `${mm.toFixed(1)} mm · ${pct}% · 吸附` : `${mm.toFixed(1)} mm · ${pct}%`;
+    const suffix = note ? ` · ${note}` : (snapped ? " · 吸附" : "");
+    return `${mm.toFixed(1)} mm · ${pct}%${suffix}`;
   }
 
   function clampMm(value) {
@@ -162,6 +163,42 @@
     return list;
   }
 
+  function applyLayoutAndAnchor(figures, figIndex, presetKey, nextAnchor) {
+    const withLayout = applyLayoutPreset(figures, figIndex, presetKey);
+    if (typeof nextAnchor !== "string") return withLayout;
+    return applyAnchorChange(withLayout, figIndex, nextAnchor, { clearFloat: false });
+  }
+
+  /**
+   * 找出题干中每张表格及其紧邻前一段锚点，供「表格左/右侧并排」拖放落点与一键按钮共用。
+   * @param {string} stem 题干原文
+   * @param {Array<{index: number, anchor: string, preview: string, cut: number}>} choices stemParagraphAnchors 返回列表
+   * @param {Function|null} findTablesFn QBRender.findTables
+   * @returns {Array<{tableIndex: number, start: number, end: number, beforeAnchor: string, selfAnchor: string, rowCount: number}>}
+   */
+  function findStemTableTargets(stem, choices, findTablesFn) {
+    const source = String(stem ?? "");
+    if (!source.trim() || typeof findTablesFn !== "function") return [];
+    const tables = findTablesFn(source);
+    if (!Array.isArray(tables) || !tables.length) return [];
+    const list = Array.isArray(choices) ? choices : [];
+    return tables.map((tbl, tableIndex) => {
+      let prev = null;
+      for (const c of list) {
+        if (c && Number.isFinite(c.cut) && c.cut <= tbl.start) prev = c;
+      }
+      const self = list.find((c) => c && Number.isFinite(c.cut) && c.cut >= tbl.start && c.cut <= tbl.end + 2) || null;
+      return {
+        tableIndex,
+        start: tbl.start,
+        end: tbl.end,
+        beforeAnchor: prev ? prev.anchor : "",
+        selfAnchor: self ? self.anchor : "",
+        rowCount: Array.isArray(tbl.rows) ? tbl.rows.length : 0,
+      };
+    });
+  }
+
   function applyRowGroupToggle(figures, figIndex, enabled) {
     const list = cloneFigures(figures);
     const target = list[figIndex];
@@ -231,22 +268,22 @@
 
   function computeDropTarget(point, zones) {
     if (!point || !Array.isArray(zones) || !zones.length) return null;
-    // 先匹配左/右环绕区域（命中矩形内直接返回）
+    // 先匹配同排合并与左/右环绕区域（命中矩形内直接返回）
     for (const zone of zones) {
-      if (zone.kind === "wrap" && zone.rect) {
+      if ((zone.kind === "same_row" || zone.kind === "wrap") && zone.rect) {
         const r = zone.rect;
         if (point.x >= r.left && point.x <= r.right && point.y >= r.top && point.y <= r.bottom) {
           return zone;
         }
       }
     }
-    // 再找最近的段落插入线（±36px 内）
+    // 再找最近的段落插入线（±42px 内）
     let best = null;
     let bestDist = 42;
     for (const zone of zones) {
       if (zone.kind !== "anchor" || !zone.rect) continue;
       const r = zone.rect;
-      if (point.x < r.left - 30 || point.x > r.right + 30) continue;
+      if (point.x < r.left - 36 || point.x > r.right + 36) continue;
       const dist = Math.abs(point.y - r.top);
       if (dist < bestDist) {
         bestDist = dist;
@@ -292,10 +329,22 @@
     const getStem = typeof options.getStem === "function" ? options.getStem : () => "";
     const isDisabled = typeof options.disabled === "function" ? options.disabled : () => false;
     const onChange = typeof options.onChange === "function" ? options.onChange : () => {};
+    const getScale = typeof options.getScale === "function" ? options.getScale : null;
+    const stemOnly = Boolean(options.stemOnly);
+    const getQuestionContainers = typeof options.getQuestionContainers === "function"
+      ? options.getQuestionContainers
+      : () => [container];
+    const onSelectChange = typeof options.onSelectChange === "function" ? options.onSelectChange : null;
+    const hoverPillText = typeof options.hoverPillText === "string" && options.hoverPillText
+      ? options.hoverPillText
+      : "点击调大小/位置";
+    const showQuickBar = Boolean(options.quickBar);
 
     let selectedIndex = null;
     let popoverOpen = false;
     let popoverEl = null;
+    let quickBarEl = null;
+    let quickBarMmEl = null;
     let activeResize = null;
     let activeDrag = null;
     let destroyed = false;
@@ -306,8 +355,59 @@
       : Boolean(container.classList?.contains("editor-preview"));
 
     container.classList.toggle("qb-fig-editable", !isDisabled());
+    container.classList.toggle("qb-fig-stem-only", stemOnly);
+
+    function effectiveScale() {
+      if (getScale) {
+        const s = Number(getScale());
+        if (Number.isFinite(s) && s > 0.05) {
+          previewScale = s;
+          return s;
+        }
+      }
+      return previewScale > 0 ? previewScale : 1;
+    }
+
+    function notifySelectChange() {
+      if (!destroyed && onSelectChange) {
+        onSelectChange({ figIndex: selectedIndex, openMenu: popoverOpen });
+      }
+    }
+
+    function isEditableFrame(frame) {
+      if (!frame || !container.contains(frame) || frame.classList.contains("qb-figure-missing")) return false;
+      if (stemOnly) {
+        if (frame.dataset?.figSlot && frame.dataset.figSlot !== "stem") return false;
+        if (frame.closest?.(".qb-options, .qb-option, .qb-answer")) return false;
+      }
+      return true;
+    }
+
+    function applyLiveWidthToFrame(frame, mm) {
+      if (!frame) return;
+      frame.classList.add("has-custom-width");
+      frame.style.setProperty("--fig-width-mm", `${mm}mm`);
+      const img = frame.querySelector("img");
+      if (img && (img.style.width || img.style.height)) {
+        // NOTE: 组卷分页引擎（exam-layout.js）会在 <img> 上写入行内 px 宽高，优先级高于 CSS 变量；
+        // 拖拽缩放和滑杆预览时同步更新行内像素宽高，保证 A4 预览中实时跟手缩放。
+        const targetPx = mm * PX_PER_MM;
+        const ratio = img.naturalWidth > 0 && img.naturalHeight > 0
+          ? img.naturalHeight / img.naturalWidth
+          : ((parseFloat(img.style.height) || 0) / Math.max(1, parseFloat(img.style.width) || 1));
+        img.style.width = `${targetPx.toFixed(1)}px`;
+        if (Number.isFinite(ratio) && ratio > 0) {
+          img.style.height = `${Math.max(1, Math.round(targetPx * ratio))}px`;
+        } else {
+          img.style.height = "auto";
+        }
+      }
+    }
 
     function syncPaperScale() {
+      if (getScale) {
+        return effectiveScale();
+      }
       if (!shouldLockPaperWidth) {
         previewScale = 1;
         return 1;
@@ -363,7 +463,7 @@
       }
       const img = frame?.querySelector("img");
       const rect = img?.getBoundingClientRect?.();
-      const scale = previewScale > 0 ? previewScale : 1;
+      const scale = effectiveScale();
       if (rect && rect.width > 0) return clampMm((rect.width / scale) / PX_PER_MM) || 60;
       if (img && img.naturalWidth > 0) return clampMm(img.naturalWidth * 25.4 / 150) || 60;
       return 60;
@@ -375,7 +475,8 @@
       frame.querySelectorAll(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-size-badge, .qb-fig-row-pill").forEach((el) => el.remove());
     }
 
-    function closePopover() {
+    function closePopover(silent = false) {
+      const wasOpen = popoverOpen;
       popoverOpen = false;
       if (popoverEl) {
         popoverEl.remove();
@@ -383,24 +484,206 @@
       }
       const trigger = figureNode(selectedIndex)?.querySelector(".qb-fig-layout-trigger");
       if (trigger) trigger.setAttribute("aria-expanded", "false");
+      if (!silent && wasOpen) notifySelectChange();
     }
 
-    function deselect() {
-      closePopover();
+    function closeQuickBar() {
+      if (quickBarEl) {
+        quickBarEl.remove();
+        quickBarEl = null;
+      }
+      quickBarMmEl = null;
+    }
+
+    function positionQuickBar(frame) {
+      if (!quickBarEl || !frame?.isConnected || typeof frame.getBoundingClientRect !== "function") return;
+      const rect = frame.getBoundingClientRect();
+      const vw = win.innerWidth || 1280;
+      const vh = win.innerHeight || 800;
+      const barW = quickBarEl.offsetWidth || 360;
+      const barH = quickBarEl.offsetHeight || 34;
+      let left = rect.left + (rect.width - barW) / 2;
+      left = Math.max(10, Math.min(vw - barW - 10, left));
+      let top = rect.top - barH - 10;
+      if (top < 8) top = rect.bottom + 10;
+      if (top + barH > vh - 8) top = Math.max(8, vh - barH - 8);
+      quickBarEl.style.left = `${Math.round(left)}px`;
+      quickBarEl.style.top = `${Math.round(top)}px`;
+    }
+
+    function renderQuickBar(frame, figIndex) {
+      closeQuickBar();
+      if (!showQuickBar || !frame || !portalHost()?.append) return;
+      const figures = getFigures();
+      const fig = figures[figIndex];
+      if (!fig || fig.slot !== "stem") return;
+      const bar = doc.createElement("div");
+      bar.className = "qb-fig-quickbar no-print";
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "配图快捷排版");
+      bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+      bar.addEventListener("click", (e) => e.stopPropagation());
+
+      const curMm = currentWidthMmOf(frame, fig);
+      const mmPill = doc.createElement("span");
+      mmPill.className = "qb-fig-qbar-mm";
+      mmPill.textContent = `${Math.round(curMm)} mm`;
+      mmPill.title = "当前纸面宽度（可拖四角或按 [ / ] 调整）";
+      quickBarMmEl = mmPill;
+      bar.append(mmPill);
+
+      const addSep = () => {
+        const sep = doc.createElement("span");
+        sep.className = "qb-fig-qbar-sep";
+        sep.setAttribute("aria-hidden", "true");
+        bar.append(sep);
+      };
+      const addBtn = ({ label, title, active = false, accent = false, onClick }) => {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = `qb-fig-qbar-btn${active ? " is-active" : ""}${accent ? " is-accent" : ""}`;
+        btn.textContent = label;
+        btn.title = title || label;
+        btn.setAttribute("aria-pressed", String(Boolean(active)));
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClick();
+        });
+        bar.append(btn);
+        return btn;
+      };
+
+      const activeKey = presetKeyFor(fig);
+      addSep();
+      [
+        { key: "block-left", label: "靠左", title: "独占一行并靠左" },
+        { key: "block-center", label: "居中", title: "独占一行并居中" },
+        { key: "block-right", label: "靠右", title: "独占一行并靠右" },
+      ].forEach((p) => {
+        addBtn({
+          label: p.label,
+          title: p.title,
+          active: activeKey === p.key,
+          onClick: () => {
+            const next = applyLayoutPreset(getFigures(), figIndex, p.key);
+            emitChange(next, { type: "layout", figIndex, preset: p.key });
+          },
+        });
+      });
+
+      addSep();
+      [
+        { key: "wrap-left", label: "左环绕", title: "配图在左侧，文字在右侧环绕（预览/PDF/Word一致）" },
+        { key: "wrap-right", label: "右环绕", title: "配图在右侧，文字在左侧环绕（预览/PDF/Word一致）" },
+      ].forEach((p) => {
+        addBtn({
+          label: p.label,
+          title: p.title,
+          active: activeKey === p.key,
+          onClick: () => {
+            const next = applyLayoutPreset(getFigures(), figIndex, p.key);
+            emitChange(next, { type: "layout", figIndex, preset: p.key });
+          },
+        });
+      });
+
+      const choices = typeof win.QBRender?.stemParagraphAnchors === "function"
+        ? win.QBRender.stemParagraphAnchors(getStem())
+        : [];
+      const tableTargets = findStemTableTargets(getStem(), choices, win.QBRender?.findTables);
+      const curAnchor = String(fig.anchor || "").trim();
+      if (tableTargets.length) {
+        const target = tableTargets[0];
+        addSep();
+        addBtn({
+          label: "表右并排",
+          title: "放到表格右侧与表格同一行（预览/PDF/Word一致）",
+          active: fig.layout === "right" && curAnchor === target.beforeAnchor,
+          accent: true,
+          onClick: () => {
+            const next = applyLayoutAndAnchor(getFigures(), figIndex, "wrap-right", target.beforeAnchor);
+            emitChange(next, { type: "layout", figIndex, preset: "wrap-right", anchor: target.beforeAnchor });
+          },
+        });
+        addBtn({
+          label: "表左并排",
+          title: "放到表格左侧与表格同一行（预览/PDF/Word一致）",
+          active: fig.layout === "left" && curAnchor === target.beforeAnchor,
+          accent: true,
+          onClick: () => {
+            const next = applyLayoutAndAnchor(getFigures(), figIndex, "wrap-left", target.beforeAnchor);
+            emitChange(next, { type: "layout", figIndex, preset: "wrap-left", anchor: target.beforeAnchor });
+          },
+        });
+      }
+
+      const stemFigs = figures.filter((f) => f && f.slot === "stem");
+      if (stemFigs.length >= 2) {
+        const curGroup = String(fig.row_group || "").trim();
+        const grouped = Boolean(curGroup) && stemFigs.some((f) => f !== fig && String(f.row_group || "").trim() === curGroup);
+        addSep();
+        addBtn({
+          label: grouped ? "⇄ 同行中" : "⇄ 合并同行",
+          title: grouped ? "当前为多图同行并排（点击拆回自然排布）" : "将本题多张配图合并到同一行横排（预览/PDF/Word一致）",
+          active: grouped,
+          accent: true,
+          onClick: () => {
+            if (!grouped) {
+              emitChange(getFigures(), { type: "same_row_merge", figIndex, anchor: curAnchor, enabled: true });
+            } else {
+              const next = applyRowGroupToggle(getFigures(), figIndex, false);
+              emitChange(next, { type: "row_group", figIndex, enabled: false });
+            }
+          },
+        });
+      }
+
+      addSep();
+      addBtn({
+        label: "更多…",
+        title: "打开完整布局选项（段位、滑杆、预设）",
+        active: popoverOpen,
+        onClick: () => {
+          if (popoverOpen) closePopover();
+          else renderPopover(frame, figIndex);
+        },
+      });
+      addBtn({
+        label: "还原",
+        title: "还原这张配图的默认大小与位置",
+        onClick: () => {
+          const next = resetFigureDisplay(getFigures(), figIndex);
+          emitChange(next, { type: "reset", figIndex });
+        },
+      });
+
+      quickBarEl = bar;
+      portalHost().append(bar);
+      positionQuickBar(frame);
+    }
+
+    function deselect(silent = false) {
+      const hadSelection = selectedIndex !== null || popoverOpen;
+      closePopover(true);
+      closeQuickBar();
       if (selectedIndex !== null) {
         clearChrome(figureNode(selectedIndex));
         selectedIndex = null;
       }
+      if (!silent && hadSelection) notifySelectChange();
     }
 
     function decorateHoverPills() {
       if (isDisabled()) return;
       container.querySelectorAll(".qb-figure[data-fig-index]").forEach((frame) => {
-        if (frame.classList.contains("qb-figure-missing")) return;
+        if (!isEditableFrame(frame)) return;
+        const img = frame.querySelector("img");
+        if (img) img.draggable = false;
         if (!frame.querySelector(".qb-fig-hover-pill")) {
           const pill = doc.createElement("span");
-          pill.className = "qb-fig-hover-pill";
-          pill.textContent = "点击调大小/位置";
+          pill.className = "qb-fig-hover-pill no-print";
+          pill.textContent = hoverPillText;
           frame.append(pill);
         }
       });
@@ -428,14 +711,14 @@
     }
 
     function renderPopover(frame, figIndex) {
-      closePopover();
+      closePopover(true);
       const figures = getFigures();
       const fig = figures[figIndex];
       if (!fig) return;
       popoverOpen = true;
       const isStem = fig.slot === "stem";
       const pop = doc.createElement("div");
-      pop.className = "qb-fig-popover";
+      pop.className = "qb-fig-popover no-print";
       pop.setAttribute("role", "dialog");
       pop.setAttribute("aria-label", "配图布局与大小选项");
       pop.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -529,8 +812,7 @@
         const previewWidthLive = (mm) => {
           const liveFrame = figureNode(figIndex);
           if (!liveFrame) return;
-          liveFrame.classList.add("has-custom-width");
-          liveFrame.style.setProperty("--fig-width-mm", `${mm}mm`);
+          applyLiveWidthToFrame(liveFrame, mm);
         };
         slider.addEventListener("input", () => {
           const v = clampMm(slider.value);
@@ -599,7 +881,11 @@
         if (curAnchor && !found) {
           const custom = doc.createElement("option");
           custom.value = curAnchor;
-          custom.textContent = `当前位置：${curAnchor.length > 18 ? `…${curAnchor.slice(-18)}` : curAnchor}`;
+          const readable = typeof win.QBRender?.readableStemPreview === "function"
+            ? win.QBRender.readableStemPreview(curAnchor)
+            : curAnchor;
+          const shown = readable || curAnchor;
+          custom.textContent = `当前位置：${shown.length > 18 ? `…${shown.slice(-18)}` : shown}`;
           select.append(custom);
         }
         select.value = curAnchor;
@@ -609,9 +895,35 @@
         });
         sec.append(lbl, select);
 
+        const tableTargets = findStemTableTargets(getStem(), choices, win.QBRender?.findTables);
+        if (tableTargets.length) {
+          const target = tableTargets[0];
+          const tableQuick = doc.createElement("div");
+          tableQuick.className = "qb-fig-table-quick";
+          [
+            { preset: "wrap-left", layout: "left", label: "表格左侧并排" },
+            { preset: "wrap-right", layout: "right", label: "表格右侧并排" },
+          ].forEach((opt) => {
+            const btn = doc.createElement("button");
+            btn.type = "button";
+            btn.className = "qb-fig-preset qb-fig-table-btn";
+            const active = fig.layout === opt.layout && curAnchor === target.beforeAnchor;
+            if (active) btn.classList.add("is-active");
+            btn.setAttribute("aria-pressed", String(active));
+            btn.textContent = opt.label;
+            btn.title = `将配图放到表格${opt.layout === "left" ? "左" : "右"}侧，与表格同一行排布`;
+            btn.addEventListener("click", () => {
+              const next = applyLayoutAndAnchor(getFigures(), figIndex, opt.preset, target.beforeAnchor);
+              emitChange(next, { type: "layout", figIndex, preset: opt.preset, anchor: target.beforeAnchor });
+            });
+            tableQuick.append(btn);
+          });
+          sec.append(tableQuick);
+        }
+
         const stemFigs = figures.filter((f) => f && f.slot === "stem");
         const peers = stemFigs.filter((f) => String(f.anchor || "").trim() === curAnchor);
-        if (peers.length >= 2) {
+        if (stemFigs.length >= 2) {
           const curGroup = String(fig.row_group || "").trim();
           const grouped = Boolean(curGroup) && peers.some((f) => f !== fig && String(f.row_group || "").trim() === curGroup);
           const lockedByFloat = fig.layout === "left" || fig.layout === "right";
@@ -623,16 +935,22 @@
           check.checked = grouped;
           check.disabled = lockedByFloat;
           check.addEventListener("change", () => {
-            const next = applyRowGroupToggle(getFigures(), figIndex, check.checked);
-            emitChange(next, { type: "row_group", figIndex, enabled: check.checked });
+            if (check.checked && peers.length < 2) {
+              emitChange(getFigures(), { type: "same_row_merge", figIndex, anchor: curAnchor, enabled: true });
+            } else {
+              const next = applyRowGroupToggle(getFigures(), figIndex, check.checked);
+              emitChange(next, { type: "row_group", figIndex, enabled: check.checked });
+            }
           });
-          rowLbl.append(check, doc.createTextNode("同位置多图同行横排并底对齐"));
+          rowLbl.append(check, doc.createTextNode(peers.length >= 2 ? "同位置多图同行横排并底对齐" : "把本题多张配图合并到同行横排"));
           sec.append(rowLbl);
         }
 
         const tip = doc.createElement("p");
         tip.className = "qb-fig-tip";
-        tip.textContent = "拖拽四角可自由缩放；按住图片拖到左/右边缘或段落间可直接换位。";
+        tip.textContent = tableTargets.length
+          ? "拖拽四角可自由缩放；按住图片拖到表格旁、左/右边缘或段落间可直接换位。"
+          : "拖拽四角可自由缩放；按住图片拖到左/右边缘或段落间可直接换位。";
         sec.append(tip);
         pop.append(sec);
       }
@@ -642,6 +960,7 @@
       const trigger = frame.querySelector(".qb-fig-layout-trigger") || frame;
       trigger.setAttribute("aria-expanded", "true");
       positionPopover(trigger);
+      notifySelectChange();
     }
 
     function mountChrome(frame, figIndex) {
@@ -649,7 +968,7 @@
       frame.classList.add("qb-fig-selected");
       ["nw", "ne", "sw", "se", "w", "e"].forEach((dir) => {
         const handle = doc.createElement("span");
-        handle.className = "qb-fig-handle";
+        handle.className = "qb-fig-handle no-print";
         handle.dataset.handle = dir;
         handle.setAttribute("role", "slider");
         handle.setAttribute("aria-label", "拖拽调整配图大小");
@@ -659,7 +978,7 @@
 
       const trigger = doc.createElement("button");
       trigger.type = "button";
-      trigger.className = "qb-fig-layout-trigger";
+      trigger.className = "qb-fig-layout-trigger no-print";
       trigger.title = "布局选项（环绕、对齐、大小与段位）";
       trigger.setAttribute("aria-label", "布局选项");
       trigger.setAttribute("aria-expanded", String(popoverOpen));
@@ -687,7 +1006,7 @@
           const grouped = Boolean(curGroup) && peers.some((f) => f !== fig && String(f.row_group || "").trim() === curGroup);
           const rowPill = doc.createElement("button");
           rowPill.type = "button";
-          rowPill.className = "qb-fig-row-pill";
+          rowPill.className = "qb-fig-row-pill no-print";
           rowPill.dataset.rowToggle = "1";
           rowPill.setAttribute("aria-pressed", String(grouped));
           rowPill.title = grouped ? "当前：同行并排（点击改为上下排列）" : "当前：上下排列（点击合并为同行并排）";
@@ -707,7 +1026,7 @@
     function select(figIndex, { openMenu = false } = {}) {
       if (isDisabled()) return;
       const frame = figureNode(figIndex);
-      if (!frame || frame.classList.contains("qb-figure-missing")) {
+      if (!isEditableFrame(frame)) {
         deselect();
         return;
       }
@@ -716,7 +1035,9 @@
       }
       selectedIndex = figIndex;
       mountChrome(frame, figIndex);
+      renderQuickBar(frame, figIndex);
       if (openMenu) renderPopover(frame, figIndex);
+      else notifySelectChange();
     }
 
     function startResize(event, frame, figIndex, handle) {
@@ -727,14 +1048,21 @@
       const img = frame.querySelector("img");
       if (!img) return;
       const imgRect = img.getBoundingClientRect();
-      const scale = previewScale > 0 ? previewScale : 1;
+      const scale = effectiveScale();
       const startWidthPx = Math.max(MIN_MM * PX_PER_MM, (imgRect.width || 120) / scale);
       const containerMaxPx = paperWidthMm * PX_PER_MM;
+      const isPrintFloat = frame.classList.contains("is-print-float");
+      const maxWrapMm = Math.min(paperWidthMm * 0.58, Math.max(20, paperWidthMm - 40));
+      const origHasCustomWidth = frame.classList.contains("has-custom-width");
+      const origVarWidth = frame.style.getPropertyValue("--fig-width-mm");
+      const origImgWidth = img.style.width;
+      const origImgHeight = img.style.height;
+
       frame.classList.add("qb-fig-resizing");
       const handleEl = event.currentTarget;
       handleEl.classList.add("is-active");
       const badge = doc.createElement("span");
-      badge.className = "qb-fig-size-badge";
+      badge.className = "qb-fig-size-badge no-print";
       const initMm = clampMm(startWidthPx / PX_PER_MM) || 60;
       badge.textContent = formatSizeBadge(initMm, false);
       frame.append(badge);
@@ -763,10 +1091,12 @@
           disableSnap: ev.altKey,
         });
         activeResize.lastMm = mm;
-        frame.classList.add("has-custom-width");
-        frame.style.setProperty("--fig-width-mm", `${mm}mm`);
-        badge.textContent = formatSizeBadge(mm, snapped);
-        badge.classList.toggle("is-snapped", snapped);
+        applyLiveWidthToFrame(frame, mm);
+        if (quickBarMmEl) quickBarMmEl.textContent = `${mm.toFixed(1)} mm`;
+        positionQuickBar(frame);
+        const note = isPrintFloat && mm > maxWrapMm + 0.1 ? "超宽将转为整行" : "";
+        badge.textContent = formatSizeBadge(mm, snapped, note);
+        badge.classList.toggle("is-snapped", snapped && !note);
       };
 
       const finish = (ev, cancelled = false) => {
@@ -779,7 +1109,14 @@
         badge.remove();
         const state = activeResize;
         activeResize = null;
-        if (!state || cancelled || !state.moved) return;
+        if (!state || cancelled || !state.moved) {
+          frame.classList.toggle("has-custom-width", origHasCustomWidth);
+          if (origVarWidth) frame.style.setProperty("--fig-width-mm", origVarWidth);
+          else frame.style.removeProperty("--fig-width-mm");
+          img.style.width = origImgWidth;
+          img.style.height = origImgHeight;
+          return;
+        }
         const next = applyWidthMm(getFigures(), state.figIndex, state.lastMm);
         emitChange(next, { type: "resize", figIndex: state.figIndex, width_mm: state.lastMm });
       };
@@ -790,53 +1127,172 @@
       win.addEventListener("pointercancel", onCancel);
     }
 
-    function buildDropZones() {
+    function buildDropZones(draggedFigIndex) {
       const zones = [];
-      const stems = Array.from(container.querySelectorAll(".qb-stem"));
+      const hosts = Array.from(new Set(getQuestionContainers().filter((el) => el && el.isConnected !== false)));
+      const stems = [];
+      hosts.forEach((host) => {
+        host.querySelectorAll(".qb-stem").forEach((s) => stems.push(s));
+      });
       if (!stems.length) return zones;
-      const firstRect = stems[0].getBoundingClientRect();
-      const lastRect = stems[stems.length - 1].getBoundingClientRect();
-      const wrapH = Math.max(54, Math.min(130, lastRect.bottom - firstRect.top));
-      const wrapW = Math.max(76, Math.min(120, firstRect.width * 0.28));
-      zones.push({
-        kind: "wrap",
-        preset: "wrap-left",
-        label: "左上环绕",
-        rect: { left: firstRect.left, top: firstRect.top, right: firstRect.left + wrapW, bottom: firstRect.top + wrapH },
+
+      // 多图题：拖动一张配图靠近另一张题干配图时，直接提供「与图 N 同行并排」落点。
+      const allFigs = getFigures();
+      const seenOther = new Set();
+      let stemOrdCounter = 0;
+      const figOrdinalByIndex = new Map();
+      allFigs.forEach((f, i) => {
+        if (f && f.slot === "stem") {
+          stemOrdCounter += 1;
+          figOrdinalByIndex.set(i, stemOrdCounter);
+        }
       });
-      zones.push({
-        kind: "wrap",
-        preset: "wrap-right",
-        label: "右上环绕",
-        rect: { left: firstRect.right - wrapW, top: firstRect.top, right: firstRect.right, bottom: firstRect.top + wrapH },
-      });
+      if (stemOrdCounter >= 2) {
+        hosts.forEach((host) => {
+          host.querySelectorAll('.qb-figure[data-fig-index][data-fig-slot="stem"]').forEach((otherFrame) => {
+            const otherIdx = Number(otherFrame.dataset.figIndex);
+            if (!Number.isInteger(otherIdx) || otherIdx === draggedFigIndex || seenOther.has(otherIdx)) return;
+            seenOther.add(otherIdx);
+            const r = otherFrame.getBoundingClientRect();
+            if (!r || r.width < 12 || r.height < 12) return;
+            const otherFig = allFigs[otherIdx];
+            const ord = figOrdinalByIndex.get(otherIdx) || 1;
+            zones.push({
+              kind: "same_row",
+              targetFigIndex: otherIdx,
+              targetAnchor: String(otherFig?.anchor || "").trim(),
+              label: `与图 ${ord} 同行并排`,
+              rect: { left: r.left - 8, top: r.top - 4, right: r.right + 8, bottom: r.bottom + 4 },
+            });
+          });
+        });
+      }
 
       const choices = typeof win.QBRender?.stemParagraphAnchors === "function"
         ? win.QBRender.stemParagraphAnchors(getStem())
         : [];
-      // 收集题干内每个可视段落/块的位置，映射到锚点列表
-      const stemBodies = Array.from(container.querySelectorAll(".qb-stem .qb-stem-body"));
+      const tableTargets = findStemTableTargets(getStem(), choices, win.QBRender?.findTables);
+
+      // 收集题干中所有真实表格容器（跨页拆开的同一张表只取首片），在其左右生成「表格左侧/右侧并排」直达落点。
+      const tableWraps = [];
+      const seenTables = new Set();
+      stems.forEach((stemEl) => {
+        stemEl.querySelectorAll(".qb-table-wrap").forEach((wrapEl) => {
+          const tblEl = wrapEl.querySelector("table");
+          const examTableId = tblEl?.dataset?.examTable || "";
+          if (examTableId && seenTables.has(examTableId)) return;
+          if (examTableId) seenTables.add(examTableId);
+          const r = wrapEl.getBoundingClientRect();
+          if (r && r.width > 10 && r.height > 10) {
+            tableWraps.push({ wrapEl, stemEl, rect: r });
+          }
+        });
+      });
+
+      let firstTableTop = Infinity;
+      let hasTopTable = false;
+      tableWraps.forEach((entry, idx) => {
+        const target = tableTargets[idx];
+        if (!target) return;
+        const sRect = entry.stemEl.getBoundingClientRect();
+        const tRect = entry.rect;
+        const zoneH = Math.max(48, tRect.height);
+        const top = tRect.top - Math.max(0, (zoneH - tRect.height) / 2);
+        const bottom = top + zoneH;
+        const zoneW = Math.max(82, Math.min(126, sRect.width * 0.32));
+        if (target.beforeAnchor === "") hasTopTable = true;
+        firstTableTop = Math.min(firstTableTop, top);
+        const prefix = tableWraps.length > 1 ? `表 ${idx + 1} ` : "表格";
+        zones.push({
+          kind: "wrap",
+          preset: "wrap-left",
+          anchor: target.beforeAnchor,
+          label: `${prefix}左侧并排`,
+          rect: { left: sRect.left, top, right: sRect.left + zoneW, bottom },
+        });
+        zones.push({
+          kind: "wrap",
+          preset: "wrap-right",
+          anchor: target.beforeAnchor,
+          label: `${prefix}右侧并排`,
+          rect: { left: sRect.right - zoneW, top, right: sRect.right, bottom },
+        });
+      });
+
+      const firstRect = stems[0].getBoundingClientRect();
+      const lastRect = stems[stems.length - 1].getBoundingClientRect();
+      if (!hasTopTable) {
+        const maxTopH = Number.isFinite(firstTableTop) ? Math.max(44, firstTableTop - firstRect.top - 8) : 130;
+        const wrapH = Math.max(44, Math.min(maxTopH, Math.min(130, lastRect.bottom - firstRect.top)));
+        const wrapW = Math.max(76, Math.min(120, firstRect.width * 0.28));
+        if (!Number.isFinite(firstTableTop) || firstRect.top + 40 < firstTableTop) {
+          zones.push({
+            kind: "wrap",
+            preset: "wrap-left",
+            anchor: "",
+            label: "左上环绕",
+            rect: { left: firstRect.left, top: firstRect.top, right: firstRect.left + wrapW, bottom: firstRect.top + wrapH },
+          });
+          zones.push({
+            kind: "wrap",
+            preset: "wrap-right",
+            anchor: "",
+            label: "右上环绕",
+            rect: { left: firstRect.right - wrapW, top: firstRect.top, right: firstRect.right, bottom: firstRect.top + wrapH },
+          });
+        }
+      }
+
+      // 收集题干内每个可视段落/表格块的位置，映射到锚点列表（兼容 qb-render 的 .qb-text-run / .qb-table-wrap 结构）
       const blockRects = [];
-      stemBodies.forEach((body) => {
-        const directBlocks = Array.from(body.children).filter((el) => /^(P|DIV|BLOCKQUOTE|TABLE|UL|OL)$/i.test(el.tagName));
+      stems.forEach((stemEl) => {
+        const body = stemEl.querySelector(".qb-stem-body");
+        if (!body) return;
+        const directBlocks = Array.from(body.children).filter(
+          (el) => /^(P|DIV|BLOCKQUOTE|TABLE|UL|OL)$/i.test(el.tagName)
+            || el.classList?.contains("qb-table-wrap")
+            || el.classList?.contains("qb-text-run")
+        );
         if (directBlocks.length) {
-          directBlocks.forEach((el) => blockRects.push(el.getBoundingClientRect()));
+          directBlocks.forEach((el) => {
+            const r = el.getBoundingClientRect();
+            if (!r || r.height <= 0) return;
+            if (el.classList?.contains("qb-text-run")) {
+              const lines = String(el.textContent || "").split(/\r?\n/).filter((l) => l.trim()).length;
+              if (lines > 1) {
+                for (let li = 0; li < lines; li += 1) {
+                  const y0 = r.top + (li / lines) * r.height;
+                  const y1 = r.top + ((li + 1) / lines) * r.height;
+                  blockRects.push({ left: r.left, right: r.right, top: y0, bottom: y1 });
+                }
+                return;
+              }
+            }
+            blockRects.push(r);
+          });
         } else {
-          blockRects.push(body.getBoundingClientRect());
+          const r = body.getBoundingClientRect();
+          if (r && r.height > 0) blockRects.push(r);
         }
       });
 
       if (choices.length) {
         const totalSpan = Math.max(32, lastRect.bottom - firstRect.top);
         choices.forEach((choice, idx) => {
-          const y = idx < blockRects.length
-            ? blockRects[idx].bottom
+          const refRect = idx < blockRects.length ? blockRects[idx] : null;
+          const y = refRect
+            ? refRect.bottom
             : firstRect.top + ((idx + 1) / (choices.length + 1)) * totalSpan;
+          const left = refRect ? Math.min(firstRect.left + 8, refRect.left) : firstRect.left + 8;
+          const right = refRect ? Math.max(firstRect.right - 8, refRect.right) : firstRect.right - 8;
+          const shortPreview = choice.preview
+            ? (choice.preview.length > 10 ? `${choice.preview.slice(0, 10)}…` : choice.preview)
+            : "";
           zones.push({
             kind: "anchor",
             anchor: choice.anchor,
-            label: `插在第 ${choice.index + 1} 段后`,
-            rect: { left: firstRect.left + 8, right: firstRect.right - 8, top: y, bottom: y + 4 },
+            label: shortPreview ? `插在第 ${choice.index + 1} 段后（${shortPreview}）` : `插在第 ${choice.index + 1} 段后`,
+            rect: { left, right, top: y, bottom: y + 4 },
           });
         });
       }
@@ -844,7 +1300,7 @@
         kind: "anchor",
         anchor: "",
         label: "放到题干末尾",
-        rect: { left: firstRect.left + 8, right: firstRect.right - 8, top: lastRect.bottom + 4, bottom: lastRect.bottom + 8 },
+        rect: { left: lastRect.left + 8, right: lastRect.right - 8, top: lastRect.bottom + 4, bottom: lastRect.bottom + 8 },
       });
       return zones;
     }
@@ -860,49 +1316,95 @@
       let ghost = null;
       let ghostLabel = null;
       let hotZone = null;
+      let scrollRaf = 0;
+      let lastClientX = startX;
+      let lastClientY = startY;
+
+      const mountDropVisuals = () => {
+        zoneNodes.forEach((n) => n.remove());
+        zoneNodes = [];
+        zones = buildDropZones(figIndex);
+        const host = portalHost();
+        zones.forEach((z) => {
+          const el = doc.createElement("div");
+          if (z.kind === "wrap" || z.kind === "same_row") {
+            el.className = `qb-fig-drop-zone no-print${z.kind === "same_row" ? " is-merge" : ""}`;
+            el.textContent = z.label;
+            el.style.left = `${Math.round(z.rect.left)}px`;
+            el.style.top = `${Math.round(z.rect.top)}px`;
+            el.style.width = `${Math.round(z.rect.right - z.rect.left)}px`;
+            el.style.height = `${Math.round(z.rect.bottom - z.rect.top)}px`;
+          } else {
+            el.className = "qb-fig-drop-line no-print";
+            el.style.left = `${Math.round(z.rect.left)}px`;
+            el.style.top = `${Math.round(z.rect.top)}px`;
+            el.style.width = `${Math.round(Math.max(60, z.rect.right - z.rect.left))}px`;
+            const tag = doc.createElement("span");
+            tag.className = "qb-fig-drop-line-tag";
+            tag.textContent = z.label;
+            el.append(tag);
+          }
+          z._el = el;
+          host.append(el);
+          zoneNodes.push(el);
+        });
+      };
+
+      const updateHotTarget = () => {
+        hotZone = computeDropTarget({ x: lastClientX, y: lastClientY }, zones);
+        zones.forEach((z) => z._el?.classList.toggle("is-hot", z === hotZone));
+        if (ghostLabel) {
+          ghostLabel.textContent = hotZone ? `松开即可：${hotZone.label}` : "拖到表格旁、环绕区或段落间松开";
+          ghostLabel.classList.toggle("is-ready", Boolean(hotZone));
+        }
+      };
+
+      const stepAutoScroll = () => {
+        scrollRaf = 0;
+        if (!started || !activeDrag) return;
+        const vh = win.innerHeight || 800;
+        const edge = 56;
+        let delta = 0;
+        if (lastClientY < edge) delta = -Math.max(6, Math.round((edge - lastClientY) * 0.35));
+        else if (lastClientY > vh - edge) delta = Math.max(6, Math.round((lastClientY - (vh - edge)) * 0.35));
+        if (delta !== 0 && typeof win.scrollBy === "function") {
+          const prevY = win.scrollY || 0;
+          win.scrollBy(0, delta);
+          if ((win.scrollY || 0) !== prevY) {
+            mountDropVisuals();
+            updateHotTarget();
+          }
+          if (typeof win.requestAnimationFrame === "function") {
+            scrollRaf = win.requestAnimationFrame(stepAutoScroll);
+          }
+        }
+      };
 
       const teardownVisuals = () => {
+        if (scrollRaf && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(scrollRaf);
+        scrollRaf = 0;
         frame.classList.remove("qb-fig-dragging");
+        if (quickBarEl) quickBarEl.hidden = false;
         zoneNodes.forEach((n) => n.remove());
         zoneNodes = [];
         if (ghost) { ghost.remove(); ghost = null; }
       };
 
       const onMove = (ev) => {
+        lastClientX = ev.clientX;
+        lastClientY = ev.clientY;
         const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
         if (!started) {
           if (dist < DRAG_THRESHOLD_PX) return;
           started = true;
           activeDrag = { figIndex };
           closePopover();
+          if (quickBarEl) quickBarEl.hidden = true;
           frame.classList.add("qb-fig-dragging");
-          zones = buildDropZones();
+          mountDropVisuals();
           const host = portalHost();
-          zones.forEach((z) => {
-            const el = doc.createElement("div");
-            if (z.kind === "wrap") {
-              el.className = "qb-fig-drop-zone";
-              el.textContent = z.label;
-              el.style.left = `${Math.round(z.rect.left)}px`;
-              el.style.top = `${Math.round(z.rect.top)}px`;
-              el.style.width = `${Math.round(z.rect.right - z.rect.left)}px`;
-              el.style.height = `${Math.round(z.rect.bottom - z.rect.top)}px`;
-            } else {
-              el.className = "qb-fig-drop-line";
-              el.style.left = `${Math.round(z.rect.left)}px`;
-              el.style.top = `${Math.round(z.rect.top)}px`;
-              el.style.width = `${Math.round(Math.max(60, z.rect.right - z.rect.left))}px`;
-              const tag = doc.createElement("span");
-              tag.className = "qb-fig-drop-line-tag";
-              tag.textContent = z.label;
-              el.append(tag);
-            }
-            z._el = el;
-            host.append(el);
-            zoneNodes.push(el);
-          });
           ghost = doc.createElement("div");
-          ghost.className = "qb-fig-drag-ghost";
+          ghost.className = "qb-fig-drag-ghost no-print";
           const img = frame.querySelector("img");
           if (img?.src) {
             const thumb = doc.createElement("img");
@@ -912,7 +1414,7 @@
           }
           ghostLabel = doc.createElement("div");
           ghostLabel.className = "qb-fig-drag-ghost-label";
-          ghostLabel.textContent = "拖到左/右环绕或段落间";
+          ghostLabel.textContent = "拖到表格旁、环绕区或段落间松开";
           ghost.append(ghostLabel);
           host.append(ghost);
         }
@@ -920,10 +1422,10 @@
           ghost.style.left = `${Math.round(ev.clientX)}px`;
           ghost.style.top = `${Math.round(ev.clientY)}px`;
         }
-        hotZone = computeDropTarget({ x: ev.clientX, y: ev.clientY }, zones);
-        zones.forEach((z) => z._el?.classList.toggle("is-hot", z === hotZone));
-        if (ghostLabel) {
-          ghostLabel.textContent = hotZone ? `松开：${hotZone.label}` : "拖到左/右环绕或段落间";
+        updateHotTarget();
+        const vh = win.innerHeight || 800;
+        if (!scrollRaf && (lastClientY < 56 || lastClientY > vh - 56) && typeof win.requestAnimationFrame === "function") {
+          scrollRaf = win.requestAnimationFrame(stepAutoScroll);
         }
       };
 
@@ -934,12 +1436,25 @@
         teardownVisuals();
         activeDrag = null;
         if (!started || cancelled || !hotZone) return;
-        if (hotZone.kind === "wrap") {
-          const next = applyLayoutPreset(getFigures(), figIndex, hotZone.preset);
-          emitChange(next, { type: "layout", figIndex, preset: hotZone.preset });
+        if (hotZone.kind === "same_row") {
+          emitChange(getFigures(), {
+            type: "same_row_merge",
+            figIndex,
+            targetFigIndex: hotZone.targetFigIndex,
+            anchor: hotZone.targetAnchor,
+            enabled: true,
+          });
+        } else if (hotZone.kind === "wrap") {
+          const hasZoneAnchor = typeof hotZone.anchor === "string";
+          const next = hasZoneAnchor
+            ? applyLayoutAndAnchor(getFigures(), figIndex, hotZone.preset, hotZone.anchor)
+            : applyLayoutPreset(getFigures(), figIndex, hotZone.preset);
+          const meta = { type: "layout", figIndex, preset: hotZone.preset };
+          if (hasZoneAnchor) meta.anchor = hotZone.anchor;
+          emitChange(next, meta);
         } else if (hotZone.kind === "anchor") {
           const next = applyAnchorChange(getFigures(), figIndex, hotZone.anchor, { clearFloat: true });
-          emitChange(next, { type: "anchor", figIndex, anchor: hotZone.anchor });
+          emitChange(next, { type: "anchor", figIndex, anchor: hotZone.anchor, clearFloat: true });
         }
       };
       const onUp = () => finish(false);
@@ -949,13 +1464,22 @@
       win.addEventListener("pointercancel", onCancel);
     }
 
+    function onContainerDragStart(event) {
+      const frame = event.target.closest?.(".qb-figure[data-fig-index]");
+      if (frame && isEditableFrame(frame)) {
+        event.preventDefault();
+      }
+    }
+
     function onContainerPointerDown(event) {
       if (isDisabled() || activeResize || activeDrag) return;
-      if (event.target.closest?.(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-action")) return;
+      if (event.target.closest?.(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-action, .qb-fig-row-pill")) return;
       const frame = event.target.closest?.(".qb-figure[data-fig-index]");
-      if (!frame || !container.contains(frame) || frame.classList.contains("qb-figure-missing")) return;
+      if (!isEditableFrame(frame)) return;
       const idx = Number(frame.dataset.figIndex);
       if (!Number.isInteger(idx)) return;
+      // NOTE: 阻止浏览器原生的图片拖影和文本选区，确保用户按住未选中的图片一次拖动即可流畅换位。
+      if (event.button === 0) event.preventDefault();
       event.stopPropagation();
       const wasSelected = selectedIndex === idx;
       if (!wasSelected) select(idx, { openMenu: false });
@@ -964,9 +1488,9 @@
 
     function onContainerDblClick(event) {
       if (isDisabled() || activeResize || activeDrag) return;
-      if (event.target.closest?.(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-action")) return;
+      if (event.target.closest?.(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-action, .qb-fig-row-pill")) return;
       const frame = event.target.closest?.(".qb-figure[data-fig-index]");
-      if (!frame || !container.contains(frame) || frame.classList.contains("qb-figure-missing")) return;
+      if (!isEditableFrame(frame)) return;
       const idx = Number(frame.dataset.figIndex);
       if (!Number.isInteger(idx)) return;
       event.preventDefault();
@@ -977,6 +1501,7 @@
     function onDocPointerDown(event) {
       if (destroyed || selectedIndex === null) return;
       if (popoverEl && popoverEl.contains(event.target)) return;
+      if (quickBarEl && quickBarEl.contains(event.target)) return;
       const frame = figureNode(selectedIndex);
       if (frame && frame.contains(event.target)) return;
       deselect();
@@ -1019,12 +1544,15 @@
 
     function onViewportChange() {
       syncPaperScale();
+      const selFrame = figureNode(selectedIndex);
+      if (quickBarEl && selFrame) positionQuickBar(selFrame);
       if (popoverOpen && popoverEl) {
-        const trigger = figureNode(selectedIndex)?.querySelector(".qb-fig-layout-trigger") || figureNode(selectedIndex);
+        const trigger = selFrame?.querySelector(".qb-fig-layout-trigger") || selFrame;
         if (trigger) positionPopover(trigger);
       }
     }
 
+    container.addEventListener("dragstart", onContainerDragStart);
     container.addEventListener("pointerdown", onContainerPointerDown);
     container.addEventListener("dblclick", onContainerDblClick);
     doc.addEventListener("pointerdown", onDocPointerDown, true);
@@ -1049,8 +1577,9 @@
         decorateHoverPills();
         if (selectedIndex !== null) {
           const frame = figureNode(selectedIndex);
-          if (frame && !frame.classList.contains("qb-figure-missing")) {
+          if (isEditableFrame(frame)) {
             mountChrome(frame, selectedIndex);
+            renderQuickBar(frame, selectedIndex);
             if (popoverOpen) renderPopover(frame, selectedIndex);
           } else {
             deselect();
@@ -1062,8 +1591,9 @@
       getSelectedIndex() { return selectedIndex; },
       destroy() {
         destroyed = true;
-        deselect();
-        container.classList.remove("qb-fig-editable");
+        deselect(true);
+        container.classList.remove("qb-fig-editable", "qb-fig-stem-only");
+        container.removeEventListener("dragstart", onContainerDragStart);
         container.removeEventListener("pointerdown", onContainerPointerDown);
         container.removeEventListener("dblclick", onContainerDblClick);
         doc.removeEventListener("pointerdown", onDocPointerDown, true);
@@ -1087,6 +1617,8 @@
     presetKeyFor,
     applyLayoutPreset,
     applyAnchorChange,
+    applyLayoutAndAnchor,
+    findStemTableTargets,
     applyRowGroupToggle,
     applyWidthMm,
     resetFigureDisplay,

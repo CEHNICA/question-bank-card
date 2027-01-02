@@ -205,6 +205,24 @@ test("stemParagraphAnchors: 列出可插图段落且不重复列出末尾段", (
   assert.ok(choices[0].anchor.endsWith("可供使用的器材如下。"));
 });
 
+test("stemParagraphAnchors: 下拉摘要是人话，不露 LaTeX 与表格源码", () => {
+  const stem = [
+    "绘制了如下统计图表：",
+    "| 组别 | 分数/分 | 频数 |",
+    "| --- | --- | --- |",
+    "| $A$ | $60 < x \\le 70$ | 38 |",
+    "| $D$ | $90 < x \\le 100$ | $m$ |",
+    "（1）求得 $m=$___，$n=$___；",
+    "（2）求 $\\frac{1}{2}\\pi$ 的值。",
+  ].join("\n");
+  const previews = QB.stemParagraphAnchors(stem).map((item) => item.preview);
+  assert.ok(previews.includes("〔表格 3 行〕"), previews.join(" / "));
+  assert.ok(previews.some((text) => text.includes("m=___")), previews.join(" / "));
+  previews.forEach((text) => assert.doesNotMatch(text, /[$\\{}]/, `摘要不该出现源码字符：${text}`));
+  assert.equal(QB.readableStemPreview("$90 < x \\le 100$"), "90 < x ≤ 100");
+  assert.equal(QB.readableStemPreview("$\\frac{1}{2}\\pi$"), "(1)/(2)π");
+});
+
 test("renderQuestion: 同行 4 图段间插图渲染为 .qb-figure-row-group.has-captions 且保留原比例权重", () => {
   const prevDoc = global.document;
   global.document = mkDoc();
@@ -330,6 +348,27 @@ test("组卷本卷临时覆写: applyFigureLayoutOverrides + ExamLayout.normaliz
   const unwrapped = QB.applyFigureLayoutOverrides(forced, { anchor: "", same_row: false });
   assert.equal("anchor" in unwrapped[0], false);
   assert.equal("row_group" in unwrapped[0], false);
+
+  // 只点「同行一行」、没指定位置：挂在不同段落后的两张图要自动归拢到同一位置，
+  // 否则分块渲染会把它们拆成上下两行。
+  const scattered = [
+    { slot: "stem", url: "/m/1.png", anchor: "第一段。", anchor_host: "stem" },
+    { slot: "stem", url: "/m/2.png", anchor: "第二段。", anchor_host: "stem" },
+    { slot: "A", url: "/m/a.png" },
+  ];
+  const gathered = QB.applyFigureLayoutOverrides(scattered, { same_row: true });
+  assert.equal(gathered[0].anchor, "第一段。");
+  assert.equal(gathered[1].anchor, "第一段。", "第二张图跟随第一张图的位置");
+  assert.equal(gathered[1].row_group, "paper_r1");
+  assert.equal(scattered[1].anchor, "第二段。", "不能污染原数据");
+  assert.equal("anchor" in gathered[2], false, "选项图不受影响");
+  // 第一张图本来就在题干末尾：整组都回到末尾
+  const tailFirst = QB.applyFigureLayoutOverrides([
+    { slot: "stem", url: "/m/1.png" },
+    { slot: "stem", url: "/m/2.png", anchor: "第二段。", anchor_host: "stem" },
+  ], { same_row: true });
+  assert.equal("anchor" in tailFirst[1], false);
+  assert.equal(tailFirst[1].row_group, "paper_r1");
 
   // ExamLayout.normalize 保留本卷 anchor 和 same_row
   const normalized = ExamLayout.normalize({

@@ -372,8 +372,11 @@
           difficultyStars: (f.difficultyStars || []).slice(),
           difficultyMinStar: f.difficultyMinStar || null,
           hasAnswer: !!f.hasAnswer,
+          missingAnswer: !f.hasAnswer && !!f.missingAnswer,
           hasAnalysis: !!f.hasAnalysis,
+          missingAnalysis: !f.hasAnalysis && !!f.missingAnalysis,
           hasOneNote: !!f.hasOneNote,
+          bodyMode: f.bodyMode || '',
           selectedTagIds: (f.selectedTagIds || []).slice(),
           excludedTagIds: (f.excludedTagIds || []).slice(),
           tagLogic: f.tagLogic || 'and',
@@ -476,6 +479,56 @@
       return true;
     }
 
+    /**
+     * 将自定义智能文件夹规则映射为 /api/library 支持的查询参数，便于大题库按需补拉命中题目。
+     * @param {Object} spec 归一化后的筛选条件
+     * @returns {URLSearchParams} 查询参数对象
+     */
+    function buildCustomSmartFolderLibraryQueryParams(spec) {
+      const params = new URLSearchParams();
+      if (!spec || typeof spec !== 'object') return params;
+      const q = String(spec.keyword || '').trim();
+      if (q) params.set('q', q);
+      if (spec.paperId) params.set('document', String(spec.paperId));
+      else if (Array.isArray(spec.folderPaperIds) && spec.folderPaperIds.length === 1 && spec.folderPaperIds[0]) {
+        params.set('document', String(spec.folderPaperIds[0]));
+      }
+      if (Array.isArray(spec.questionTypes) && spec.questionTypes.length) {
+        params.set('type', spec.questionTypes.join(','));
+      }
+      if (spec.hasAnswer) params.set('answer', 'yes');
+      else if (spec.missingAnswer) params.set('answer', 'no');
+      if (spec.hasAnalysis) params.set('has_analysis', 'yes');
+      else if (spec.missingAnalysis) params.set('has_analysis', 'no');
+      if (spec.bodyMode === 'source_image' || spec.bodyMode === 'text') {
+        params.set('body_mode', spec.bodyMode);
+      }
+      if (spec.excludeUsedMode) {
+        if (String(spec.excludeUsedMode).startsWith('batch:')) {
+          params.set('exclude_used_batch', String(spec.excludeUsedMode).slice(6));
+        } else {
+          params.set('exclude_used_days', String(spec.excludeUsedMode));
+        }
+      }
+      if (Array.isArray(spec.selectedTagIds) && spec.selectedTagIds.length) {
+        params.set(spec.tagLogic === 'or' ? 'tag_any' : 'tag_all', spec.selectedTagIds.join(','));
+      } else if (Array.isArray(spec.folderTagIds) && spec.folderTagIds.length) {
+        params.set('tag_any', spec.folderTagIds.join(','));
+      }
+      if (Array.isArray(spec.excludedTagIds) && spec.excludedTagIds.length) {
+        params.set('tag_not', spec.excludedTagIds.join(','));
+      }
+      if (spec.tagAgePreset) {
+        params.set('tag_age', String(spec.tagAgePreset));
+      }
+      if (spec.smartFilter === 'recent') {
+        const winKey = typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(spec.recentWindow) : (spec.recentWindow || '30d');
+        params.set('viewed', winKey);
+        if (spec.recentOnlyOneNote) params.set('viewed_source', 'onenote');
+      }
+      return params;
+    }
+
     async function ensureFolderNodeQuestionsLoaded(node, spec, opts = null) {
       if (!spec) return true;
       const docIds = collectFolderNodeDocumentIds(node, spec);
@@ -534,6 +587,16 @@
           const url = `${API_BASE}/api/library?tag_any=${encodeURIComponent(spec.folderTagIds.join(','))}&bulk=1&limit=100&offset=0&slim=1`;
           const ok = await fetchAndUpsertLibrarySlice(url, '读取标签题目失败');
           if (!ok) return false;
+        }
+      }
+      if (node && node.type === 'custom') {
+        const params = buildCustomSmartFolderLibraryQueryParams(spec);
+        const queryStr = params.toString();
+        if (queryStr) {
+          const url = `${API_BASE}/api/library?${queryStr}&bulk=1&limit=500&offset=0&slim=1`;
+          const ok = await fetchAndUpsertLibrarySlice(url, '读取智能文件夹题目失败');
+          if (!ok) return false;
+          if (typeof renderFolderTree === 'function') renderFolderTree();
         }
       }
       return true;

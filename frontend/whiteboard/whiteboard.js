@@ -55,6 +55,10 @@
   const CARD_IMAGE_ONLY_WIDTH_MIN = 220;
   const CARD_IMAGE_ONLY_WIDTH_MAX = 960;
   const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;
+  const CARD_SCALE_MIN = 0.55;
+  const CARD_SCALE_MAX = 2.4;
+  const CARD_WIDTH_MIN = 260;
+  const CARD_WIDTH_MAX = 2200;
 
   const INK_SWATCHES = [
     { hex: '#1c242b', name: '墨黑' },
@@ -168,6 +172,33 @@
     return { x, y };
   }
 
+  /**
+   * 判定数位笔悬停进入时是否触发「寻笔收缩光环」：
+   * 仅当笔离开感应区超过 minAwayMs（默认 800ms）后再次靠近白板时触发，
+   * 写字中途短暂抬笔换字不会重复闪动打扰注意力。
+   */
+  function shouldTriggerPenEntryBeacon({ prevSeenAt = 0, wasInside = false, nowMs = Date.now(), minAwayMs = 800 } = {}) {
+    if (wasInside) return false;
+    const prev = Number(prevSeenAt) || 0;
+    const now = Number(nowMs) || 0;
+    if (prev <= 0) return true;
+    return (now - prev) >= Math.max(0, Number(minAwayMs) || 0);
+  }
+
+  /**
+   * 计算空白新题卡下方「在此开始演算」起写锚点的舞台坐标；超出可视区域时返回 null。
+   */
+  function computeBlankBoardStartCuePos(cardStageRect, stageSize) {
+    if (!cardStageRect || !stageSize) return null;
+    const sw = Number(stageSize.width) || 0;
+    const sh = Number(stageSize.height) || 0;
+    if (sw < 240 || sh < 180 || cardStageRect.w < 80 || cardStageRect.h < 28) return null;
+    const x = Math.round(cardStageRect.x + 14);
+    const y = Math.round(cardStageRect.y + cardStageRect.h + 28);
+    if (x < 16 || x > sw - 140 || y < 72 || y > sh - 36) return null;
+    return { x, y };
+  }
+
   window.WhiteboardPenCycle = {
     PEN_CYCLE_ORDER,
     PEN_TOOL_META,
@@ -175,6 +206,8 @@
     computeNextPenTool,
     computeStrokeSampleStyle,
     computePenHudPosition,
+    shouldTriggerPenEntryBeacon,
+    computeBlankBoardStartCuePos,
   };
 
   const state = {
@@ -233,6 +266,15 @@
     lastPointerCanvas: null,
     lastPenActivityAt: 0,
     lastPointerDownType: '',
+    penHover: {
+      active: false,
+      stageX: 0,
+      stageY: 0,
+      lastSeenAt: 0,
+      leftAt: 0,
+      beacon: null,
+      staleTimer: null,
+    },
     inputMode: 'mouse',
     mouseInteractOnly: false,
     isParametricRebuild: false,
@@ -380,6 +422,7 @@
     companionOpen: false,
     companionUiMounted: false,
     companionUiInstance: null,
+    companionGatedListeners: [],
     lastCompanionPluginVersion: '',
     stagePointerRect: null,
     spatialPins: [],
@@ -390,6 +433,21 @@
     activeCardLayout: null,
     cardFigBarOpen: false,
     cardFigBarFigureIdx: 0,
+    cardResizeBarOpen: false,
+    cardResizeDrag: {
+      active: false,
+      pointerId: null,
+      cardEl: null,
+      linkedFigures: [],
+      startClientX: 0,
+      startClientY: 0,
+      origCardBox: null,
+      baseWidth: 0,
+      currentMat: null,
+      scaleFactor: 1,
+      moved: false,
+      detached: false,
+    },
     cardResizing: false,
     pendingCardFigureWidth: null,
     cardFigDrag: {
@@ -1522,6 +1580,9 @@
       delete els.canvasStage.dataset.toolCursor;
       els.canvasStage.style.removeProperty('--wb-tool-cursor');
     }
+    if (state.penHover?.active && typeof ensureLaserLoop === 'function') {
+      ensureLaserLoop();
+    }
   }
 
   function updatePenSizeSliderPreviewLightweight(idx) {
@@ -1667,7 +1728,7 @@
     const hasOverlay = Boolean(
       state.activeParamShapeEntry || state.armedShapeMoveEntry || state.lastSnappedEntry
       || state.activeSnapRing || state.objectSnapFeedback || state.selectedSharedNodeId
-      || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active
+      || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.cardResizeDrag?.active
       || state.paramHandleDrag?.active || state.spaceDrag?.active
       || state.axesInteraction?.active || state.axesSnip?.dragging || state.axesHover
       || state.mathPanel?.open || state.paramCard?.open
@@ -2027,6 +2088,7 @@
     if (typeof clearArmedShapeMove === 'function') clearArmedShapeMove();
     if (typeof clearCanvasImageOverlay === 'function') clearCanvasImageOverlay();
     if (typeof hideCardFigBar === 'function') hideCardFigBar();
+    if (typeof hideCardResizeBar === 'function') hideCardResizeBar();
     if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
     if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
     if (state.dismissedAxesPairs) state.dismissedAxesPairs.clear();
@@ -2109,6 +2171,7 @@
       const cur = state.inputMode === 'pen' ? 'pen' : 'mouse';
       if (els.canvasStage) els.canvasStage.dataset.inputMode = cur;
       if (document.documentElement?.dataset) document.documentElement.dataset.wbInputMode = cur;
+      if (typeof syncQuestionCardResizeOverlay === 'function') syncQuestionCardResizeOverlay();
     };
     if (typeof Promise === 'function') {
       // 输入源切换多半发生在 pointerdown 首行，延后到事件结束再写 data 属性，
@@ -2118,6 +2181,8 @@
       applyModeUi();
     }
     if (next === 'pen') {
+      if (typeof hideCardResizeBar === 'function') hideCardResizeBar();
+      if (els.cardResizeHandle) els.cardResizeHandle.hidden = true;
       if (state.activeImageOverlay?.subtle && !state.activeImageOverlay?.showPill) {
         clearCanvasImageOverlay();
       }
@@ -2127,6 +2192,8 @@
       }
       els.canvasStage?.classList.remove('is-param-handle-hover');
       setShapeMoveHover(false);
+    } else if (typeof clearPenHoverState === 'function') {
+      clearPenHoverState({ markLeft: false, redraw: true });
     }
     // 切换输入源时立即刷新覆盖层：仅当确有覆盖层需要擦除/重绘时才启动激光帧循环。
     if (hadOverlay && typeof ensureLaserLoop === 'function') ensureLaserLoop();
@@ -5214,7 +5281,7 @@
   function isAxesMouseInteractionAllowed(evt) {
     if (evt && evt.pointerType === 'pen') return false;
     if (state.inputMode === 'pen') return false;
-    if (state.isStrokeActive || state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.spaceDrag?.active) {
+    if (state.isStrokeActive || state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.cardResizeDrag?.active || state.spaceDrag?.active) {
       return false;
     }
     if (state.axesSnip?.armed || state.axesSnip?.dragging) return false;
@@ -8891,10 +8958,181 @@
       }
     }
 
+    // 7. 数位笔入场「寻笔收缩光环」+ 悬停高对比彩色焦点准星（落笔瞬间隐去，零遮挡字迹）
+    const ph = state.penHover;
+    if (ph) {
+      if (ph.beacon) {
+        const elapsed = now - ph.beacon.bornAt;
+        if (elapsed >= ph.beacon.duration) {
+          ph.beacon = null;
+        } else {
+          keepRunning = true;
+          const t = Math.max(0, Math.min(1, elapsed / Math.max(1, ph.beacon.duration)));
+          const ease = 1 - Math.pow(1 - t, 3);
+          const bx = ph.active ? ph.stageX : ph.beacon.x;
+          const by = ph.active ? ph.stageY : ph.beacon.y;
+          const radius = 44 - (44 - 9) * ease;
+          const fade = t < 0.2 ? (t / 0.2) : (1 - (t - 0.2) / 0.8);
+          const color = ph.beacon.color || '#1c242b';
+          ctx.save();
+          // 柔和收缩填充光晕
+          ctx.fillStyle = color;
+          ctx.globalAlpha = Math.max(0, fade * 0.14);
+          ctx.beginPath();
+          ctx.arc(bx, by, Math.max(4, radius * 0.42), 0, Math.PI * 2);
+          ctx.fill();
+          // 白色外描边 + 墨色收缩环，在浅色纸面与深色题干上都一眼可辨
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.globalAlpha = Math.max(0, fade * 0.85);
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(bx, by, radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = Math.max(0, fade * 0.88);
+          ctx.lineWidth = 2.1;
+          ctx.beginPath();
+          ctx.arc(bx, by, radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      if (
+        state.inputMode === 'pen' &&
+        ph.active &&
+        !state.isStrokeActive &&
+        !(isLaserActive && state.laserConfig.mode === 'spotlight')
+      ) {
+        const style = resolveActivePenReticleStyle();
+        const px = ph.stageX;
+        const py = ph.stageY;
+        ctx.save();
+        if (style.mode === 'eraser') {
+          const er = style.radius || 10;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.arc(px, py, er, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = '#475569';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(px, py, er, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          const outerR = style.mode === 'highlighter' ? 12 : 9;
+          const dotR = style.mode === 'highlighter' ? 4.2 : 3.2;
+          // 外淡圈（带白边增强对比）
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(px, py, outerR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = style.color;
+          ctx.globalAlpha = style.mode === 'highlighter' ? 0.55 : 0.42;
+          ctx.lineWidth = 1.35;
+          ctx.beginPath();
+          ctx.arc(px, py, outerR, 0, Math.PI * 2);
+          ctx.stroke();
+          // 笔尖实心焦点圆点 + 白色描边
+          ctx.globalAlpha = 0.96;
+          ctx.fillStyle = style.color;
+          ctx.beginPath();
+          ctx.arc(px, py, dotR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
     ctx.restore();
     if (keepRunning) {
       state.laserState.rafId = window.requestAnimationFrame(renderLaserFrame);
     }
+  }
+
+  function resolveActivePenReticleStyle() {
+    const toolKey = String(state.activeTool || 'pen-0');
+    if (toolKey === 'eraser') {
+      const thickness = Number(state.eraserConfig?.thickness) || 14;
+      return {
+        mode: 'eraser',
+        color: '#475569',
+        radius: Math.max(7, Math.min(18, Math.round(thickness * 0.58))),
+      };
+    }
+    if (toolKey === 'laser') {
+      return { mode: 'pen', color: state.laserConfig?.color || '#ef4444', radius: 9 };
+    }
+    if (toolKey.startsWith('pen-')) {
+      const idx = Number(toolKey.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (cfg) {
+        return {
+          mode: cfg.isHighlighter ? 'highlighter' : 'pen',
+          color: cfg.color || '#1c242b',
+          radius: cfg.isHighlighter ? 12 : 9,
+        };
+      }
+    }
+    return { mode: 'dot', color: '#157a5e', radius: 8 };
+  }
+
+  function clearPenHoverState({ markLeft = false, redraw = true } = {}) {
+    const ph = state.penHover;
+    if (!ph) return;
+    if (ph.staleTimer) {
+      clearTimeout(ph.staleTimer);
+      ph.staleTimer = null;
+    }
+    const hadVisual = Boolean(ph.active || ph.beacon);
+    ph.active = false;
+    ph.beacon = null;
+    if (markLeft) ph.leftAt = Date.now();
+    if (redraw && hadVisual && typeof ensureLaserLoop === 'function') {
+      ensureLaserLoop();
+    }
+  }
+
+  function updatePenHoverFromEvent(evt) {
+    if (!evt || evt.pointerType !== 'pen' || evt.buttons !== 0 || state.isStrokeActive || !els.canvasStage) return;
+    const ph = state.penHover;
+    if (!ph) return;
+    const rect = state.stagePointerRect || els.canvasStage.getBoundingClientRect();
+    const stageX = evt.clientX - rect.left;
+    const stageY = evt.clientY - rect.top;
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) return;
+    const nowMs = Date.now();
+    if (shouldTriggerPenEntryBeacon({ prevSeenAt: ph.lastSeenAt, wasInside: ph.active, nowMs, minAwayMs: 800 })) {
+      const style = resolveActivePenReticleStyle();
+      ph.beacon = {
+        x: stageX,
+        y: stageY,
+        bornAt: performance.now(),
+        duration: 340,
+        color: style.color,
+      };
+    }
+    ph.active = true;
+    ph.stageX = stageX;
+    ph.stageY = stageY;
+    ph.lastSeenAt = nowMs;
+    if (ph.staleTimer) clearTimeout(ph.staleTimer);
+    // Windows 数位笔垂直抬离感应区时常不立刻发 pointerleave，650ms 无悬停信号自动隐去焦点并在下次靠近时重新触发寻笔光环
+    ph.staleTimer = setTimeout(() => {
+      ph.staleTimer = null;
+      if (ph.active && !state.isStrokeActive) {
+        ph.active = false;
+        ph.leftAt = Date.now();
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
+    }, 650);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function setupLaserPointer() {
@@ -9954,6 +10192,8 @@
     if (typeof clearCanvasImageOverlay === 'function') clearCanvasImageOverlay();
     if (typeof hideCardFigBar === 'function') hideCardFigBar();
     if (els.cardFigHandle) els.cardFigHandle.hidden = true;
+    if (typeof hideCardResizeBar === 'function') hideCardResizeBar();
+    if (els.cardResizeHandle) els.cardResizeHandle.hidden = true;
     if (state.dismissedAxesPairs) state.dismissedAxesPairs.clear();
     hideSnapPill();
     hideLassoMagicBar();
@@ -10173,20 +10413,23 @@
       archiveRuntime.nextCommandIsRedo = false;
       archiveRecordBoardChange(wasRedo ? 'redo' : 'done', wasRedo ? {} : { erase_command: isErase });
       let answerSlot = null;
+      const companionMonitoring = isCompanionMonitoringEnabled();
       if (!state.suppressStrokeTelemetry) {
         syncStrokeTimeline({ now: nowMs, isParametricRebuild });
         scheduleHistoryFrameCapture({ force: isErase });
         if (!isErase && !isParametricRebuild) {
-          const slotHit = detectLatestStrokeAnswerSlot();
+          const slotHit = companionMonitoring ? detectLatestStrokeAnswerSlot() : null;
           if (slotHit) answerSlot = { answerZone: slotHit.zone, answerTarget: slotHit.target };
         }
       }
-      emitCompanionEvent('ink', {
-        kind: isErase ? 'erase' : 'stroke',
-        nowMs,
-        suppressTelemetry: Boolean(state.suppressStrokeTelemetry),
-        answerSlot,
-      });
+      if (companionMonitoring) {
+        emitCompanionEvent('ink', {
+          kind: isErase ? 'erase' : 'stroke',
+          nowMs,
+          suppressTelemetry: Boolean(state.suppressStrokeTelemetry),
+          answerSlot,
+        });
+      }
       scheduleAutoSave();
       if (state.activeTool === 'select') setTimeout(() => syncLassoMagicBar(), 30);
     });
@@ -10206,7 +10449,9 @@
       syncStrokeTimeline({ now: Date.now() });
       scheduleHistoryFrameCapture({ force: true });
       archiveRecordBoardChange('undo');
-      emitCompanionEvent('ink', { kind: 'undo', nowMs: Date.now(), suppressTelemetry: false });
+      if (isCompanionMonitoringEnabled()) {
+        emitCompanionEvent('ink', { kind: 'undo', nowMs: Date.now(), suppressTelemetry: false });
+      }
       scheduleAutoSave();
       if (state.activeTool === 'select') setTimeout(() => syncLassoMagicBar(), 30);
     });
@@ -14189,7 +14434,8 @@
         el.onerror = () => reject(new Error('SVG foreignObject rasterize error'));
         el.src = svgUrl;
       });
-      const dpr = Math.min(3, Math.max(2, Math.ceil(Number(window.devicePixelRatio) || 1)));
+      // 为中等宽度题卡采用 3x 栅格化，确保用户在白板中放大题目后文字与公式依然锐利清晰
+      const dpr = Math.min(3, Math.max(cardW <= 820 ? 3 : 2, Math.ceil(Number(window.devicePixelRatio) || 1)));
       const outCanvas = document.createElement('canvas');
       outCanvas.width = cardW * dpr;
       outCanvas.height = cardH * dpr;
@@ -14591,9 +14837,12 @@
           state.suppressCommandEvents = false;
         }
         reframeBoardForStage({ mode: 'initial' });
-        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
+        requestAnimationFrame(() => {
+          reframeBoardForStage({ mode: 'initial' });
+          if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+        });
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
-        if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
+        if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
         if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
         // 延迟 500ms 静默落盘初始题卡，避免刚打开/重开白板瞬间做 2x PNG 合成阻塞主线程导致卡顿
         clearTimeout(state.autoPlaceSaveTimer);
@@ -14611,9 +14860,12 @@
           state.suppressStrokeTelemetry = false;
         }
         reframeBoardForStage({ mode: 'initial' });
-        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
+        requestAnimationFrame(() => {
+          reframeBoardForStage({ mode: 'initial' });
+          if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+        });
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
-        if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
+        if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
         if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
         showToast('已将题目贴入画板左上方，配图已按比例排好（如需微调，悬停四角可缩放）', 'success');
       }
@@ -15153,6 +15405,234 @@
     return null;
   }
 
+  function resolveQuestionCardBaseWidth(cardEl, fallbackBox = null) {
+    if (cardEl && typeof cardEl.getAltText === 'function') {
+      const meta = parseQuestionCardLabel(cardEl.getAltText());
+      if (meta.isCard && Number(meta.cardWidth) > 0) return Number(meta.cardWidth);
+    }
+    if (state.activeCardLayout && Number(state.activeCardLayout.cardWidth) > 0) {
+      return Number(state.activeCardLayout.cardWidth);
+    }
+    const natW = Number(cardEl?.image?.image?.width || 0);
+    if (natW >= 400) return Math.round(natW / 2);
+    return fallbackBox && fallbackBox.w > 0 ? fallbackBox.w : 680;
+  }
+
+  /**
+   * 计算导入题卡从右下角等比缩放的目标几何（以左上角为锚点，防止过度缩扁或撑爆画布）
+   */
+  function computeQuestionCardResizeSpec(
+    origCardBox,
+    pointerCanvas,
+    {
+      baseWidth = 0,
+      minScale = CARD_SCALE_MIN,
+      maxScale = CARD_SCALE_MAX,
+      minWidth = CARD_WIDTH_MIN,
+      maxWidth = CARD_WIDTH_MAX,
+    } = {},
+  ) {
+    if (!origCardBox || origCardBox.w <= 0 || origCardBox.h <= 0 || !pointerCanvas) return null;
+    const anchor = { x: origCardBox.x, y: origCardBox.y };
+    const rawW = Number(pointerCanvas.x) - anchor.x;
+    const rawH = Number(pointerCanvas.y) - anchor.y;
+    const sx = rawW / Math.max(1, origCardBox.w);
+    const sy = rawH / Math.max(1, origCardBox.h);
+    let factor = Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy;
+    if (!Number.isFinite(factor)) factor = 1;
+    const refBaseW = Number(baseWidth) > 0 ? Number(baseWidth) : origCardBox.w;
+    const effMinW = Math.max(minWidth, refBaseW * minScale);
+    const effMaxW = Math.min(maxWidth, refBaseW * maxScale);
+    const minFactor = Math.max(0.15, effMinW / Math.max(1, origCardBox.w));
+    const maxFactor = Math.max(minFactor, effMaxW / Math.max(1, origCardBox.w));
+    factor = Math.max(minFactor, Math.min(maxFactor, factor));
+    const nextW = origCardBox.w * factor;
+    const nextH = origCardBox.h * factor;
+    return {
+      anchor,
+      factor,
+      scaleRatio: nextW / Math.max(1, refBaseW),
+      nextBox: { x: anchor.x, y: anchor.y, w: nextW, h: nextH },
+    };
+  }
+
+  /**
+   * 筛出仍贴合在题卡内的独立配图，缩放题卡时随题干以同一左上角锚点联动等比缩放；
+   * 已被用户拖离题卡另放他处的独立配图保持不动。
+   */
+  function collectAnchoredCardFigures(cardBox, figureEntries, { pad = 36 } = {}) {
+    if (!cardBox || cardBox.w <= 0 || cardBox.h <= 0 || !Array.isArray(figureEntries)) return [];
+    const left = cardBox.x - pad;
+    const right = cardBox.x + cardBox.w + pad;
+    const top = cardBox.y - pad;
+    const bottom = cardBox.y + cardBox.h + pad;
+    return figureEntries.filter((entry) => {
+      const box = entry && entry.bbox;
+      if (!box || box.w <= 0 || box.h <= 0) return false;
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      return cx >= left && cx <= right && cy >= top && cy <= bottom;
+    });
+  }
+
+  function getAnchoredLiveQuestionFigures(cardBox) {
+    if (!cardBox || cardBox.w <= 0 || cardBox.h <= 0) return [];
+    const entries = getLiveQuestionFigureElements()
+      .map((el) => ({ el, bbox: safeElementBBox(el) }))
+      .filter((item) => item.bbox);
+    return collectAnchoredCardFigures(cardBox, entries).map((item) => item.el);
+  }
+
+  function hideCardResizeBar() {
+    const wasOpen = Boolean(state.cardResizeBarOpen)
+      || Boolean(els.cardResizeBar && !els.cardResizeBar.hidden)
+      || Boolean(els.cardResizeHandle && els.cardResizeHandle.classList.contains('is-active'));
+    state.cardResizeBarOpen = false;
+    if (!wasOpen) return;
+    if (els.cardResizeBar) els.cardResizeBar.hidden = true;
+    if (els.cardResizeHandle) els.cardResizeHandle.classList.remove('is-active');
+  }
+
+  function openCardResizeBar() {
+    if (state.inputMode !== 'mouse') return;
+    state.cardResizeBarOpen = true;
+    hideCardFigBar();
+    hideCardResizeBar();
+    clearCanvasImageOverlay();
+    hideSnapPill();
+    syncQuestionCardResizeOverlay();
+  }
+
+  function syncQuestionCardResizeOverlay() {
+    if (!els.cardResizeHandle || !els.canvasStage) return;
+    // 严格仅在监测到鼠标输入模式时展示题卡右下角缩放按钮，手写笔模式下彻底隐藏不干扰落笔
+    const canShow = Boolean(
+      state.inputMode === 'mouse'
+      && !isCurrentBoardReadOnly()
+      && state.activeTool !== 'select'
+      && !state.cardResizeDrag?.active
+      && !state.cardFigDrag?.active
+      && !state.imageDrag?.active
+      && !state.shapeDrag?.active
+    );
+    if (!canShow) {
+      els.cardResizeHandle.hidden = true;
+      if (els.cardResizeBar) els.cardResizeBar.hidden = true;
+      return;
+    }
+    const cardEl = findLiveQuestionCardElement();
+    const cardBox = cardEl ? safeElementBBox(cardEl) : null;
+    const rect = cardBox ? canvasBoxToStageRect(cardBox) : null;
+    if (!cardEl || !cardBox || !rect) {
+      els.cardResizeHandle.hidden = true;
+      hideCardResizeBar();
+      return;
+    }
+    const stageW = els.canvasStage.clientWidth || 1000;
+    const stageH = els.canvasStage.clientHeight || 700;
+    const hx = rect.x + rect.w;
+    const hy = rect.y + rect.h;
+    const visible = hx >= 24 && hx <= stageW - 8 && hy >= 56 && hy <= stageH - 8 && rect.w >= 48 && rect.h >= 32;
+    if (!visible) {
+      els.cardResizeHandle.hidden = true;
+      if (els.cardResizeBar) els.cardResizeBar.hidden = true;
+      return;
+    }
+    els.cardResizeHandle.style.left = `${Math.round(hx)}px`;
+    els.cardResizeHandle.style.top = `${Math.round(hy)}px`;
+    els.cardResizeHandle.hidden = false;
+    els.cardResizeHandle.classList.toggle('is-active', Boolean(state.cardResizeBarOpen));
+
+    if (els.cardResizeBar) {
+      if (!state.cardResizeBarOpen) {
+        els.cardResizeBar.hidden = true;
+      } else {
+        const baseWidth = resolveQuestionCardBaseWidth(cardEl, cardBox);
+        const pct = Math.max(20, Math.round((cardBox.w / Math.max(1, baseWidth)) * 100));
+        if (els.cardResizeScaleLabel) els.cardResizeScaleLabel.textContent = `${pct}%`;
+        els.cardResizeBar.querySelectorAll('button[data-card-resize-preset]').forEach((btn) => {
+          const presetPct = Math.round((Number(btn.dataset.cardResizePreset) || 1) * 100);
+          btn.classList.toggle('is-active', Math.abs(pct - presetPct) <= 3);
+        });
+        const barHalfW = 136;
+        const left = Math.max(barHalfW + 8, Math.min(stageW - barHalfW - 8, hx - 36));
+        const preferBelow = hy + 18;
+        const showBelow = preferBelow + 38 <= stageH || hy - 18 < 92;
+        const top = showBelow ? Math.min(stageH - 42, preferBelow) : (hy - 18);
+        els.cardResizeBar.style.left = `${Math.round(left)}px`;
+        els.cardResizeBar.style.top = `${Math.round(top)}px`;
+        els.cardResizeBar.classList.toggle('is-below', showBelow);
+        els.cardResizeBar.hidden = false;
+      }
+    }
+  }
+
+  function applyQuestionCardScaleTransform(cardEl, factor, { toast = true, linkedFiguresOverride = null } = {}) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!cardEl || !editor?.image || !jd?.Mat33 || !jd?.Vec2) return false;
+    const allElems = editor.image.getAllElements?.() || [];
+    if (!allElems.includes(cardEl)) return false;
+    const origBox = safeElementBBox(cardEl);
+    if (!origBox || origBox.w <= 0 || origBox.h <= 0) return false;
+    const baseWidth = resolveQuestionCardBaseWidth(cardEl, origBox);
+    const effMinW = Math.max(CARD_WIDTH_MIN, baseWidth * CARD_SCALE_MIN);
+    const effMaxW = Math.min(CARD_WIDTH_MAX, baseWidth * CARD_SCALE_MAX);
+    const minFactor = Math.max(0.15, effMinW / Math.max(1, origBox.w));
+    const maxFactor = Math.max(minFactor, effMaxW / Math.max(1, origBox.w));
+    const clampedFactor = Math.max(minFactor, Math.min(maxFactor, Number(factor) || 1));
+    if (Math.abs(clampedFactor - 1) < 0.004) {
+      if (toast && Math.abs((Number(factor) || 1) - 1) >= 0.01) {
+        showToast(Number(factor) > 1 ? '题目已放大到上限' : '题目已缩小到下限', 'info', 1400);
+      }
+      return false;
+    }
+
+    const anchor = jd.Vec2.of(origBox.x, origBox.y);
+    const mat = jd.Mat33.scaling2D(clampedFactor, anchor);
+    const linkedFigs = Array.isArray(linkedFiguresOverride)
+      ? linkedFiguresOverride.filter((el) => el && el !== cardEl && allElems.includes(el))
+      : getAnchoredLiveQuestionFigures(origBox);
+    const targets = [cardEl, ...linkedFigs];
+    const cmds = targets.map((el) => {
+      const origZ = typeof el.getZIndex === 'function' ? el.getZIndex() : 0;
+      return typeof el.setZIndexAndTransformBy === 'function'
+        ? el.setZIndexAndTransformBy(mat, origZ, origZ)
+        : el.transformBy(mat);
+    });
+    const combined = cmds.length > 1 ? jd.uniteCommands(cmds) : cmds[0];
+    state.suppressStrokeTelemetry = true;
+    try {
+      editor.dispatch(combined);
+    } finally {
+      state.suppressStrokeTelemetry = false;
+    }
+    repositionSpatialPins();
+    repositionVisualCues();
+    syncPhotoOverlays();
+    scheduleAutoSave();
+    if (toast) {
+      const nextBox = safeElementBBox(cardEl);
+      const nextPct = nextBox ? Math.round((nextBox.w / Math.max(1, baseWidth)) * 100) : Math.round(clampedFactor * 100);
+      showToast(`题目大小已调整为 ${nextPct}%（Ctrl+Z 可还原）`, 'info', 1600);
+    }
+    return true;
+  }
+
+  function scaleQuestionCardToRatio(targetRatio, { toast = true } = {}) {
+    const cardEl = findLiveQuestionCardElement();
+    const cardBox = cardEl ? safeElementBBox(cardEl) : null;
+    if (!cardEl || !cardBox || cardBox.w <= 0) return false;
+    const baseWidth = resolveQuestionCardBaseWidth(cardEl, cardBox);
+    const desiredW = Math.max(CARD_WIDTH_MIN, Math.min(CARD_WIDTH_MAX, baseWidth * (Number(targetRatio) || 1)));
+    const factor = desiredW / cardBox.w;
+    if (Math.abs(factor - 1) < 0.01) {
+      if (toast) showToast(`当前题目已是 ${Math.round((Number(targetRatio) || 1) * 100)}%`, 'info', 1400);
+      return true;
+    }
+    return applyQuestionCardScaleTransform(cardEl, factor, { toast });
+  }
+
   function hideCardFigBar() {
     const wasOpen = Boolean(state.cardFigBarOpen)
       || Boolean(els.cardFigBar && !els.cardFigBar.hidden)
@@ -15176,6 +15656,7 @@
     if (
       state.activeTool === 'select' ||
       state.cardFigDrag?.active ||
+      state.cardResizeDrag?.active ||
       state.imageDrag?.active ||
       state.shapeDrag?.active ||
       getLiveQuestionFigureElements().length > 0
@@ -15201,8 +15682,18 @@
       if (els.cardFigBar) els.cardFigBar.hidden = true;
       return;
     }
-    els.cardFigHandle.style.left = `${Math.round(hx)}px`;
-    els.cardFigHandle.style.top = `${Math.round(hy)}px`;
+    let figHandleX = Math.round(hx);
+    const figHandleY = Math.round(hy);
+    // 若同时展示题卡右下角整体缩放按钮且两按钮重叠，则将配图微手柄轻微左移避让
+    if (els.cardResizeHandle && !els.cardResizeHandle.hidden) {
+      const crX = parseFloat(els.cardResizeHandle.style.left) || 0;
+      const crY = parseFloat(els.cardResizeHandle.style.top) || 0;
+      if (Math.hypot(figHandleX - crX, figHandleY - crY) < 30) {
+        figHandleX = Math.max(22, figHandleX - 30);
+      }
+    }
+    els.cardFigHandle.style.left = `${figHandleX}px`;
+    els.cardFigHandle.style.top = `${figHandleY}px`;
     els.cardFigHandle.hidden = false;
     els.cardFigHandle.classList.toggle('is-active', Boolean(state.cardFigBarOpen));
 
@@ -15286,6 +15777,7 @@
       state.activeTool === 'select' ||
       state.imageDrag?.active ||
       state.cardFigDrag?.active ||
+      state.cardResizeDrag?.active ||
       state.shapeDrag?.active
     ) {
       els.imageFrame.hidden = true;
@@ -15343,9 +15835,49 @@
     els.imagePill.hidden = false;
   }
 
+  function syncBlankQuestionStartCue() {
+    if (!els.startWriteCue || !els.canvasStage) return;
+    const canShow = Boolean(
+      !isCurrentBoardReadOnly()
+      && state.activeTool !== 'select'
+      && state.activeTool !== 'geo'
+      && !state.isStrokeActive
+      && !state.cardResizeDrag?.active
+      && !state.cardFigDrag?.active
+      && !state.imageDrag?.active
+      && !state.shapeDrag?.active
+    );
+    if (!canShow) {
+      els.startWriteCue.hidden = true;
+      return;
+    }
+    const cardEl = findLiveQuestionCardElement();
+    if (!cardEl || collectActiveStrokeElements().length > 0) {
+      els.startWriteCue.hidden = true;
+      return;
+    }
+    const cardBox = safeElementBBox(cardEl);
+    const rect = cardBox ? canvasBoxToStageRect(cardBox) : null;
+    const pos = rect
+      ? computeBlankBoardStartCuePos(rect, {
+          width: els.canvasStage.clientWidth || 1000,
+          height: els.canvasStage.clientHeight || 700,
+        })
+      : null;
+    if (!pos) {
+      els.startWriteCue.hidden = true;
+      return;
+    }
+    els.startWriteCue.style.left = `${pos.x}px`;
+    els.startWriteCue.style.top = `${pos.y}px`;
+    els.startWriteCue.hidden = false;
+  }
+
   function syncPhotoOverlays() {
+    syncQuestionCardResizeOverlay();
     syncCardFigureOverlay();
     syncCanvasImageOverlay();
+    syncBlankQuestionStartCue();
   }
 
   function syncQuestionCardReference() {
@@ -15362,7 +15894,7 @@
       state.questionCardRegions = [];
       state.questionCardRegionsQuestionId = '';
       state.activeCardLayout = null;
-      syncCardFigureOverlay();
+      syncPhotoOverlays();
     }
   }
 
@@ -15534,7 +16066,187 @@
     syncCardFigureOverlay();
   }
 
+  function resetCardResizeDragState() {
+    state.cardResizeDrag = {
+      active: false,
+      pointerId: null,
+      cardEl: null,
+      linkedFigures: [],
+      startClientX: 0,
+      startClientY: 0,
+      origCardBox: null,
+      baseWidth: 0,
+      currentMat: null,
+      scaleFactor: 1,
+      moved: false,
+      detached: false,
+    };
+  }
+
+  function restoreDetachedCardResizeDrag(drag) {
+    const editor = state.editor;
+    if (!drag || !drag.detached || !editor?.image) return;
+    drag.detached = false;
+    const targets = [drag.cardEl, ...(Array.isArray(drag.linkedFigures) ? drag.linkedFigures : [])].filter(Boolean);
+    targets.forEach((el) => {
+      const alreadyIn = typeof editor.image.findParent === 'function'
+        ? Boolean(editor.image.findParent(el))
+        : (editor.image.getAllElements?.() || []).includes(el);
+      if (!alreadyIn && typeof editor.image.addComponentDirectly === 'function') {
+        editor.image.addComponentDirectly(el);
+      }
+    });
+  }
+
+  function renderCardResizeWetInk(drag) {
+    const editor = state.editor;
+    if (!drag?.cardEl || !drag.currentMat || !editor?.display?.getWetInkRenderer || !editor?.viewport) return;
+    const wet = editor.display.getWetInkRenderer();
+    if (!wet) return;
+    wet.clear();
+    wet.pushTransform(drag.currentMat);
+    try {
+      const vis = editor.viewport.visibleRect;
+      const clip = vis && typeof vis.transformedBoundingBox === 'function'
+        ? vis.transformedBoundingBox(drag.currentMat.inverse())
+        : vis;
+      drag.cardEl.render(wet, clip);
+      (drag.linkedFigures || []).forEach((figEl) => {
+        if (figEl && typeof figEl.render === 'function') {
+          figEl.render(wet, clip);
+        }
+      });
+    } finally {
+      wet.popTransform();
+    }
+  }
+
+  function cancelCardResizeDrag() {
+    const drag = state.cardResizeDrag;
+    if (!drag || !drag.active) return;
+    const editor = state.editor;
+    const hadDetached = drag.detached;
+    restoreDetachedCardResizeDrag(drag);
+    resetCardResizeDragState();
+    editor?.clearWetInk?.();
+    if (hadDetached) editor?.queueRerender?.();
+    hidePhotoResizePreview();
+    syncPhotoOverlays();
+  }
+
+  function beginCardResizeDrag(evt, cardEl) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!evt || !cardEl || !editor?.viewport || !jd?.Vec2 || !jd?.Mat33) return false;
+    if (evt.pointerType === 'pen' || state.inputMode === 'pen') return false;
+    cancelPhotoManipulations();
+    const origCardBox = safeElementBBox(cardEl);
+    if (!origCardBox || origCardBox.w <= 0 || origCardBox.h <= 0) return false;
+    state.cardResizeDrag = {
+      active: true,
+      pointerId: evt.pointerId,
+      cardEl,
+      linkedFigures: getAnchoredLiveQuestionFigures(origCardBox),
+      startClientX: evt.clientX,
+      startClientY: evt.clientY,
+      origCardBox,
+      baseWidth: resolveQuestionCardBaseWidth(cardEl, origCardBox),
+      currentMat: jd.Mat33.identity,
+      scaleFactor: 1,
+      moved: false,
+      detached: false,
+    };
+    return true;
+  }
+
+  function updateCardResizeDrag(evt) {
+    const drag = state.cardResizeDrag;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!drag?.active || !evt || evt.pointerId !== drag.pointerId || !editor?.viewport || !jd?.Vec2 || !jd?.Mat33) {
+      return false;
+    }
+    const moveDistPx = Math.hypot(evt.clientX - drag.startClientX, evt.clientY - drag.startClientY);
+    if (!drag.moved) {
+      if (moveDistPx < 4) return true;
+      drag.moved = true;
+      hideCardResizeBar();
+      hideCardFigBar();
+      clearCanvasImageOverlay();
+      hideSnapPill();
+      if (els.cardResizeHandle) els.cardResizeHandle.hidden = true;
+      if (els.cardFigHandle) els.cardFigHandle.hidden = true;
+      if (typeof editor.image?.removeElementDirectly === 'function' && drag.cardEl) {
+        editor.image.removeElementDirectly(drag.cardEl);
+        (drag.linkedFigures || []).forEach((figEl) => {
+          if (figEl) editor.image.removeElementDirectly(figEl);
+        });
+        drag.detached = true;
+        editor.queueRerender?.().then(() => {
+          if (state.cardResizeDrag === drag && drag.active && drag.moved) {
+            renderCardResizeWetInk(drag);
+          }
+        });
+      }
+    }
+
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!screenPt) return true;
+    const curCanvas = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    const spec = computeQuestionCardResizeSpec(
+      drag.origCardBox,
+      { x: curCanvas.x, y: curCanvas.y },
+      { baseWidth: drag.baseWidth },
+    );
+    if (!spec) return true;
+    drag.scaleFactor = spec.factor;
+    drag.currentMat = jd.Mat33.scaling2D(spec.factor, jd.Vec2.of(spec.anchor.x, spec.anchor.y));
+    renderCardResizeWetInk(drag);
+    const previewRect = canvasBoxToStageRect(spec.nextBox);
+    if (previewRect) {
+      const pct = Math.max(20, Math.round(spec.scaleRatio * 100));
+      showPhotoResizePreview(
+        previewRect,
+        `${pct}% · ${Math.round(spec.nextBox.w)} × ${Math.round(spec.nextBox.h)}`,
+      );
+    }
+    return true;
+  }
+
+  function finishCardResizeDrag(evt) {
+    const drag = state.cardResizeDrag;
+    const editor = state.editor;
+    if (!drag?.active || (evt && evt.pointerId !== drag.pointerId)) return false;
+    const { cardEl, linkedFigures, moved, scaleFactor } = drag;
+    restoreDetachedCardResizeDrag(drag);
+    resetCardResizeDragState();
+    editor?.clearWetInk?.();
+    hidePhotoResizePreview();
+    state.suppressPhotoOutsideClickUntil = Date.now() + 280;
+
+    if (moved && cardEl) {
+      if (Math.abs(scaleFactor - 1) > 0.004) {
+        applyQuestionCardScaleTransform(cardEl, scaleFactor, {
+          toast: true,
+          linkedFiguresOverride: linkedFigures,
+        });
+      } else {
+        editor?.queueRerender?.();
+        syncPhotoOverlays();
+      }
+      return true;
+    }
+
+    if (state.cardResizeBarOpen) {
+      hideCardResizeBar();
+    } else {
+      openCardResizeBar();
+    }
+    return true;
+  }
+
   function cancelPhotoManipulations() {
+    cancelCardResizeDrag();
     cancelCardFigDrag();
     cancelImageDrag();
   }
@@ -15746,6 +16458,48 @@
   }
 
   function setupPhotoResizeInteractions() {
+    if (els.cardResizeHandle) {
+      els.cardResizeHandle.addEventListener('pointerdown', (evt) => {
+        if (evt.button !== 0 || evt.pointerType === 'pen' || state.inputMode === 'pen') return;
+        const cardEl = findLiveQuestionCardElement();
+        if (!cardEl) return;
+        evt.preventDefault();
+        evt.stopPropagation();
+        if (beginCardResizeDrag(evt, cardEl)) {
+          try { els.cardResizeHandle.setPointerCapture(evt.pointerId); } catch (_) {}
+        }
+      });
+    }
+
+    if (els.cardResizeBar) {
+      els.cardResizeBar.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+      els.cardResizeBar.addEventListener('contextmenu', (evt) => evt.preventDefault());
+      els.cardResizeBar.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const presetBtn = evt.target.closest('button[data-card-resize-preset]');
+        if (presetBtn) {
+          const targetRatio = Number(presetBtn.dataset.cardResizePreset) || 1;
+          scaleQuestionCardToRatio(targetRatio, { toast: true });
+          return;
+        }
+        const btn = evt.target.closest('button[data-card-resize-action]');
+        if (!btn) return;
+        const action = btn.dataset.cardResizeAction;
+        const cardEl = findLiveQuestionCardElement();
+        if (!cardEl) {
+          hideCardResizeBar();
+          return;
+        }
+        if (action === 'shrink') {
+          applyQuestionCardScaleTransform(cardEl, 1 / 1.15, { toast: true });
+        } else if (action === 'grow') {
+          applyQuestionCardScaleTransform(cardEl, 1.15, { toast: true });
+        } else if (action === 'reset') {
+          scaleQuestionCardToRatio(1, { toast: true });
+        }
+      });
+    }
+
     if (els.cardFigHandle) {
       els.cardFigHandle.addEventListener('pointerdown', (evt) => {
         if (evt.button !== 0) return;
@@ -16563,6 +17317,7 @@
     state.questionCardRegionsQuestionId = '';
     state.activeCardLayout = null;
     hideCardFigBar();
+    hideCardResizeBar();
     clearCanvasImageOverlay();
     clearSpatialPins();
     clearVisualCues();
@@ -16584,7 +17339,10 @@
         if (hydratedViaJson) {
           wbPerf.setHydrateMode('json');
           reframeBoardForStage({ mode: 'initial' });
-          requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
+          requestAnimationFrame(() => {
+            reframeBoardForStage({ mode: 'initial' });
+            syncPhotoOverlays();
+          });
         }
       }
       if (!hydratedViaJson && boardData.svg && boardData.svg.trim()) {
@@ -16595,7 +17353,10 @@
         if (state.geoController?.restoreFromSvg) state.geoController.restoreFromSvg(boardData.svg);
         // loadFrom 默认会把导出矩形居中缩放，恢复 1:1 顶部对齐视野并在当前可用舞台内自适应居中，避免被右侧伴学栏遮挡
         reframeBoardForStage({ mode: 'initial' });
-        requestAnimationFrame(() => reframeBoardForStage({ mode: 'initial' }));
+        requestAnimationFrame(() => {
+          reframeBoardForStage({ mode: 'initial' });
+          syncPhotoOverlays();
+        });
       } else if (!hydratedViaJson) {
         wbPerf.setHydrateMode('empty');
       }
@@ -16618,6 +17379,7 @@
     const existingCard = findLiveQuestionCardElement(elements);
     if (existingCard) {
       state.questionCardElement = existingCard;
+      syncPhotoOverlays();
       const regionBoardId = boardData.id;
       const scheduleRegions = () => {
         if (state.board && state.board.id === regionBoardId) {
@@ -16686,6 +17448,201 @@
   // ------------------------- 伴学插件宿主协议 (TugWhiteboardHost v2) -------------------------
 
   const companionListeners = new Map();
+  const COMPANION_GATED_INPUT_EVENTS = new Set([
+    'pointerdown',
+    'pointermove',
+    'pointerup',
+    'mousedown',
+    'mousemove',
+    'mouseup',
+    'touchstart',
+    'touchmove',
+    'touchend',
+  ]);
+
+  /**
+   * 仅当伴学插件已启用且右侧伴学栏处于展开状态时，才允许监测白板上的反应（写问号、停顿、擦改、作答区等）。
+   * 收起伴学栏后停止一切白板行为监测与被动提醒。
+   */
+  function isCompanionMonitoringEnabled() {
+    return Boolean(state.companionPluginActive && state.companionOpen);
+  }
+
+  function createEmptyCompanionSnapshot() {
+    return {
+      dataUrl: '',
+      recentCloseupDataUrl: '',
+      diagnosticOverlayDataUrl: '',
+      hasTemporalOverlay: false,
+      capturedStrokeElements: [],
+      newStrokeElements: [],
+      viewport: null,
+      screenW: 0,
+      screenH: 0,
+      crop: null,
+      capturedFullBoard: false,
+      canvasBounds: null,
+    };
+  }
+
+  function clearCollapsedCompanionIndicators() {
+    if (!els.topCompanionDot) return;
+    els.topCompanionDot.classList.remove('is-watching', 'is-tip', 'is-unread', 'is-active');
+  }
+
+  function markAllCurrentStrokesSeenForCompanion() {
+    const activeEls = collectActiveStrokeElements();
+    activeEls.forEach((el) => state.seenStrokeElements.add(el));
+    state.recentEraseTrail = [];
+    state.lastStrokeKinematics = null;
+  }
+
+  /**
+   * 判定一次伴学检查请求是否属于白板自动监测触发（问号、停顿、擦除等），
+   * 在伴学栏收起时屏蔽此类自动监测请求，避免后台打扰与误耗额度。
+   */
+  function isProactiveCompanionCheckRequest(url, options = {}) {
+    const rawUrl = String(url || '');
+    if (!/\/companion\/check(?:\?|$)/.test(rawUrl) || rawUrl.includes('/companion/check/cancel')) {
+      return false;
+    }
+    let payload = null;
+    if (options && typeof options.body === 'string' && options.body.trim()) {
+      try {
+        payload = JSON.parse(options.body);
+      } catch (_) {
+        payload = null;
+      }
+    } else if (options && options.body && typeof options.body === 'object') {
+      payload = options.body;
+    }
+    if (!payload || typeof payload !== 'object') return true;
+    if (payload.interactive === true) return false;
+    if (String(payload.user_message || '').trim()) return false;
+    const trigger = String(payload.trigger || payload.mode || payload.reason || '').trim().toLowerCase();
+    if (['manual', 'ask', 'chat', 'user', 'lasso', 'quote', 'followup', 'button'].includes(trigger)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 包装闭源伴学运行库 API：当右侧伴学栏收起时，屏蔽笔画分析、问号手势探测、入场自动问候以及定时巡检计数。
+   */
+  function wrapWhiteboardCompanionApi(rawApi, isEnabledFn) {
+    if (!rawApi || typeof rawApi !== 'object') return rawApi;
+    const base = rawApi.__rawCompanionApi || rawApi;
+    const enabled = typeof isEnabledFn === 'function' ? isEnabledFn : () => true;
+    const wrapped = Object.assign({}, base);
+
+    if (typeof base.analyzeStroke === 'function') {
+      wrapped.analyzeStroke = function (...args) {
+        if (!enabled()) return null;
+        return base.analyzeStroke.apply(base, args);
+      };
+    }
+    if (typeof base.detectQuestionMarkGesture === 'function') {
+      wrapped.detectQuestionMarkGesture = function (...args) {
+        if (!enabled()) return null;
+        return base.detectQuestionMarkGesture.apply(base, args);
+      };
+    }
+    if (typeof base.shouldScheduleEntryGreeting === 'function') {
+      wrapped.shouldScheduleEntryGreeting = function (...args) {
+        if (!enabled()) return { allow: false, should: false, delayMs: 0 };
+        return base.shouldScheduleEntryGreeting.apply(base, args);
+      };
+    }
+    if (typeof base.createCompanionMonitor === 'function') {
+      wrapped.createCompanionMonitor = function (...args) {
+        const mon = base.createCompanionMonitor.apply(base, args);
+        if (!mon || typeof mon !== 'object') return mon;
+        return new Proxy(mon, {
+          get(target, prop) {
+            if (prop === 'recordStroke' || prop === 'recordErase' || prop === 'recordUndo') {
+              const fn = Reflect.get(target, prop, target);
+              if (typeof fn !== 'function') return fn;
+              return (...a) => (enabled() ? fn.apply(target, a) : undefined);
+            }
+            if (prop === 'evaluateTick') {
+              const fn = Reflect.get(target, prop, target);
+              if (typeof fn !== 'function') return fn;
+              return (...a) => (enabled() ? fn.apply(target, a) : null);
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      };
+    }
+    Object.defineProperty(wrapped, '__rawCompanionApi', { value: base, enumerable: false });
+    Object.defineProperty(wrapped, '__tugMonitoringGuarded', { value: true, enumerable: false });
+    return Object.freeze(wrapped);
+  }
+
+  function clearCompanionGatedListeners() {
+    if (!Array.isArray(state.companionGatedListeners) || state.companionGatedListeners.length === 0) return;
+    state.companionGatedListeners.forEach((rec) => {
+      try {
+        rec.origRemove.call(rec.target, rec.type, rec.wrapped, rec.options);
+      } catch (_) {
+        /* ignore listener cleanup errors */
+      }
+    });
+    state.companionGatedListeners = [];
+  }
+
+  /**
+   * 挂载伴学插件 UI 时为其在画布/文档上注册的指针采样监听器加门控：
+   * 伴学栏收起期间直接丢弃指针采样，避免写问号或落笔在后台被识别触发反应；
+   * 同时保持宿主传出的 DOM 元素为真实原生节点，并在卸载插件时自动回收所有监听器。
+   */
+  function mountCompanionUiWithGatedInputListeners(mod, host, isEnabledFn) {
+    const enabled = typeof isEnabledFn === 'function' ? isEnabledFn : () => true;
+    const targets = [els.canvasHost, els.canvasStage, document, window].filter(
+      (t) => t && typeof t.addEventListener === 'function' && typeof t.removeEventListener === 'function',
+    );
+    const originals = targets.map((target) => ({
+      target,
+      hadOwnAdd: Object.prototype.hasOwnProperty.call(target, 'addEventListener'),
+      origAdd: target.addEventListener,
+      origRemove: target.removeEventListener,
+    }));
+
+    originals.forEach(({ target, origAdd, origRemove }) => {
+      target.addEventListener = function (type, listener, options) {
+        if (listener && COMPANION_GATED_INPUT_EVENTS.has(String(type || '').toLowerCase())) {
+          const wrapped = (evt) => {
+            if (!enabled()) return;
+            if (typeof listener === 'function') listener.call(target, evt);
+            else if (typeof listener.handleEvent === 'function') listener.handleEvent(evt);
+          };
+          state.companionGatedListeners.push({ target, type, wrapped, options, origRemove });
+          return origAdd.call(target, type, wrapped, options);
+        }
+        return origAdd.call(target, type, listener, options);
+      };
+    });
+
+    try {
+      return mod.mount(host);
+    } finally {
+      originals.forEach(({ target, hadOwnAdd, origAdd }) => {
+        if (hadOwnAdd) {
+          target.addEventListener = origAdd;
+        } else {
+          delete target.addEventListener;
+        }
+      });
+    }
+  }
+
+  function companionHostApiJson(url, options) {
+    if (!isCompanionMonitoringEnabled() && isProactiveCompanionCheckRequest(url, options)) {
+      return Promise.resolve({ ok: true, skipped: true, silent: true, reason: 'panel_collapsed' });
+    }
+    return apiJson(url, options);
+  }
 
   function onCompanionEvent(eventName, handler) {
     if (!eventName || typeof handler !== 'function') return () => {};
@@ -16800,7 +17757,10 @@
       openOrCreateForQuestion: (pubId, opts) => openOrCreateForQuestion(pubId, opts),
       getActiveTool: () => state.activeTool,
       getLastConsumedInkAt: () => state.lastConsumedInkAt || 0,
-      setLastStrokeKinematics: (k) => { state.lastStrokeKinematics = k; },
+      setLastStrokeKinematics: (k) => {
+        if (!isCompanionMonitoringEnabled()) return;
+        state.lastStrokeKinematics = k;
+      },
       markStrokesSeen: (capturedEls, newEls) => {
         if (Array.isArray(newEls) && newEls.length > 0) {
           state.lastBatchStrokeElements = newEls.slice();
@@ -16813,7 +17773,12 @@
       isCompanionActive: () => Boolean(state.companionPluginActive),
       isPanelOpen: () => Boolean(state.companionOpen),
       setPanelOpen: (forceOpen, opts) => toggleCompanionPanel(forceOpen, opts),
-      captureSnapshot: (opts) => captureViewportSnapshotForCompanion(opts || {}),
+      captureSnapshot: (opts) => {
+        if (!isCompanionMonitoringEnabled() && !opts?.interactive) {
+          return Promise.resolve(createEmptyCompanionSnapshot());
+        }
+        return captureViewportSnapshotForCompanion(opts || {});
+      },
       ensureQuestionCardRegions: (opts) => ensureQuestionCardRegions(opts),
       computeCanvasSpatiotemporalState: (nowMs) => computeCanvasSpatiotemporalState(nowMs),
       collectCanvasSpatialContext: (...args) => collectCanvasSpatialContext(...args),
@@ -16822,14 +17787,23 @@
       buildTemporalFilmstripDataUrl: (...args) => buildTemporalFilmstripDataUrl(...args),
       downscaleDataUrl: (...args) => downscaleDataUrl(...args),
       reframeBoardForStage: (opts) => reframeBoardForStage(opts),
-      addSpatialPin: (pinData, captureInfo, tipId) => addSpatialPin(pinData, captureInfo, tipId),
+      addSpatialPin: (pinData, captureInfo, tipId) => {
+        if (!isCompanionMonitoringEnabled()) return;
+        return addSpatialPin(pinData, captureInfo, tipId);
+      },
       clearSpatialPins: () => clearSpatialPins(),
       getSpatialPinCount: () => state.spatialPins.length,
       repositionSpatialPins: () => repositionSpatialPins(),
-      showVisualCues: (rawCues, captureInfo) => showVisualCues(rawCues, captureInfo),
-      replayVisualCues: (mappedCues) => replayVisualCues(mappedCues),
+      showVisualCues: (rawCues, captureInfo) => {
+        if (!isCompanionMonitoringEnabled()) return [];
+        return showVisualCues(rawCues, captureInfo);
+      },
+      replayVisualCues: (mappedCues) => {
+        if (!isCompanionMonitoringEnabled()) return;
+        return replayVisualCues(mappedCues);
+      },
       clearVisualCues: () => clearVisualCues(),
-      apiJson,
+      apiJson: companionHostApiJson,
       showToast,
       escapeHtml,
       renderMathText,
@@ -16857,6 +17831,7 @@
     try {
       window.TiyoujuCompanionWhiteboardUI?.unmount?.();
     } catch (_) {}
+    clearCompanionGatedListeners();
     state.companionUiInstance = null;
     state.companionUiMounted = false;
     _companionUiLoadPromise = null;
@@ -16867,7 +17842,10 @@
     if (isLanDevice() || !els.companionMount) return null;
     const existingApi = window.TiyoujuCompanionWhiteboardUI;
     if (!forceReload && state.companionUiMounted && existingApi && !existingApi.__stub) {
-      if (initialStatus) emitCompanionEvent('status-refresh', { status: initialStatus });
+      if (initialStatus) {
+        emitCompanionEvent('status-refresh', { status: initialStatus });
+        if (!isCompanionMonitoringEnabled()) clearCollapsedCompanionIndicators();
+      }
       return state.companionUiInstance;
     }
     if (!forceReload && _companionUiLoadPromise) return _companionUiLoadPromise;
@@ -16880,6 +17858,12 @@
       await loadDynamicStylesheet('tugCompanionWhiteboardUiCss', `/whiteboard-companion-ui.css?v=${bust}`);
       try {
         await loadDynamicScript(`/whiteboard-companion.js?v=${bust}`);
+        if (window.WhiteboardCompanion) {
+          window.WhiteboardCompanion = wrapWhiteboardCompanionApi(
+            window.WhiteboardCompanion,
+            isCompanionMonitoringEnabled,
+          );
+        }
         await loadDynamicScript(`/whiteboard-stickers.js?v=${bust}`);
         await loadDynamicScript(`/whiteboard-companion-ui.js?v=${bust}`);
       } catch (err) {
@@ -16891,8 +17875,15 @@
       if (!mod || typeof mod.mount !== 'function') return null;
       const host = buildTugWhiteboardHost(initialStatus);
       window.TugWhiteboardHost = host;
-      state.companionUiInstance = mod.mount(host);
+      state.companionUiInstance = mountCompanionUiWithGatedInputListeners(
+        mod,
+        host,
+        isCompanionMonitoringEnabled,
+      );
       state.companionUiMounted = true;
+      if (!isCompanionMonitoringEnabled()) {
+        clearCollapsedCompanionIndicators();
+      }
       return state.companionUiInstance;
     };
 
@@ -16960,6 +17951,9 @@
     }
     if (statusData) {
       emitCompanionEvent('status-refresh', { status: statusData });
+      if (!isCompanionMonitoringEnabled()) {
+        clearCollapsedCompanionIndicators();
+      }
     }
   }
 
@@ -17347,23 +18341,40 @@
       state.companionOpen = false;
       if (els.companionMount) els.companionMount.hidden = true;
       if (els.resizer) els.resizer.hidden = true;
+      if (els.canvasStage) els.canvasStage.dataset.companionMonitoring = 'paused';
+      clearCollapsedCompanionIndicators();
       const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextStageW > 0 && prevStageW > 0 && Math.abs(nextStageW - prevStageW) >= 4) {
         state.lastStageWidth = nextStageW;
         reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevStageW });
       }
+      syncPhotoOverlays();
       return;
     }
+    const wasOpen = Boolean(state.companionOpen);
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.companionOpen;
+    if (!next) {
+      // 收起伴学栏时立刻清掉残余视觉提示与笔画动力学状态，停止监测白板反应
+      clearVisualCues();
+      state.lastStrokeKinematics = null;
+      state.recentEraseTrail = [];
+    } else if (!wasOpen) {
+      // 重新展开伴学栏时把收起期间写下的笔迹（含问号）记为已见，避免刚展开就被旧笔迹误触发反应
+      markAllCurrentStrokesSeenForCompanion();
+    }
     state.companionOpen = next;
     if (els.companionMount) els.companionMount.hidden = !next;
     if (els.resizer) els.resizer.hidden = !next;
+    if (els.canvasStage) els.canvasStage.dataset.companionMonitoring = next ? 'active' : 'paused';
     if (els.toggleCompanionBtn) {
       els.toggleCompanionBtn.classList.toggle('is-active', next);
       els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
     }
     if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
     emitCompanionEvent('panel-toggle', { open: next });
+    if (!next) {
+      clearCollapsedCompanionIndicators();
+    }
     const syncLayoutViewport = () => {
       const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
       if (nextStageW > 0) {
@@ -17377,6 +18388,7 @@
       }
       repositionSpatialPins();
       repositionVisualCues();
+      syncPhotoOverlays();
     };
     syncLayoutViewport();
     requestAnimationFrame(syncLayoutViewport);
@@ -17805,6 +18817,8 @@
       state.lastPointerDownType = evt.pointerType || '';
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
+        if (state.penHover) state.penHover.lastSeenAt = state.lastPenActivityAt;
+        clearPenHoverState({ markLeft: false, redraw: true });
         setInputMode('pen');
       } else if (evt.pointerType === 'mouse') {
         if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
@@ -17879,6 +18893,7 @@
           evt.preventDefault();
           hideSnapPill();
           hideCardFigBar();
+          hideCardResizeBar();
           beginImageMoveDrag(evt, hitImg, { mode: 'right' });
           return;
         }
@@ -17969,6 +18984,7 @@
             evt.preventDefault();
             hideSnapPill();
             hideCardFigBar();
+            hideCardResizeBar();
             clearCanvasImageOverlay();
             state.activeParamShapeEntry = hitShape;
             beginShapeDrag(evt, hitShape, { mode: 'left', fromSnapPill: false, fromArmedMove: false });
@@ -17981,6 +18997,7 @@
             evt.preventDefault();
             hideSnapPill();
             hideCardFigBar();
+            hideCardResizeBar();
             selectCanvasImage(hitImg, { showPill: true, subtle: false, armedMove: true });
             beginImageMoveDrag(evt, hitImg, { mode: 'left', fromPill: true, fromArmedMove: true });
             return;
@@ -17990,6 +19007,7 @@
           evt.preventDefault();
           hideSnapPill();
           hideCardFigBar();
+          hideCardResizeBar();
           clearCanvasImageOverlay();
           if (state.activeParamShapeEntry) {
             state.activeParamShapeEntry = null;
@@ -17999,6 +19017,7 @@
         }
         hideSnapPill();
         hideCardFigBar();
+        hideCardResizeBar();
         if (state.activeImageOverlay?.showPill) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
           const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
@@ -18086,6 +19105,7 @@
         closeToolPopover();
         emitCompanionEvent('close-popovers', {});
         hideCardFigBar();
+        hideCardResizeBar();
         clearCanvasImageOverlay();
         showSnapPill(hit, { anchorScreen });
       } else {
@@ -18113,6 +19133,8 @@
     els.canvasHost.addEventListener('pointermove', (evt) => {
       if (evt.pointerType === 'pen') {
         state.lastPenActivityAt = Date.now();
+        if (state.penHover) state.penHover.lastSeenAt = state.lastPenActivityAt;
+        clearPenHoverState({ markLeft: false, redraw: true });
         setInputMode('pen');
       } else if (evt.pointerType === 'mouse') {
         if (Date.now() - (state.lastPenActivityAt || 0) < 320) return;
@@ -18128,8 +19150,11 @@
           state.lastPointerCanvas = { x: cp.x, y: cp.y };
         }
       }
-      if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.eqLabelDrag?.active) return;
+      if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active || state.cardResizeDrag?.active || state.eqLabelDrag?.active) return;
       if (evt.buttons === 0) {
+        if (evt.pointerType === 'pen') {
+          updatePenHoverFromEvent(evt);
+        }
         const isPenHover = evt.pointerType === 'pen' || state.inputMode === 'pen';
         const paramHover = isParametricHandleMouseAllowed(evt) && Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
         const eqLabelHover = !paramHover && isParametricHandleMouseAllowed(evt) && Boolean(hitEquationLabelAtClient(evt.clientX, evt.clientY));
@@ -18201,6 +19226,7 @@
     }, { passive: true });
 
     els.canvasHost.addEventListener('pointerleave', () => {
+      clearPenHoverState({ markLeft: true, redraw: true });
       if (state.axesHover) {
         state.axesHover = null;
         els.canvasStage?.classList.remove('is-axes-interactive-hover');
@@ -18226,6 +19252,12 @@
         evt.preventDefault();
         evt.stopPropagation();
         updateAxesInteraction(evt);
+        return;
+      }
+      if (state.cardResizeDrag?.active && evt.pointerId === state.cardResizeDrag.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        updateCardResizeDrag(evt);
         return;
       }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
@@ -18294,6 +19326,9 @@
       if (state.axesInteraction?.active && evt.pointerId === state.axesInteraction.pointerId) {
         cancelAxesInteraction();
       }
+      if (state.cardResizeDrag?.active && evt.pointerId === state.cardResizeDrag.pointerId) {
+        cancelCardResizeDrag();
+      }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
         cancelCardFigDrag();
       }
@@ -18321,6 +19356,9 @@
       const hadPendingPenSwitch = Boolean(state.pendingPenSwitch);
       state.isStrokeActive = false;
       state.stagePointerRect = null;
+      if (evt.pointerType === 'pen' && state.penHover) {
+        state.penHover.lastSeenAt = Date.now();
+      }
       if (hadPendingPenSwitch) {
         // 延后到当前抬笔事件被 js-draw 完成提交后再切换笔，保证这一笔完整使用原来的笔
         setTimeout(() => flushPendingPenCycle(), 0);
@@ -18334,6 +19372,10 @@
           rightClickDownPt = null;
         }
         finishAxesInteraction(evt);
+        return;
+      }
+      if (state.cardResizeDrag?.active && evt.pointerId === state.cardResizeDrag.pointerId) {
+        finishCardResizeDrag(evt);
         return;
       }
       if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
@@ -18531,12 +19573,15 @@
       const inPhotoUi =
         evt.target instanceof Node &&
         Boolean(
+          (els.cardResizeHandle && els.cardResizeHandle.contains(evt.target)) ||
+          (els.cardResizeBar && els.cardResizeBar.contains(evt.target)) ||
           (els.cardFigHandle && els.cardFigHandle.contains(evt.target)) ||
           (els.cardFigBar && els.cardFigBar.contains(evt.target)) ||
           (els.imageFrame && els.imageFrame.contains(evt.target)) ||
           (els.imagePill && els.imagePill.contains(evt.target)),
         );
       if (!inPhotoUi && !inCanvas && Date.now() >= (state.suppressPhotoOutsideClickUntil || 0)) {
+        hideCardResizeBar();
         hideCardFigBar();
         clearCanvasImageOverlay();
       }
@@ -18662,6 +19707,7 @@
         cancelShapeDrag();
         clearArmedShapeMove();
         cancelPhotoManipulations();
+        hideCardResizeBar();
         hideCardFigBar();
         clearCanvasImageOverlay();
         hideAxesPrompt();
@@ -19049,6 +20095,10 @@
     els.paramControls = $('wbParamControls');
     els.lassoBar = $('wbLassoBar');
     els.lassoExtSlot = $('wbLassoExtSlot');
+    els.startWriteCue = $('wbStartWriteCue');
+    els.cardResizeHandle = $('wbCardResizeHandle');
+    els.cardResizeBar = $('wbCardResizeBar');
+    els.cardResizeScaleLabel = $('wbCardResizeScaleLabel');
     els.cardFigHandle = $('wbCardFigHandle');
     els.cardFigBar = $('wbCardFigBar');
     els.cardFigSizeLabel = $('wbCardFigSizeLabel');
@@ -19272,6 +20322,8 @@
     parseQuestionFigureLabel,
     computeFigureAnchorSnap,
     computeFigureDisplayDimensions,
+    computeQuestionCardResizeSpec,
+    collectAnchoredCardFigures,
     serializeBoardSceneJson,
     hydrateEditorFromSceneJson,
   };

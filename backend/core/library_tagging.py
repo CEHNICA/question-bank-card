@@ -779,6 +779,35 @@ def _bump_publication(publication, expected: int):
     _sync_active_suggestion_revisions(publication.pk, {str(publication.pk): expected + 1})
 
 
+def _serialize_assignments_by_publication(publication_ids: list[str]) -> dict[str, list[dict]]:
+    """一次查询序列化指定题目的最新标签关联，避免前端写后再次请求整题详情。"""
+    grouped: dict[str, list[dict]] = {str(pid): [] for pid in publication_ids}
+    if not grouped:
+        return grouped
+    rows = list(
+        LibraryTagAssignment.objects.filter(publication_id__in=list(grouped))
+        .select_related("tag")
+        .order_by("created_at", "id")
+    )
+    if not rows:
+        return grouped
+    context = relation_context()
+    for row in rows:
+        grouped.setdefault(str(row.publication_id), []).append(
+            {
+                "tag": tag_json(row.tag, context=context),
+                "scope": row.scope,
+                "source": row.source,
+                "generation_source": row.generation_source,
+                "rationale": row.rationale,
+                "evidence": row.evidence,
+                "needs_review": row.needs_review,
+                **_assignment_timestamps(row),
+            }
+        )
+    return grouped
+
+
 def assign(payload: dict) -> dict:
     if "replace" in payload:
         return replace_assignment(payload)
@@ -821,12 +850,17 @@ def assign(payload: dict) -> dict:
         if prior:
             if prior.request_hash != digest:
                 raise TaggingError("同一操作编号不能用于不同的标签修改", 409)
-            return {
+            assignments_by_publication = _serialize_assignments_by_publication(ids)
+            response = {
                 "ok": True,
                 "operation_id": str(prior.pk),
                 "replayed": True,
                 "revisions": prior.after_snapshot.get("revisions", {}),
+                "assignments_by_publication": assignments_by_publication,
             }
+            if len(ids) == 1:
+                response["assignments"] = assignments_by_publication[ids[0]]
+            return response
         publications = list(PublishedQuestion.objects.filter(pk__in=ids, status=PublishedQuestion.Status.PUBLISHED))
         if {str(row.pk) for row in publications} != set(ids):
             raise TaggingError("有题目已不在正式题库，请刷新后重试", 409)
@@ -875,7 +909,17 @@ def assign(payload: dict) -> dict:
             before_snapshot={"assignments": before, "revisions": expected},
             after_snapshot={"revisions": after_revisions},
         )
-    return {"ok": True, "operation_id": str(op.pk), "revisions": after_revisions, "message": "标签已保存"}
+    assignments_by_publication = _serialize_assignments_by_publication(ids)
+    response = {
+        "ok": True,
+        "operation_id": str(op.pk),
+        "revisions": after_revisions,
+        "message": "标签已保存",
+        "assignments_by_publication": assignments_by_publication,
+    }
+    if len(ids) == 1:
+        response["assignments"] = assignments_by_publication[ids[0]]
+    return response
 
 
 def _replacement_result(operation, publication, *, replayed=False):
@@ -2023,7 +2067,7 @@ def assignments_view(request, publication_id):
         if rejected:
             return rejected
         publication = get_object_or_404(PublishedQuestion, pk=publication_id)
-        return JsonResponse(
+        response = JsonResponse(
             {
                 "publication": str(publication.pk),
                 "revision": publication.tag_revision,
@@ -2045,6 +2089,8 @@ def assignments_view(request, publication_id):
                 "suggestions": [suggestion_json(row) for row in publication.tag_suggestions.all()[:20]],
             }
         )
+        response["Cache-Control"] = "no-store"
+        return response
     rejected = _guard(request)
     if rejected:
         return rejected
@@ -2077,7 +2123,7 @@ def batch_assignments_view(request):
         rows = list(PublishedQuestion.objects.filter(pk__in=ids, status=PublishedQuestion.Status.PUBLISHED))
         if {str(row.pk) for row in rows} != set(ids):
             return JsonResponse({"error": "有题目已不在正式题库，请刷新后重试"}, status=409)
-        return JsonResponse(
+        response = JsonResponse(
             {
                 "items": {
                     str(row.pk): {
@@ -2097,6 +2143,8 @@ def batch_assignments_view(request):
                 }
             }
         )
+        response["Cache-Control"] = "no-store"
+        return response
     rejected = _guard(request)
     if rejected:
         return rejected

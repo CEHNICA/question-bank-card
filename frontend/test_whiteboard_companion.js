@@ -632,4 +632,286 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(js, /let fullBoardCloseupUrl = '';/, "全板全景导出分支应同步生成最新一行 2x 高清特写");
     assert.match(js, /minZoomScale:\s*1\.85/, "空白手写区最新一行笔迹应生成 1.85x 高清局部特写");
   });
+
+  it("16. 题目导入白板支持鼠标模式右下角按钮缩放（联动锚定配图、笔模式自动隐藏、Ctrl+Z 原子撤销）", () => {
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 1. HTML / CSS 契约：题目右下角按钮与快捷缩放条存在，且在笔模式与书写态强制隐藏
+    for (const id of ["wbCardResizeHandle", "wbCardResizeBar", "wbCardResizeScaleLabel"]) {
+      assert.ok(html.includes(`id="${id}"`), `白板页面应包含 #${id}`);
+    }
+    assert.match(
+      css,
+      /\.wb-canvas-stage\[data-input-mode="pen"\]\s+\.wb-card-resize-handle[\s\S]*?pointer-events:\s*none\s*!important;/,
+      "手写笔模式下必须隐藏题卡右下角缩放按钮",
+    );
+    assert.match(
+      css,
+      /\.wb-canvas-stage\.is-ink-drawing\s+\.wb-card-fig-handle[\s\S]*?\.wb-card-resize-handle[\s\S]*?pointer-events:\s*none\s*!important;/,
+      "落笔书写期间必须隐藏题卡右下角缩放按钮",
+    );
+    assert.match(
+      js,
+      /function syncQuestionCardResizeOverlay\(\)[\s\S]*?state\.inputMode === 'mouse'/,
+      "syncQuestionCardResizeOverlay 必须严格仅在 mouse 输入模式下显示",
+    );
+    assert.match(
+      js,
+      /function setInputMode\(mode\)[\s\S]*?syncQuestionCardResizeOverlay\(\)/,
+      "切换笔/鼠标输入模式时必须同步更新题卡右下角缩放按钮显示状态",
+    );
+
+    // 2. 真实执行 computeQuestionCardResizeSpec 与 collectAnchoredCardFigures 几何与联动测试
+    const helpers = [
+      "const CARD_SCALE_MIN = 0.55;",
+      "const CARD_SCALE_MAX = 2.4;",
+      "const CARD_WIDTH_MIN = 260;",
+      "const CARD_WIDTH_MAX = 2200;",
+      functionSource(js, "computeQuestionCardResizeSpec"),
+      functionSource(js, "collectAnchoredCardFigures"),
+    ].join("\n");
+    const ctx = { Math, Number, Array, Boolean, Infinity };
+    vm.runInNewContext(helpers, ctx);
+
+    const cardBox = { x: 32, y: 64, w: 680, h: 180 };
+    // 向右下拖拉放大至 1.5 倍：左上角锚点固定，等比放大
+    const grown = ctx.computeQuestionCardResizeSpec(
+      cardBox,
+      { x: 32 + 680 * 1.5, y: 64 + 180 * 1.5 },
+      { baseWidth: 680 },
+    );
+    assert.deepEqual({ x: grown.anchor.x, y: grown.anchor.y }, { x: 32, y: 64 });
+    assert.ok(Math.abs(grown.factor - 1.5) < 1e-6);
+    assert.ok(Math.abs(grown.scaleRatio - 1.5) < 1e-6);
+    assert.deepEqual(
+      { x: grown.nextBox.x, y: grown.nextBox.y, w: Math.round(grown.nextBox.w), h: Math.round(grown.nextBox.h) },
+      { x: 32, y: 64, w: 1020, h: 270 },
+    );
+
+    // 极端缩小与极端放大均应安全夹紧在合理比例范围内
+    const tooSmall = ctx.computeQuestionCardResizeSpec(cardBox, { x: 40, y: 70 }, { baseWidth: 680 });
+    assert.ok(tooSmall.nextBox.w >= 680 * 0.55 - 0.5, "题卡缩小不得低于最小安全比例");
+    const tooLarge = ctx.computeQuestionCardResizeSpec(cardBox, { x: 5000, y: 2000 }, { baseWidth: 680 });
+    assert.ok(tooLarge.nextBox.w <= 680 * 2.4 + 0.5, "题卡放大不得超过最大安全上限");
+
+    // 锚定在题卡内的独立配图随题卡一起缩放，已拖离至下方草稿区的独立配图不受影响
+    const anchoredFig = { id: "fig-in-card", bbox: { x: 500, y: 80, w: 180, h: 140 } };
+    const detachedFig = { id: "fig-detached", bbox: { x: 120, y: 480, w: 260, h: 180 } };
+    const linked = ctx.collectAnchoredCardFigures(cardBox, [anchoredFig, detachedFig]);
+    assert.deepEqual(Array.from(linked, (item) => item.id), ["fig-in-card"]);
+  });
+
+  it("17. 收起右侧伴学栏时彻底停止白板反应监测（问号手势、停顿巡检、笔迹事件、指针采样与露点全静音）", () => {
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 1. CSS 与宿主事件流契约：收起时不再透传 ink，也不再点亮折叠露点
+    assert.match(
+      css,
+      /\.wb-companion-toggle\[aria-expanded="false"\]\s+\.wb-companion-corner-dot\.is-watching[\s\S]*?display:\s*none\s*!important;/,
+      "伴学栏收起时不得继续点亮后台监测/提示露点",
+    );
+    assert.match(
+      js,
+      /if \(companionMonitoring\)\s*\{\s*emitCompanionEvent\('ink',/,
+      "CommandDone 仅在伴学栏展开监测开启时才向伴学透传 ink 事件",
+    );
+    assert.match(
+      js,
+      /if \(isCompanionMonitoringEnabled\(\)\)\s*\{\s*emitCompanionEvent\('ink',\s*\{\s*kind:\s*'undo'/,
+      "CommandUndone 仅在伴学栏展开监测开启时才向伴学透传 undo 事件",
+    );
+    assert.match(
+      js,
+      /markAllCurrentStrokesSeenForCompanion\(\)/,
+      "重新展开伴学栏时应将收起期间写下的笔迹记为已见，避免事后误触发旧问号",
+    );
+
+    // 2. 真实执行 wrapWhiteboardCompanionApi、mountCompanionUiWithGatedInputListeners 与 isProactiveCompanionCheckRequest
+    const helpers = [
+      "const COMPANION_GATED_INPUT_EVENTS = new Set(['pointerdown','pointermove','pointerup','mousedown','mousemove','mouseup','touchstart','touchmove','touchend']);",
+      functionSource(js, "isProactiveCompanionCheckRequest"),
+      functionSource(js, "wrapWhiteboardCompanionApi"),
+      functionSource(js, "mountCompanionUiWithGatedInputListeners"),
+      functionSource(js, "clearCompanionGatedListeners"),
+    ].join("\n");
+
+    const fakeTarget = () => {
+      const listeners = [];
+      return {
+        listeners,
+        addEventListener(type, fn, opts) {
+          listeners.push({ type, fn, opts });
+        },
+        removeEventListener(type, fn) {
+          const idx = listeners.findIndex((item) => item.type === type && item.fn === fn);
+          if (idx >= 0) listeners.splice(idx, 1);
+        },
+        dispatch(type, evt) {
+          listeners.filter((item) => item.type === type).forEach((item) => item.fn(evt));
+        },
+      };
+    };
+
+    const canvasHost = fakeTarget();
+    const canvasStage = fakeTarget();
+    const fakeDoc = fakeTarget();
+    const fakeWin = fakeTarget();
+    const state = { companionGatedListeners: [] };
+    const ctx = {
+      Set,
+      Array,
+      Object,
+      String,
+      Boolean,
+      JSON,
+      Proxy,
+      Reflect,
+      els: { canvasHost, canvasStage },
+      document: fakeDoc,
+      window: fakeWin,
+      state,
+    };
+    vm.runInNewContext(helpers, ctx);
+
+    // 2a. 验证问号手势、笔画分析、入场问候与定时巡检监视器在收起时全静音，展开后立即恢复
+    let panelOpen = false;
+    let recordedStrokes = 0;
+    let recordedErases = 0;
+    const rawApi = Object.freeze({
+      analyzeStroke: (pts) => ({ hesitant: true, count: pts.length }),
+      detectQuestionMarkGesture: () => ({ detected: true, kind: "question_mark" }),
+      shouldScheduleEntryGreeting: () => ({ allow: true, should: true, delayMs: 800 }),
+      formatRelativeAge: (s) => `${s}秒前`,
+      createCompanionMonitor: () => ({
+        recordStroke: () => { recordedStrokes += 1; },
+        recordErase: () => { recordedErases += 1; },
+        recordUndo: () => {},
+        evaluateTick: () => ({ reason: "pause" }),
+      }),
+    });
+    const wrappedApi = ctx.wrapWhiteboardCompanionApi(rawApi, () => panelOpen);
+    const mon = wrappedApi.createCompanionMonitor();
+
+    // 收起状态：写问号、笔画分析、入场问候、监视器记笔与定时触发全部静默返回 null / 无副作用
+    assert.equal(wrappedApi.detectQuestionMarkGesture([{ x: 1, y: 1 }]), null);
+    assert.equal(wrappedApi.analyzeStroke([{ x: 1, y: 1 }]), null);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(wrappedApi.shouldScheduleEntryGreeting())),
+      { allow: false, should: false, delayMs: 0 },
+    );
+    mon.recordStroke();
+    mon.recordErase();
+    assert.equal(recordedStrokes, 0);
+    assert.equal(recordedErases, 0);
+    assert.equal(mon.evaluateTick(Date.now()), null);
+    assert.equal(wrappedApi.formatRelativeAge(12), "12秒前", "无状态格式化辅助函数不受影响");
+
+    // 展开状态：一切反应监测立即恢复正常
+    panelOpen = true;
+    assert.equal(wrappedApi.detectQuestionMarkGesture([{ x: 1, y: 1 }]).detected, true);
+    assert.equal(wrappedApi.analyzeStroke([{ x: 1, y: 1 }]).hesitant, true);
+    mon.recordStroke();
+    assert.equal(recordedStrokes, 1);
+    assert.equal(mon.evaluateTick(Date.now()).reason, "pause");
+
+    // 2b. 验证插件在画布上直接挂载的指针监听在收起期间被门控拦截，卸载时自动回收
+    let pointerHits = 0;
+    let clickHits = 0;
+    panelOpen = false;
+    ctx.mountCompanionUiWithGatedInputListeners(
+      {
+        mount(host) {
+          host.canvasHostEl.addEventListener("pointerdown", () => { pointerHits += 1; });
+          host.canvasHostEl.addEventListener("pointerup", () => { pointerHits += 1; });
+          host.canvasHostEl.addEventListener("click", () => { clickHits += 1; });
+          return { unmount() {} };
+        },
+      },
+      { canvasHostEl: canvasHost },
+      () => panelOpen,
+    );
+    canvasHost.dispatch("pointerdown", {});
+    canvasHost.dispatch("pointerup", {});
+    assert.equal(pointerHits, 0, "伴学栏收起时，插件监听到的左画布指针写问号事件必须被拦截");
+    canvasHost.dispatch("click", {});
+    assert.equal(clickHits, 1, "非手写采样事件不受误伤");
+
+    panelOpen = true;
+    canvasHost.dispatch("pointerdown", {});
+    canvasHost.dispatch("pointerup", {});
+    assert.equal(pointerHits, 2, "伴学栏展开后，指针采样监测恢复");
+
+    ctx.clearCompanionGatedListeners();
+    canvasHost.dispatch("pointerdown", {});
+    assert.equal(pointerHits, 2, "卸载伴学插件后应自动回收门控监听器无泄漏");
+
+    // 2c. 验证自动触发请求识别（拦截自动问号/停顿检查，放行显式手动追问）
+    assert.equal(
+      ctx.isProactiveCompanionCheckRequest("/api/whiteboards/b1/companion/check", {
+        body: JSON.stringify({ trigger: "question_mark" }),
+      }),
+      true,
+    );
+    assert.equal(
+      ctx.isProactiveCompanionCheckRequest("/api/whiteboards/b1/companion/check", {
+        body: JSON.stringify({ trigger: "pause" }),
+      }),
+      true,
+    );
+    assert.equal(
+      ctx.isProactiveCompanionCheckRequest("/api/whiteboards/b1/companion/check", {
+        body: JSON.stringify({ trigger: "manual", user_message: "这步怎么来的" }),
+      }),
+      false,
+    );
+    assert.equal(
+      ctx.isProactiveCompanionCheckRequest("/api/whiteboards/b1/companion/check/cancel", {
+        body: JSON.stringify({ request_id: "r1" }),
+      }),
+      false,
+    );
+  });
+
+  it("18. 数位笔入场寻笔光环 + 悬停高对比焦点准星 + 空白新题起写锚点（落笔即隐、不干扰连续写字）", () => {
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 1. HTML / CSS 契约：起写锚点零遮挡且落笔即隐
+    assert.ok(html.includes('id="wbStartWriteCue"'), "白板页面应包含空白新题起写锚点 #wbStartWriteCue");
+    assert.match(css, /\.wb-start-write-cue\s*\{[\s\S]*?pointer-events:\s*none;/, "起写锚点必须透传指针绝不挡笔");
+    assert.match(
+      css,
+      /\.wb-canvas-stage\.is-ink-drawing\s+\.wb-card-fig-handle[\s\S]*?\.wb-start-write-cue[\s\S]*?opacity:\s*0\s*!important;/,
+      "落笔书写瞬间必须隐藏起写锚点",
+    );
+    assert.match(js, /function updatePenHoverFromEvent\(evt\)/, "应实现数位笔悬停焦点与寻笔光环更新函数");
+    assert.match(js, /function clearPenHoverState\(/, "落笔、离屏或切回鼠标时应立即清理悬停焦点");
+
+    // 2. 真实执行 shouldTriggerPenEntryBeacon 与 computeBlankBoardStartCuePos
+    const helpers = [
+      functionSource(js, "shouldTriggerPenEntryBeacon"),
+      functionSource(js, "computeBlankBoardStartCuePos"),
+    ].join("\n");
+    const ctx = { Math, Number, Boolean, Date };
+    vm.runInNewContext(helpers, ctx);
+
+    // 首次进入感应区：触发寻笔光环
+    assert.equal(ctx.shouldTriggerPenEntryBeacon({ prevSeenAt: 0, wasInside: false, nowMs: 1000 }), true);
+    // 正在悬停移动中：不重复触发
+    assert.equal(ctx.shouldTriggerPenEntryBeacon({ prevSeenAt: 1000, wasInside: true, nowMs: 2500 }), false);
+    // 写字中途短暂抬笔（< 800ms）：不乱闪打扰
+    assert.equal(ctx.shouldTriggerPenEntryBeacon({ prevSeenAt: 2000, wasInside: false, nowMs: 2500, minAwayMs: 800 }), false);
+    // 离开超过 800ms 后重新靠近：立刻触发寻笔光环
+    assert.equal(ctx.shouldTriggerPenEntryBeacon({ prevSeenAt: 2000, wasInside: false, nowMs: 3000, minAwayMs: 800 }), true);
+
+    // 空白新题起写锚点稳稳落在题卡下方左侧；题卡出屏时自动隐藏
+    const pos = ctx.computeBlankBoardStartCuePos({ x: 32, y: 64, w: 680, h: 180 }, { width: 1200, height: 800 });
+    assert.deepEqual({ x: pos.x, y: pos.y }, { x: 46, y: 272 });
+    const offscreen = ctx.computeBlankBoardStartCuePos({ x: 32, y: 620, w: 680, h: 180 }, { width: 1200, height: 800 });
+    assert.equal(offscreen, null);
+  });
 });

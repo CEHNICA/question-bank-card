@@ -64,6 +64,23 @@
       if (typeof setting.anchor === "string") entry.anchor = setting.anchor.trim().slice(0, 120);
       if (typeof setting.same_row === "boolean") entry.same_row = setting.same_row;
       if (figureLayouts.has(setting.layout)) entry.layout = setting.layout;
+      if (setting.items && typeof setting.items === "object") {
+        const cleanItems = {};
+        for (const [k, ov] of Object.entries(setting.items)) {
+          const idx = Number(k);
+          if (!Number.isInteger(idx) || idx < 0 || !ov || typeof ov !== "object") continue;
+          const clean = {};
+          const w = Number(ov.width_mm);
+          if (ov.width_mm !== undefined && ov.width_mm !== null && ov.width_mm !== "" && Number.isFinite(w) && w >= 5 && w <= 178) {
+            clean.width_mm = Math.round(w * 10) / 10;
+          }
+          if (typeof ov.align === "string" && (ov.align === "" || positions.has(ov.align))) clean.align = ov.align;
+          if (typeof ov.anchor === "string") clean.anchor = ov.anchor.trim().slice(0, 120);
+          if (figureLayouts.has(ov.layout)) clean.layout = ov.layout;
+          if (Object.keys(clean).length) cleanItems[idx] = clean;
+        }
+        if (Object.keys(cleanItems).length) entry.items = cleanItems;
+      }
       if (Object.keys(entry).length) result[id] = entry;
     }
     return result;
@@ -136,7 +153,9 @@
     return node;
   }
   function clean(node) {
-    node.querySelectorAll(".no-print, .print-formula-fallback, .print-overflow-hint").forEach(child => child.remove());
+    node.querySelectorAll(
+      ".no-print, .print-formula-fallback, .print-overflow-hint, .qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-hover-pill, .qb-fig-row-pill, .qb-fig-size-badge"
+    ).forEach(child => child.remove());
     node.querySelectorAll("[id]").forEach(child => child.removeAttribute("id"));
     node.querySelectorAll("[data-print-overflow]").forEach(child => { delete child.dataset.printOverflow; child.removeAttribute("tabindex"); child.removeAttribute("aria-describedby"); });
     return node;

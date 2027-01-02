@@ -403,7 +403,9 @@
       if (dStars.length > 0 && !dStars.includes(q.difficultyStars)) return false;
       if (s.difficultyMinStar && (q.difficultyStars || 0) < s.difficultyMinStar) return false;
       if (s.hasAnswer && !q.hasAnswer) return false;
+      if (s.missingAnswer && q.hasAnswer) return false;
       if (s.hasAnalysis && !q.hasAnalysis) return false;
+      if (s.missingAnalysis && q.hasAnalysis) return false;
       if (s.hasOneNote && !hasQuestionOneNote(q)) return false;
       if (s.bodyMode === 'source_image' && !q.isSourceImage) return false;
       if (s.bodyMode === 'text' && q.isSourceImage) return false;
@@ -832,7 +834,9 @@
             filterState.difficultyStars.length > 0 ||
             filterState.difficultyMinStar ||
             filterState.hasAnswer ||
+            filterState.missingAnswer ||
             filterState.hasAnalysis ||
+            filterState.missingAnalysis ||
             filterState.hasOneNote ||
             filterState.bodyMode ||
             filterState.datePreset ||
@@ -971,6 +975,47 @@
                     <button type="button" onclick="openEagleHelpModal()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer transition-colors">
                       <span>查看使用指南</span>
                     </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          } else if (filterState.folderType === 'custom' && typeof readCustomSmartFolders === 'function') {
+            const activeCustomId = String(folderTreeState?.activeId || '').startsWith('custom:')
+              ? String(folderTreeState.activeId).slice('custom:'.length)
+              : '';
+            const activeCustom = activeCustomId
+              ? readCustomSmartFolders().find(x => x && String(x.id) === activeCustomId)
+              : null;
+            const customTitle = activeCustom ? activeCustom.name : '当前智能文件夹';
+            const customRuleSummary = typeof summarizeSmartFolderFilter === 'function'
+              ? summarizeSmartFolderFilter(activeCustom ? activeCustom.filter : {})
+              : '请检查智能文件夹规则条件';
+            const extraCount = (activeCustom && typeof countExtraCustomSmartFilters === 'function')
+              ? countExtraCustomSmartFilters(activeCustom.filter).total
+              : 0;
+            const safeActiveCustomId = typeof escapeInlineJsArg === 'function'
+              ? escapeInlineJsArg(activeCustomId)
+              : activeCustomId.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const editCustomRuleBtn = activeCustom
+              ? `<button type="button" onclick="openSmartFolderModal({ mode: 'edit', customId: '${safeActiveCustomId}' })" class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-xs text-white bg-emerald-600 hover:bg-emerald-700 font-semibold cursor-pointer transition-colors">编辑智能文件夹规则</button>`
+              : '';
+            const clearCustomExtraBtn = (activeCustom && extraCount > 0)
+              ? `<button type="button" onclick="applyCustomSmartFolder('${safeActiveCustomId}', true)" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 font-medium cursor-pointer transition-colors">清除附加筛选</button>`
+              : '';
+            emptyHtml = `
+              <div class="eagle-empty-wrap">
+                <div class="eagle-empty-card space-y-2.5">
+                  <div class="eagle-empty-icon is-filter">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/>
+                    </svg>
+                  </div>
+                  <p class="text-sm font-semibold text-slate-800">「${escapeHtml(customTitle)}」暂无匹配试题</p>
+                  <p class="text-xs text-slate-500 leading-relaxed">当前规则：${escapeHtml(customRuleSummary)}</p>
+                  <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                    ${editCustomRuleBtn}
+                    ${clearCustomExtraBtn}
+                    <button type="button" onclick="resetAllFilters()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 font-medium cursor-pointer transition-colors">返回全部题库</button>
                   </div>
                 </div>
               </div>
@@ -1154,7 +1199,7 @@
 
           <!-- 卡片标签与精简操作栏（置于解析区上方，避免展开/收起时顶动按钮位置；其余操作收纳进右键与···菜单） -->
           <div class="qc-card-footer mt-3 pt-2 flex items-center justify-between text-xs gap-2">
-            <div class="flex flex-wrap gap-1 items-center">
+            <div class="flex flex-wrap gap-1 items-center" data-q-tags-row="1">
               ${(q.tags || []).map(t => {
                 const tagName = typeof t === 'string' ? t : (t.name || '');
                 const tagId = (typeof t === 'object' && t && t.id) ? String(t.id) : '';

@@ -423,6 +423,7 @@
         return;
       }
       if (data.type === 'qbc:eagle-print-preview-result') {
+        composePreview.pendingOverrideRender = false;
         previewState.pageCount = Number(data.page_count) || 0;
         const waiters = composePreview.waiters.splice(0);
         waiters.forEach(done => done());
@@ -444,6 +445,12 @@
         exportPreviewOverrides.answer_space_overrides = Object.assign({}, data.answer_space_overrides || {});
         exportPreviewOverrides.figure_overrides = Object.assign({}, data.figure_overrides || {});
         exportPreviewOverrides.question_breaks = Array.isArray(data.question_breaks) ? data.question_breaks.slice() : [];
+        // NOTE: 预览页发出覆写后会立刻自行重排；同步刷新 payloadKey 并标记重排进行中，
+        // 避免老师刚拖完图马上点导出时读到旧页数/旧实测宽，或触发多余的二次重排。
+        composePreview.pendingOverrideRender = true;
+        previewState.pageCount = 0;
+        const titleNow = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
+        composePreview.payloadKey = composePayloadKey(previewState.items, collectExportPrintOptions(), titleNow);
         return;
       }
     });
@@ -1067,7 +1074,11 @@
             const optionsNow = collectExportPrintOptions();
             const titleNow = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
             const wantKey = composePayloadKey(items, optionsNow, titleNow);
-            if (previewState.ready && (composePreview.payloadKey !== wantKey || previewState.pageCount <= 0)) {
+            if (previewState.ready && composePreview.pendingOverrideRender) {
+              setExportStatus(`正在导出 ${formatLabel}：等待预览排版落地…`);
+              if (typeof setExportProgressDetail === 'function') setExportProgressDetail('正在同步你刚刚调整的配图位置与大小…');
+              await waitForPreviewResult(8000);
+            } else if (previewState.ready && (composePreview.payloadKey !== wantKey || previewState.pageCount <= 0)) {
               setPreviewStatus(`正在同步预览再导出（${items.length} 道题）…`, '');
               setExportStatus(`正在导出 ${formatLabel}：先把最新排版同步到预览…`);
               if (typeof setExportProgressDetail === 'function') setExportProgressDetail('正在把最新的排版设置同步到预览…');

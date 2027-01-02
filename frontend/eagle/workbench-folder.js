@@ -516,10 +516,16 @@
       const list = readCustomSmartFolders();
       const item = list.find(x => x.id === customId);
       if (!item) return;
+      const undoToken = typeof beginFolderUndo === 'function' ? beginFolderUndo('更新智能文件夹「' + item.name + '」规则') : null;
       item.filter = snapshotCurrentFilter();
       writeCustomSmartFolders(list);
-      renderFolderTree();
-      showToast('已用当前筛选条件更新「' + item.name + '」', 'success');
+      if (typeof commitFolderUndo === 'function') commitFolderUndo(undoToken, true);
+      if (typeof folderTreeState !== 'undefined' && folderTreeState && String(folderTreeState.activeId || '') === ('custom:' + customId) && typeof applyCustomSmartFolder === 'function') {
+        applyCustomSmartFolder(customId, true);
+      } else {
+        renderFolderTree();
+      }
+      showToast('已用当前筛选条件更新「' + item.name + '」（Ctrl+Z 撤销）', 'success');
     }
 
     function ensureExpandedFolderInView(nodeId) {

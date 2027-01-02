@@ -116,7 +116,9 @@
       questionTypes: [],
       difficultyStars: [],
       hasAnswer: false,
+      missingAnswer: false,
       hasAnalysis: false,
+      missingAnalysis: false,
       hasOneNote: false,
       bodyMode: '',
       selectedTagIds: [],
@@ -147,7 +149,7 @@
       { mode: 'published_asc', icon: '🕰️', label: '最早添加', shortLabel: '最早', hint: '最早入库的题排前面' },
       { mode: 'viewed_desc', icon: '👁️', label: '最近查看', shortLabel: '最近看', hint: '最近打开过的题排前面' },
       { mode: 'number', icon: '🔢', label: '题号升序', shortLabel: '题号', hint: '按题号从小到大排', groupStart: true },
-      { mode: 'difficulty', icon: '⭐', label: '评分由高到低', shortLabel: '评分', hint: '按人工难度评分从高到低排' },
+      { mode: 'difficulty', icon: '⭐', label: '评分由高到低', shortLabel: '评分', hint: '按星级评分从高到低排' },
       { mode: 'year', icon: '📅', label: '最新年份优先', shortLabel: '年份', hint: '按试卷年份从新到旧排' },
       { mode: 'tagged_desc', icon: '🏷️', label: '最近打标优先', shortLabel: '新打标', hint: '最近被贴上标签的题排前面' },
       { mode: 'tagged_asc', icon: '🏷️', label: '最早打标优先', shortLabel: '旧打标', hint: '最早被贴上标签的题排前面' },
@@ -1469,9 +1471,12 @@
           const list = readCustomSmartFolders();
           const item = list.find(x => x.id === node.customId);
           if (!item) { renderFolderTree(); return; }
+          const undoToken = typeof beginFolderUndo === 'function' ? beginFolderUndo('重命名智能文件夹「' + item.name + '」') : null;
           item.name = next;
           writeCustomSmartFolders(list);
+          if (typeof commitFolderUndo === 'function') commitFolderUndo(undoToken, true);
           renderFolderTree();
+          if (typeof renderInlineActiveChips === 'function') renderInlineActiveChips();
           showToast('已重命名为「' + next + '」', 'success');
         } else if (node.type === 'paper' || node.type === 'book') {
           await commitRenamePaper(node.paperId, next, oldName);
@@ -4118,6 +4123,31 @@
         folderTagIds: Array.isArray(fs.folderTagIds) ? fs.folderTagIds.slice() : [],
         folderSections: Array.isArray(fs.folderSections) ? fs.folderSections.slice() : [],
       };
+      if (spec.folderType === 'custom') {
+        Object.assign(spec, {
+          keyword: fs.keyword || '',
+          chapter: fs.chapter || '',
+          questionTypes: Array.isArray(fs.questionTypes) ? fs.questionTypes.slice() : [],
+          difficultyStars: Array.isArray(fs.difficultyStars) ? fs.difficultyStars.slice() : [],
+          difficultyMinStar: fs.difficultyMinStar || null,
+          hasAnswer: Boolean(fs.hasAnswer),
+          missingAnswer: !fs.hasAnswer && Boolean(fs.missingAnswer),
+          hasAnalysis: Boolean(fs.hasAnalysis),
+          missingAnalysis: !fs.hasAnalysis && Boolean(fs.missingAnalysis),
+          hasOneNote: Boolean(fs.hasOneNote),
+          bodyMode: fs.bodyMode || '',
+          selectedTagIds: Array.isArray(fs.selectedTagIds) ? fs.selectedTagIds.slice() : [],
+          excludedTagIds: Array.isArray(fs.excludedTagIds) ? fs.excludedTagIds.slice() : [],
+          tagLogic: fs.tagLogic || 'and',
+          tagAgePreset: fs.tagAgePreset || '',
+          datePreset: fs.datePreset || '',
+          dateFrom: fs.dateFrom || '',
+          dateTo: fs.dateTo || '',
+          excludeUsedMode: fs.excludeUsedMode || '',
+          sortBy: fs.sortBy || 'number',
+        });
+        return spec;
+      }
       const hasFolderScope = Boolean(
         spec.paperId ||
         spec.userFolderId ||
@@ -4141,7 +4171,9 @@
         filterState.difficultyStars.length > 0 ||
         filterState.difficultyMinStar ||
         filterState.hasAnswer ||
+        filterState.missingAnswer ||
         filterState.hasAnalysis ||
+        filterState.missingAnalysis ||
         filterState.hasOneNote ||
         filterState.bodyMode ||
         filterState.datePreset ||
@@ -4204,6 +4236,7 @@
         node.type === 'userfolder' ||
         node.type === 'tag' ||
         node.type === 'group' ||
+        node.type === 'custom' ||
         (node.type === 'smart' && node.smartKey === 'favorites')
       );
     }
@@ -4371,6 +4404,9 @@
     function isEagleEditingBusy() {
       if (typeof document === 'undefined') return false;
       if (document.getElementById('unifiedEditorDialog')?.open || document.getElementById('answerEditorDialog')?.open) {
+        return true;
+      }
+      if (document.getElementById('smartFolderModal')?.classList.contains('hidden') === false) {
         return true;
       }
       if (document.querySelector('#folderTreeContainer input')) return true;
@@ -4796,6 +4832,10 @@
               prev.onenote = item.onenote;
             }
           }
+          if ((item.tagRevision || 0) > (prev.tagRevision || 0)) {
+            prev.tags = Array.isArray(item.tags) ? item.tags : [];
+            prev.tagRevision = item.tagRevision;
+          }
           return;
         }
         existingById.set(key, item);
@@ -4834,7 +4874,9 @@
         p.set('type', filterState.questionTypes.join(','));
       }
       if (filterState.hasAnswer) p.set('answer', 'yes');
+      else if (filterState.missingAnswer) p.set('answer', 'no');
       if (filterState.hasAnalysis) p.set('has_analysis', 'yes');
+      else if (filterState.missingAnalysis) p.set('has_analysis', 'no');
       if (filterState.bodyMode === 'source_image' || filterState.bodyMode === 'text') {
         p.set('body_mode', filterState.bodyMode);
       }
@@ -4990,16 +5032,18 @@
           if (it.draft_id) loadedSourceQuestionIds.add(String(it.draft_id));
         });
         upsertLibraryItemsById(converted);
+        const canonicalById = new Map(questionsData.map(x => [String(x.id), x]));
+        const canonicalConverted = converted.map(item => canonicalById.get(String(item.id)) || item);
         if (append) {
           const seen = new Set(serverSearchItems.map(x => String(x.id)));
-          converted.forEach(item => {
+          canonicalConverted.forEach(item => {
             if (!seen.has(String(item.id))) {
               seen.add(String(item.id));
               serverSearchItems.push(item);
             }
           });
         } else {
-          serverSearchItems = converted;
+          serverSearchItems = canonicalConverted;
         }
         serverSearchActive = true;
         serverSearchError = false;
@@ -6916,7 +6960,7 @@
           moreItems.push(treeMenuItem('plus', '新建子夹', "saveCurrentAsSmartFolder('" + safeCsfId + "')"));
         }
         moreItems.push(
-          treeMenuItem('check', '覆盖筛选', "overwriteCustomSmartFolder('" + safeCsfId + "')"),
+          treeMenuItem('check', '用当前筛选更新规则', "overwriteCustomSmartFolder('" + safeCsfId + "')"),
           treeMenuItem('move', '移动到...', "openFolderPickerForMove('custom', '" + safeCsfId + "')"),
           treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();')
         );
@@ -6927,6 +6971,7 @@
           html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
         }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        html += treeMenuItem('filter', '编辑规则…', "hideEagleContextMenu(); openSmartFolderModal({ mode: 'edit', customId: '" + safeCsfId + "' });");
         html += treeMenuItem('rename', '重命名', "renameCustomSmartFolder('" + safeCsfId + "')", { kbd: 'F2' });
         if (csfDepth >= MAX_FOLDER_DEPTH) {
           html += `<div class="eagle-ctx-item opacity-55 cursor-not-allowed select-none"><span class="eagle-ctx-item-left"><span class="truncate">已达 ${MAX_FOLDER_DEPTH} 层上限</span></span></div>`;
@@ -7723,6 +7768,7 @@
           closeFolderPickerModal();
           closeImageLightboxModal();
           closeBasketExportModal();
+          if (typeof closeSmartFolderModal === 'function') closeSmartFolderModal();
           closeTagManagerModal();
           closeQuickLookModal();
           closeOriginalPaperModal();
@@ -8323,6 +8369,9 @@
 
     window.getFolderNodeFullPath = getFolderNodeFullPath;
     window.getFolderNodeFullPathParts = getFolderNodeFullPathParts;
+    if (typeof openSmartFolderModal === 'function') window.openSmartFolderModal = openSmartFolderModal;
+    if (typeof closeSmartFolderModal === 'function') window.closeSmartFolderModal = closeSmartFolderModal;
+    if (typeof submitSmartFolderModal === 'function') window.submitSmartFolderModal = submitSmartFolderModal;
     function openSolutionEditorFromMenu() {
       const id = currentActiveQuestionId
         || (filteredQuestions[0] && filteredQuestions[0].id)

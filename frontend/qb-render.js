@@ -1750,6 +1750,40 @@
     return chunks;
   }
 
+  /*
+   * 「第 N 段后」下拉框里给老师看的段落摘要。题干里有 LaTeX 和 Markdown 表格，直接截原文会出现
+   * `x \le 100$ | $m$ |` 这样的源码，老师看不懂；这里转成接近纸面的文字：
+   * 常见符号换成 ≤ ≥ π 等，去掉 $ 与花括号，整张表格只显示「〔表格 N 行〕」。
+   * 只影响显示，定位用的 anchor 仍是原文片段。
+   */
+  const READABLE_LATEX_SYMBOLS = {
+    le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠", times: "×", cdot: "·", div: "÷", pm: "±",
+    pi: "π", alpha: "α", beta: "β", gamma: "γ", theta: "θ", lambda: "λ", omega: "ω", infty: "∞",
+    in: "∈", cup: "∪", cap: "∩", to: "→", angle: "∠", perp: "⊥", parallel: "∥", triangle: "△", circ: "°",
+    ldots: "…", cdots: "…", dots: "…"
+  };
+
+  function readableStemPreview(raw) {
+    const text = String(raw ?? "").trim();
+    if (/^\|/.test(text) && /\|$/.test(text)) {
+      const rows = text.split(/\r?\n/).map((line) => line.trim())
+        .filter((line) => /^\|/.test(line) && !/^\|[\s:|-]+\|?$/.test(line)).length;
+      return rows ? `〔表格 ${rows} 行〕` : "〔表格〕";
+    }
+    return text
+      .replace(/\s+/g, " ")
+      .replace(/\\(?:left|right)(?![a-zA-Z])/g, "")
+      .replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, "($1)/($2)")
+      .replace(/\\sqrt\s*\{([^{}]*)\}/g, "√($1)")
+      .replace(/\\(?:text|mathrm|mathbf)\s*\{([^{}]*)\}/g, "$1")
+      .replace(/\\([a-zA-Z]+)/g, (_, name) => (Object.hasOwn(READABLE_LATEX_SYMBOLS, name) ? READABLE_LATEX_SYMBOLS[name] : name))
+      .replace(/\\[()[\]]/g, "")
+      .replace(/\\[,;:! ]/g, " ")
+      .replace(/[${}]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   /* 列出题干中可供插图的段落边界（供「配图」和「修改题目」的位置下拉框使用）。 */
   function stemParagraphAnchors(stem) {
     const source = String(stem ?? "");
@@ -1784,7 +1818,7 @@
         }
       }
       if (!chosen) continue;
-      const clean = text.replace(/\s+/g, " ").trim();
+      const clean = readableStemPreview(text) || text.replace(/\s+/g, " ").trim();
       const preview = clean.length > 18 ? `…${clean.slice(-18)}` : clean;
       options.push({ index, anchor: chosen, preview, cut: actualEnd });
     }
@@ -1812,10 +1846,26 @@
     const hasAnchor = typeof override.anchor === "string";
     const hasSameRow = typeof override.same_row === "boolean";
     const hasLayout = typeof override.layout === "string" && FIGURE_LAYOUTS.has(override.layout);
-    if (!hasAnchor && !hasSameRow && !hasLayout) return figures;
+    const rawItems = override.items && typeof override.items === "object" ? override.items : null;
+    const hasItems = Boolean(rawItems && Object.keys(rawItems).length);
+    const rawWidths = override.width && typeof override.width === "object" ? override.width : null;
+    const hasWidths = Boolean(rawWidths && Object.keys(rawWidths).length);
+    if (!hasAnchor && !hasSameRow && !hasLayout && !hasItems && !hasWidths) return figures;
     const stemCount = figures.filter((fig) => fig && fig.slot === "stem").length;
     const anchorVal = hasAnchor ? override.anchor.trim() : "";
-    return figures.map((fig) => {
+    // NOTE: 「同行一行」要求多张图真的挨在一起。题干按段落锚点分块渲染时，挂在不同段落后的图
+    // 即使 row_group 相同也会被拆进不同块、排成上下两行。所以老师没有显式指定插入位置时，
+    // 统一跟随第一张题干图的位置（它没有锚点就都放题干末尾）。
+    let groupAnchor = "";
+    if (hasSameRow && override.same_row && stemCount >= 2 && !hasAnchor) {
+      const first = figures.find((fig) => fig && fig.slot === "stem");
+      const firstAnchor = first && typeof first.anchor === "string" ? first.anchor.trim() : "";
+      groupAnchor = first && first.anchor_host !== "analysis" ? firstAnchor : "";
+    }
+    const unifyAnchor = hasSameRow && override.same_row && stemCount >= 2 && !hasAnchor;
+    const stemEntries = [];
+    let stemOrd = 0;
+    const out = figures.map((fig) => {
       if (!fig || fig.slot !== "stem") return fig;
       const next = { ...fig };
       if (hasAnchor) {
@@ -1838,12 +1888,69 @@
         if (override.same_row && stemCount >= 2) {
           next.row_group = "paper_r1";
           if (next.layout === "left" || next.layout === "right") next.layout = "block";
+          if (unifyAnchor) {
+            if (groupAnchor) {
+              next.anchor = groupAnchor;
+              next.anchor_host = "stem";
+            } else {
+              delete next.anchor;
+              delete next.anchor_host;
+            }
+          }
         } else {
           delete next.row_group;
         }
       }
+      // NOTE: 逐图覆写（按题干图稳定序号 0, 1, 2...）与 backend/core/library.py 严格同口径。
+      const itemOv = rawItems ? (rawItems[stemOrd] ?? rawItems[String(stemOrd)]) : null;
+      if (itemOv && typeof itemOv === "object") {
+        if (typeof itemOv.anchor === "string") {
+          const itemAnchor = itemOv.anchor.trim();
+          if (itemAnchor) {
+            next.anchor = itemAnchor;
+            next.anchor_host = "stem";
+          } else {
+            delete next.anchor;
+            delete next.anchor_host;
+          }
+        }
+        if (typeof itemOv.layout === "string" && FIGURE_LAYOUTS.has(itemOv.layout)) {
+          next.layout = itemOv.layout;
+          if (itemOv.layout === "left" || itemOv.layout === "right") {
+            delete next.row_group;
+            delete next.align;
+          }
+        }
+        if (typeof itemOv.align === "string") {
+          const itemAlign = itemOv.align.trim();
+          if (FIGURE_ALIGNS.has(itemAlign) && next.layout !== "left" && next.layout !== "right") {
+            next.align = itemAlign;
+          } else if (itemAlign === "") {
+            delete next.align;
+          }
+        }
+        if (itemOv.width_mm !== undefined && itemOv.width_mm !== null && itemOv.width_mm !== "") {
+          const mm = normalizedFigureWidthMm({ width_mm: itemOv.width_mm });
+          if (mm !== null) next.width_mm = mm;
+        }
+      }
+      stemEntries.push(next);
+      stemOrd += 1;
       return next;
     });
+    if (hasWidths && stemEntries.length) {
+      const floats = stemEntries.filter((f) => (f.layout === "left" || f.layout === "right") && !(typeof f.row_group === "string" && f.row_group.trim()));
+      const floatSet = new Set(floats);
+      const ordered = [...floats, ...stemEntries.filter((f) => !floatSet.has(f))];
+      ordered.forEach((figEntry, idx) => {
+        const val = rawWidths[idx] ?? rawWidths[String(idx)];
+        if (val !== undefined && val !== null && val !== "") {
+          const mm = normalizedFigureWidthMm({ width_mm: val });
+          if (mm !== null) figEntry.width_mm = mm;
+        }
+      });
+    }
+    return out;
   }
 
   function figureBboxMetrics(figure) {
@@ -2385,6 +2492,16 @@
       });
       return { ...chunk, figures: blockFigs };
     });
+    // NOTE: 纸面显式环绕模式（预览 / PDF）与 Word 导出统一按「每段最多 1 张环绕图」收敛，
+    // 同段多余的环绕图自动退回该段下方整行，避免多图挤在同一侧导致三端排法分叉。
+    if (floatMode === "explicit") {
+      chunkFloats.forEach((floats, chunkIdx) => {
+        if (floats.length > 1) {
+          const extra = floats.splice(1);
+          chunks[chunkIdx].figures = [...extra, ...(chunks[chunkIdx].figures || [])];
+        }
+      });
+    }
     let figureOrdinal = 1;
     chunks.forEach((chunk, chunkIndex) => {
       const isFirst = chunkIndex === 0;
@@ -2634,7 +2751,7 @@
     computeStemRowFit,
     renderTypeset, renderLiteral, renderQuestion, answerRows, previewSelection, previewTextOffsets, optionColumns, displayWidth, fitScale, fitOptions, findTables, tidyText,
     tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE,
-    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows,
+    resolveStemFigureAnchors, stemParagraphAnchors, readableStemPreview, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows,
     computeFigureLayout
   };
 });

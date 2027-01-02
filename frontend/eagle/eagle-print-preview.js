@@ -31,12 +31,22 @@
 
   // 工作台右栏被拖窄 / 拉宽（改窗口大小、分屏）时，纸面跟着重新缩放，别卡在旧比例。
   let scaleRaf = 0;
+  let wysiwygControllers = [];
+  function destroyWysiwygControllers() {
+    wysiwygControllers.forEach(entry => {
+      try { entry.ctrl.destroy(); } catch { /* 清理失败时忽略 */ }
+    });
+    wysiwygControllers = [];
+  }
   function rescalePaper() {
     cancelAnimationFrame(scaleRaf);
     scaleRaf = requestAnimationFrame(() => {
       const paper = document.getElementById("previewPaper");
       if (paper && paper.dataset.pageCount && window.ExamLayout && typeof window.ExamLayout.scale === "function") {
         window.ExamLayout.scale(paper);
+        wysiwygControllers.forEach(entry => {
+          try { entry.ctrl.refresh(); } catch { /* 刷新失败时忽略 */ }
+        });
       }
     });
   }
@@ -68,6 +78,8 @@
     overrides: { option_overrides: {}, answer_space_overrides: {}, figure_overrides: {}, question_breaks: [] },
     // 展开着的「调整」面板：重排版后要还开着，不然改一个数面板就自己合上了。
     openTools: new Set(),
+    // 预览中直接点选的题干配图，跨重排版保留选中框与布局面板状态。
+    activeFigure: null,
     // 被系统夹过的提示（解答题留白下限），跨重排版保留。
     notes: {}
   };
@@ -280,8 +292,12 @@
       const curSetting = Object.assign({}, (options.figure_overrides && options.figure_overrides[item.id]) || {});
       const updateFig = (mutate) => {
         const next = mutate(Object.assign({}, state.overrides.figure_overrides[item.id] || {}));
-        if (next && Object.keys(next).length) state.overrides.figure_overrides[item.id] = next;
-        else delete state.overrides.figure_overrides[item.id];
+        if (next && Object.keys(next).length) {
+          state.overrides.figure_overrides[item.id] = next;
+        } else {
+          delete state.overrides.figure_overrides[item.id];
+          if (state.options && state.options.figure_overrides) delete state.options.figure_overrides[item.id];
+        }
         pushOverrides();
         render();
       };
@@ -322,7 +338,9 @@
         anchorSel.append(opt);
       });
       if (hasAnchor && curAnchorVal && !choices.some(c => c.anchor === curAnchorVal)) {
-        const custom = node("option", "", `当前段位：${curAnchorVal.slice(-16)}`);
+        const readable = typeof QB?.readableStemPreview === "function" ? QB.readableStemPreview(curAnchorVal) : curAnchorVal;
+        const shown = readable || curAnchorVal;
+        const custom = node("option", "", `当前段位：${shown.length > 16 ? `…${shown.slice(-16)}` : shown}`);
         custom.value = curAnchorVal;
         anchorSel.append(custom);
       }
@@ -414,7 +432,9 @@
         const row = node("div", "print-figure-width-row");
         const cap = typeof fig.caption === "string" ? fig.caption.trim() : "";
         const nameEl = node("span", "print-figure-width-name", cap ? `图${figIdx + 1}·${cap.slice(0, 6)}` : `图 ${figIdx + 1}`);
-        const overrideW = curSetting.width && curSetting.width[String(figIdx)] != null ? Number(curSetting.width[String(figIdx)]) : null;
+        const itemOvW = curSetting.items && (curSetting.items[figIdx] || curSetting.items[String(figIdx)])?.width_mm;
+        const overrideW = itemOvW != null ? Number(itemOvW)
+          : (curSetting.width && curSetting.width[String(figIdx)] != null ? Number(curSetting.width[String(figIdx)]) : null);
         const savedW = fig.width_mm != null && Number.isFinite(Number(fig.width_mm)) ? Number(fig.width_mm) : null;
         const shownW = overrideW ?? savedW ?? 60;
 
@@ -442,6 +462,15 @@
             else widths[String(figIdx)] = Math.round(Math.max(5, Math.min(178, val)) * 10) / 10;
             if (Object.keys(widths).length) setting.width = widths;
             else delete setting.width;
+            if (setting.items && setting.items[String(figIdx)]) {
+              const itemsCopy = Object.assign({}, setting.items);
+              const entry = Object.assign({}, itemsCopy[String(figIdx)]);
+              delete entry.width_mm;
+              if (Object.keys(entry).length) itemsCopy[String(figIdx)] = entry;
+              else delete itemsCopy[String(figIdx)];
+              if (Object.keys(itemsCopy).length) setting.items = itemsCopy;
+              else delete setting.items;
+            }
             return setting;
           });
         };
@@ -533,6 +562,365 @@
       question_breaks: state.overrides.question_breaks
     });
   }
+
+  /**
+   * 构造给 QBFigureWysiwyg 读取的当前生效配图数组（合并本卷 figure_overrides 的环绕、对齐、段位、同行组与单图宽）。
+   * @param {object} item 试题对象
+   * @param {object} curSetting 当前题目的 figure_overrides 覆写项
+   * @param {Map<number, number>} figIndexToExamIndex 原图数组索引 -> 题干顺序索引映射
+   * @returns {Array<object>}
+   */
+  function buildEffectiveFiguresForWysiwyg(item, curSetting, figIndexToExamIndex) {
+    const rawFigures = Array.isArray(item && item.content && item.content.figures) ? item.content.figures : [];
+    const setting = curSetting && typeof curSetting === "object" ? curSetting : {};
+    const layoutApplied = typeof QB?.applyFigureLayoutOverrides === "function"
+      ? QB.applyFigureLayoutOverrides(rawFigures, setting)
+      : rawFigures.map(f => (f && typeof f === "object" ? Object.assign({}, f) : f));
+    let stemOrd = 0;
+    return layoutApplied.map((fig, figIndex) => {
+      if (!fig || typeof fig !== "object" || fig.slot !== "stem") return fig;
+      const curOrd = stemOrd;
+      stemOrd += 1;
+      const examIdx = figIndexToExamIndex && figIndexToExamIndex.has(figIndex)
+        ? figIndexToExamIndex.get(figIndex)
+        : curOrd;
+      const merged = Object.assign({}, fig);
+      const itemOv = setting.items && (setting.items[curOrd] || setting.items[String(curOrd)]);
+      const hasItemAlign = itemOv && typeof itemOv.align === "string";
+      if (!hasItemAlign && setting.align && merged.layout !== "left" && merged.layout !== "right") {
+        merged.align = setting.align;
+      }
+      if (!(itemOv && itemOv.width_mm != null) && setting.width && setting.width[String(examIdx)] != null) {
+        const w = Number(setting.width[String(examIdx)]);
+        if (Number.isFinite(w) && w >= 5 && w <= 178) merged.width_mm = w;
+      }
+      return merged;
+    });
+  }
+
+  /**
+   * 将 QBFigureWysiwyg 的一次所见即所得交互变更（拖角缩放 / 快捷条 / 布局面板 / 拖放换位 / 同行合并 / 还原）
+   * 映射为组卷专用的 figure_overrides 字段：
+   * - 单图题写入顶层键（与「调整」面板 100% 同步）；
+   * - 多图题按稳定题干图序号写入 items[stemOrd]，保证拖动/缩放其中一张图绝不误伤其他图，且预览、PDF、Word 三端完全一致。
+   * @param {object} curSetting 当前题目的 figure_overrides 覆写项
+   * @param {Array<object>} nextFigures WYSIWYG 算出的新配图列表
+   * @param {object} meta WYSIWYG 回调元信息
+   * @param {Map<number, number>} figIndexToExamIndex 原图数组索引 -> 题干顺序索引映射
+   * @returns {object}
+   */
+  function applyWysiwygChangeToFigureOverride(curSetting, nextFigures, meta, figIndexToExamIndex) {
+    const setting = Object.assign({}, curSetting || {});
+    if (curSetting && curSetting.width) setting.width = Object.assign({}, curSetting.width);
+    if (curSetting && curSetting.items) {
+      setting.items = {};
+      Object.entries(curSetting.items).forEach(([k, v]) => {
+        if (v && typeof v === "object") setting.items[String(k)] = Object.assign({}, v);
+      });
+    }
+    if (!meta || typeof meta !== "object") return setting;
+
+    const figsList = Array.isArray(nextFigures) ? nextFigures : [];
+    const stemIndices = [];
+    figsList.forEach((f, idx) => {
+      if (f && f.slot === "stem") stemIndices.push(idx);
+    });
+    const stemCount = stemIndices.length;
+    const resolveStemOrd = (figIndex) => {
+      const pos = stemIndices.indexOf(figIndex);
+      if (pos >= 0) return pos;
+      let ord = 0;
+      for (let i = 0; i < figIndex && i < figsList.length; i += 1) {
+        if (figsList[i] && figsList[i].slot === "stem") ord += 1;
+      }
+      return ord;
+    };
+    const resolveExamIndex = (figIndex) => {
+      if (figIndexToExamIndex && figIndexToExamIndex.has(figIndex)) {
+        return figIndexToExamIndex.get(figIndex);
+      }
+      return resolveStemOrd(figIndex);
+    };
+    const ensureItemMap = () => {
+      if (!setting.items) setting.items = {};
+      return setting.items;
+    };
+    const cleanEmptyItems = () => {
+      if (!setting.items) return;
+      Object.keys(setting.items).forEach((k) => {
+        if (!setting.items[k] || !Object.keys(setting.items[k]).length) delete setting.items[k];
+      });
+      if (!Object.keys(setting.items).length) delete setting.items;
+    };
+    // 多图题首次改单图属性时，把原先整题顶层键迁移给其它题干图再清除顶层键，防止兄弟图跟着跳位。
+    const splitTopKeyToSiblings = (key, targetOrd) => {
+      if (!Object.prototype.hasOwnProperty.call(setting, key)) return;
+      const inherited = setting[key];
+      const map = ensureItemMap();
+      for (let ord = 0; ord < stemCount; ord += 1) {
+        if (ord === targetOrd) continue;
+        const entry = Object.assign({}, map[String(ord)] || {});
+        if (!Object.prototype.hasOwnProperty.call(entry, key)) {
+          entry[key] = inherited;
+          map[String(ord)] = entry;
+        }
+      }
+      delete setting[key];
+    };
+
+    if (meta.type === "resize") {
+      const examIdx = resolveExamIndex(meta.figIndex);
+      const stemOrd = resolveStemOrd(meta.figIndex);
+      const hasVal = meta.width_mm !== null && meta.width_mm !== undefined && meta.width_mm !== "";
+      const clamped = hasVal ? Math.round(Math.max(5, Math.min(178, Number(meta.width_mm))) * 10) / 10 : null;
+      if (stemCount >= 2) {
+        const map = ensureItemMap();
+        const entry = Object.assign({}, map[String(stemOrd)] || {});
+        if (clamped !== null && Number.isFinite(clamped)) entry.width_mm = clamped;
+        else delete entry.width_mm;
+        map[String(stemOrd)] = entry;
+        cleanEmptyItems();
+        if (setting.width) {
+          delete setting.width[String(examIdx)];
+          if (!Object.keys(setting.width).length) delete setting.width;
+        }
+      } else {
+        const widths = Object.assign({}, setting.width || {});
+        if (clamped !== null && Number.isFinite(clamped)) widths[String(examIdx)] = clamped;
+        else delete widths[String(examIdx)];
+        if (Object.keys(widths).length) setting.width = widths;
+        else delete setting.width;
+      }
+      return setting;
+    }
+
+    if (meta.type === "same_row_merge") {
+      const enabled = meta.enabled !== false;
+      setting.same_row = enabled;
+      if (enabled) {
+        if (typeof meta.anchor === "string") setting.anchor = meta.anchor.trim();
+        if (setting.layout === "left" || setting.layout === "right") setting.layout = "block";
+        if (setting.items) {
+          Object.keys(setting.items).forEach((k) => {
+            const entry = Object.assign({}, setting.items[k]);
+            delete entry.anchor;
+            if (entry.layout === "left" || entry.layout === "right") entry.layout = "block";
+            setting.items[k] = entry;
+          });
+          cleanEmptyItems();
+        }
+      }
+      return setting;
+    }
+
+    if (meta.type === "layout") {
+      const preset = meta.preset || "";
+      if (stemCount >= 2) {
+        const stemOrd = resolveStemOrd(meta.figIndex);
+        splitTopKeyToSiblings("layout", stemOrd);
+        splitTopKeyToSiblings("align", stemOrd);
+        if (typeof meta.anchor === "string") splitTopKeyToSiblings("anchor", stemOrd);
+        const map = ensureItemMap();
+        const entry = Object.assign({}, map[String(stemOrd)] || {});
+        if (preset === "wrap-left") {
+          entry.layout = "left";
+          delete entry.align;
+          if (setting.same_row === true) delete setting.same_row;
+        } else if (preset === "wrap-right") {
+          entry.layout = "right";
+          delete entry.align;
+          if (setting.same_row === true) delete setting.same_row;
+        } else if (preset === "block-left" || preset === "block-center" || preset === "block-right") {
+          entry.layout = "block";
+          entry.align = preset.slice(6);
+        } else if (preset === "auto") {
+          entry.layout = "auto";
+          entry.align = "";
+        }
+        if (typeof meta.anchor === "string") entry.anchor = meta.anchor.trim();
+        map[String(stemOrd)] = entry;
+        cleanEmptyItems();
+      } else {
+        if (preset === "wrap-left") {
+          setting.layout = "left";
+          delete setting.align;
+          delete setting.same_row;
+        } else if (preset === "wrap-right") {
+          setting.layout = "right";
+          delete setting.align;
+          delete setting.same_row;
+        } else if (preset === "block-left" || preset === "block-center" || preset === "block-right") {
+          setting.layout = "block";
+          setting.align = preset.slice(6);
+        } else if (preset === "auto") {
+          delete setting.layout;
+          delete setting.align;
+        }
+        if (typeof meta.anchor === "string") {
+          setting.anchor = meta.anchor.trim();
+        }
+      }
+      return setting;
+    }
+
+    if (meta.type === "anchor") {
+      const nextAnchor = String(meta.anchor || "").trim();
+      if (stemCount >= 2) {
+        const stemOrd = resolveStemOrd(meta.figIndex);
+        splitTopKeyToSiblings("anchor", stemOrd);
+        if (meta.clearFloat) splitTopKeyToSiblings("layout", stemOrd);
+        const map = ensureItemMap();
+        const entry = Object.assign({}, map[String(stemOrd)] || {});
+        entry.anchor = nextAnchor;
+        if (meta.clearFloat && (entry.layout === "left" || entry.layout === "right"
+          || figsList[meta.figIndex]?.layout === "block")) {
+          entry.layout = "block";
+        }
+        map[String(stemOrd)] = entry;
+        cleanEmptyItems();
+      } else {
+        setting.anchor = nextAnchor;
+        if (meta.clearFloat && (setting.layout === "left" || setting.layout === "right"
+          || figsList[meta.figIndex]?.layout === "block")) {
+          setting.layout = "block";
+        }
+      }
+      return setting;
+    }
+
+    if (meta.type === "row_group") {
+      setting.same_row = Boolean(meta.enabled);
+      if (setting.same_row) {
+        if (setting.layout === "left" || setting.layout === "right") setting.layout = "block";
+        if (setting.items) {
+          Object.keys(setting.items).forEach((k) => {
+            const entry = Object.assign({}, setting.items[k]);
+            if (entry.layout === "left" || entry.layout === "right") entry.layout = "block";
+            setting.items[k] = entry;
+          });
+          cleanEmptyItems();
+        }
+      }
+      return setting;
+    }
+
+    if (meta.type === "reset") {
+      const examIdx = resolveExamIndex(meta.figIndex);
+      const stemOrd = resolveStemOrd(meta.figIndex);
+      if (setting.width) {
+        const widths = Object.assign({}, setting.width);
+        delete widths[String(examIdx)];
+        if (Object.keys(widths).length) setting.width = widths;
+        else delete setting.width;
+      }
+      if (setting.items) {
+        delete setting.items[String(stemOrd)];
+        cleanEmptyItems();
+      }
+      if (stemCount <= 1) {
+        delete setting.layout;
+        delete setting.align;
+        delete setting.anchor;
+        delete setting.same_row;
+      }
+      return setting;
+    }
+
+    return setting;
+  }
+
+  function attachWysiwygOnPaper(paper, toolMap, spec) {
+    destroyWysiwygControllers();
+    const Wysiwyg = window.QBFigureWysiwyg;
+    if (!Wysiwyg || typeof Wysiwyg.attach !== "function" || !paper) return;
+
+    const fragmentsByQuestion = new Map();
+    const examIndexByQuestion = new Map();
+    paper.querySelectorAll(".print-question").forEach(questionEl => {
+      const id = questionEl.dataset.questionId;
+      if (!id) return;
+      if (!fragmentsByQuestion.has(id)) fragmentsByQuestion.set(id, []);
+      fragmentsByQuestion.get(id).push(questionEl);
+      if (!examIndexByQuestion.has(id)) examIndexByQuestion.set(id, new Map());
+      const idxMap = examIndexByQuestion.get(id);
+      questionEl.querySelectorAll('.qb-figure[data-fig-index][data-fig-slot="stem"]').forEach(figEl => {
+        const fi = Number(figEl.dataset.figIndex);
+        const ei = Number(figEl.dataset.examFigIndex);
+        if (Number.isInteger(fi) && Number.isInteger(ei)) idxMap.set(fi, ei);
+      });
+    });
+
+    paper.querySelectorAll(".print-question").forEach(questionEl => {
+      const id = questionEl.dataset.questionId;
+      const entry = toolMap.get(id);
+      if (!entry || (entry.item.content && entry.item.content.body_mode === "source_image")) return;
+      if (!questionEl.querySelector('.qb-figure[data-fig-index][data-fig-slot="stem"]')) return;
+      const idxMap = examIndexByQuestion.get(id) || new Map();
+      const ctrl = Wysiwyg.attach(questionEl, {
+        stemOnly: true,
+        quickBar: true,
+        lockPaperWidth: false,
+        paperWidthMm: spec.colWidthMm || 178,
+        hoverPillText: "按住拖动移位 · 点选调大小",
+        getScale: () => Number.parseFloat(paper.style.getPropertyValue("--exam-scale")) || 1,
+        getQuestionContainers: () => fragmentsByQuestion.get(id) || [questionEl],
+        getStem: () => String((entry.item.content && entry.item.content.stem) || ""),
+        getFigures: () => buildEffectiveFiguresForWysiwyg(
+          entry.item,
+          (currentOptions().figure_overrides || {})[id] || {},
+          idxMap
+        ),
+        onSelectChange: ({ figIndex, openMenu }) => {
+          if (figIndex !== null) {
+            document.querySelectorAll(".print-question-tools[open]").forEach(tools => { tools.open = false; });
+            state.activeFigure = { questionId: id, figIndex, openMenu: Boolean(openMenu) };
+          } else if (state.activeFigure && state.activeFigure.questionId === id) {
+            state.activeFigure = null;
+          }
+        },
+        onChange: (nextFigures, meta) => {
+          const cur = (currentOptions().figure_overrides || {})[id] || {};
+          const nextSetting = applyWysiwygChangeToFigureOverride(cur, nextFigures, meta, idxMap);
+          if (nextSetting && Object.keys(nextSetting).length) {
+            state.overrides.figure_overrides[id] = nextSetting;
+          } else {
+            delete state.overrides.figure_overrides[id];
+            if (state.options && state.options.figure_overrides) delete state.options.figure_overrides[id];
+          }
+          pushOverrides();
+          render();
+        }
+      });
+      wysiwygControllers.push({ questionId: id, container: questionEl, ctrl });
+    });
+  }
+
+  function restoreActiveFigureSelection() {
+    const af = state.activeFigure;
+    if (!af || !af.questionId || !Number.isInteger(af.figIndex)) return;
+    const match = wysiwygControllers.find(entry =>
+      entry.questionId === af.questionId
+      && entry.container.querySelector(`.qb-figure[data-fig-index="${af.figIndex}"][data-fig-slot="stem"]`)
+    );
+    if (!match) {
+      state.activeFigure = null;
+      return;
+    }
+    const frame = match.container.querySelector(`.qb-figure[data-fig-index="${af.figIndex}"][data-fig-slot="stem"]`);
+    if (frame && typeof frame.getBoundingClientRect === "function") {
+      const rect = frame.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      if (rect.bottom < 0 || rect.top > vh) {
+        frame.scrollIntoView({ block: "center", behavior: "auto" });
+      }
+    }
+    match.ctrl.select(af.figIndex, { openMenu: Boolean(af.openMenu) });
+  }
+
+  window.__EaglePrintPreviewHelpers = {
+    buildEffectiveFiguresForWysiwyg,
+    applyWysiwygChangeToFigureOverride
+  };
 
   // 排版前先等字体和配图。配图没载完就量高度，量出来的是半张纸。
   async function waitForAssets(paper) {
@@ -634,6 +1022,8 @@
       stage.append(node("p", "print-info", infoText));
     }
     if (!items.length) {
+      destroyWysiwygControllers();
+      state.activeFigure = null;
       paper.replaceChildren();
       delete paper.dataset.pageCount;
       post({ type: CHANNEL_RESULT, page_count: 0, warnings: [], error: "" });
@@ -677,7 +1067,12 @@
           const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && (!item.content || item.content.body_mode !== "source_image")
             ? Object.assign({}, item.content, { figures: QB.applyFigureLayoutOverrides((item.content && item.content.figures) || [], figOverride) })
             : item.content;
-          QB.renderQuestion(block, printContent, { number: displayLabel, showAnswer: "none", floatStemFigures: "explicit" });
+          QB.renderQuestion(block, printContent, {
+            number: displayLabel,
+            showAnswer: "none",
+            floatStemFigures: "explicit",
+            columnWidthMm: spec.colWidthMm || 178
+          });
           if (displayDepth > 0) block.dataset.handoutDepth = String(displayDepth);
           if (displayDepth > 0 && hNote) block.prepend(node("div", "print-handout-note", hNote));
           const scorePrefix = window.ExamExport?.questionScorePrefix
@@ -749,6 +1144,7 @@
       const host = node("div", "print-paper");
       const result = await window.ExamLayout.paginate(flow, Object.assign({ host }, options));
       if (token !== state.token) return;
+      destroyWysiwygControllers();
       paper.replaceChildren(...result.pages);
       paper.dataset.pageCount = String(result.page_count);
       window.ExamLayout.scale(paper);
@@ -766,7 +1162,9 @@
         question.append(tools);
         if (tools.open) placeTools(tools);
       });
+      attachWysiwygOnPaper(paper, toolMap, spec);
       restoreScrollAnchor(paper, anchor);
+      restoreActiveFigureSelection();
 
       const warnings = Array.isArray(result.warnings) ? result.warnings : [];
       const specLabel = spec.paperSpec === "a3_2col" ? "A3 横向双栏" : "A4";

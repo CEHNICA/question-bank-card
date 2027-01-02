@@ -507,9 +507,10 @@
       });
     }
 
-    function renderRightInspector() {
+    function renderRightInspector(opts) {
 
       const isBatch = selectedQuestionIds.size > 1;
+      const tagsOnly = Boolean(opts && opts.tagsOnly && !isBatch);
       const titleEl = document.getElementById('inspectorTitle');
       const badgeEl = document.getElementById('inspectorBadge');
       const tagsContainer = document.getElementById('currentTagsContainer');
@@ -525,93 +526,95 @@
 
       if (!titleEl) return;
 
-      if (badgeEl) {
-        badgeEl.innerText = '';
-        badgeEl.classList.add('hidden');
-      }
-
-      if (isBatch) {
-        window.renderQuestionRelations?.(null);
-        idleCardEl?.classList.add('hidden');
-        tagSectionEl?.classList.remove('hidden');
-        aiSectionEl?.classList.remove('hidden');
-        titleEl.innerText = '批量打标模式';
-        setEagleTip(titleEl, { title: '批量打标模式', whenTruncated: true });
+      if (!tagsOnly) {
         if (badgeEl) {
-          badgeEl.innerText = `${selectedQuestionIds.size} 题`;
-          badgeEl.classList.remove('hidden');
+          badgeEl.innerText = '';
+          badgeEl.classList.add('hidden');
         }
-        topMetaEl?.classList.add('hidden');
-        metaCard?.classList.add('hidden');
-        renderInspectorFolders(null);
-        renderInspectorOneNoteBox(null);
-      } else {
-        const explicitCurr = currentActiveQuestionId
-          ? (questionsData.find(q => q.id === currentActiveQuestionId) || null)
-          : null;
-        const curr = explicitCurr || questionsData[0];
-        window.renderQuestionRelations?.(explicitCurr?.id || null, API_BASE, locateSimilarQuestionInEagle, ids => {
-          const missing = ids.filter(id => !basketQuestionIds.has(id));
-          if (!missing.length) { showToast('这条问题链已在试题篮中。', 'info'); return; }
-          if (!window.confirm(`主线与引导子问共 ${ids.length} 题。按顺序追加 ${missing.length} 题，已选题位置保持不变。继续吗？`)) return;
-          missing.forEach(id => basketQuestionIds.add(id));
-          try { localStorage.setItem('qb-basket', JSON.stringify([...basketQuestionIds])); } catch (e) {}
-          updateBasketBadges();
-          applyFilters();
-          showToast(`已加入 ${missing.length} 题。`, 'success');
-        });
-        if (curr) {
+
+        if (isBatch) {
+          window.renderQuestionRelations?.(null);
           idleCardEl?.classList.add('hidden');
           tagSectionEl?.classList.remove('hidden');
           aiSectionEl?.classList.remove('hidden');
-          topMetaEl?.classList.remove('hidden');
-          metaCard?.classList.remove('hidden');
-          const locatorCodeEl = document.getElementById('inspectorLocatorCode');
-          if (locatorCodeEl) locatorCodeEl.innerText = getQuestionShortId(curr);
-          if (typeof resetInspectorLocatorCopyButton === 'function') resetInspectorLocatorCopyButton();
-          const sourceTextEl = document.getElementById('inspectorSourceText');
-          if (sourceTextEl) {
-            const srcLabel = String(curr.source || '未命名资料').trim();
-            sourceTextEl.innerText = srcLabel;
-            setEagleTip(sourceTextEl, { title: '来源', body: srcLabel, whenTruncated: true });
+          titleEl.innerText = '批量打标模式';
+          setEagleTip(titleEl, { title: '批量打标模式', whenTruncated: true });
+          if (badgeEl) {
+            badgeEl.innerText = `${selectedQuestionIds.size} 题`;
+            badgeEl.classList.remove('hidden');
           }
-          const posTextEl = document.getElementById('inspectorPositionText');
-          if (posTextEl) {
-            const posLabel = questionPosition(curr) || (curr.sourcePage ? `第 ${curr.sourcePage} 页` : '—');
-            posTextEl.innerText = posLabel;
-            setEagleTip(posTextEl, { title: '原卷位置', body: posLabel, whenTruncated: true });
-          }
-          const ann = getQuestionAnnotation(curr.id);
-          // 顺手和题库对一次链接，别让刚写进去的链接等一次硬刷新
-          syncInspectorLinksFromServer(curr);
-          if (nameInput) nameInput.value = ann.name || '';
-          const heading = inspectorHeading(curr, ann.name);
-          titleEl.innerText = heading.text;
-          if (heading.tipTitle || heading.tipBody || heading.text) {
-            setEagleTip(titleEl, {
-              title: heading.tipTitle || heading.text,
-              body: heading.tipBody || '',
-              whenTruncated: !heading.tipBody
-            });
-          } else {
-            setEagleTip(titleEl, '');
-          }
-          if (noteInput) noteInput.value = ann.note || '';
-          if (urlInput) urlInput.value = ann.url || '';
-          updateInspectorUrlActions();
-          renderInspectorFolders(curr);
-          renderInspectorDifficultyStars(curr);
-          renderInspectorOneNoteBox(curr);
-        } else {
-          titleEl.innerText = '';
-          setEagleTip(titleEl, '');
-          idleCardEl?.classList.remove('hidden');
-          tagSectionEl?.classList.add('hidden');
-          aiSectionEl?.classList.add('hidden');
           topMetaEl?.classList.add('hidden');
           metaCard?.classList.add('hidden');
           renderInspectorFolders(null);
           renderInspectorOneNoteBox(null);
+        } else {
+          const explicitCurr = currentActiveQuestionId
+            ? (questionsData.find(q => q.id === currentActiveQuestionId) || null)
+            : null;
+          const curr = explicitCurr || questionsData[0];
+          window.renderQuestionRelations?.(explicitCurr?.id || null, API_BASE, locateSimilarQuestionInEagle, ids => {
+            const missing = ids.filter(id => !basketQuestionIds.has(id));
+            if (!missing.length) { showToast('这条问题链已在试题篮中。', 'info'); return; }
+            if (!window.confirm(`主线与引导子问共 ${ids.length} 题。按顺序追加 ${missing.length} 题，已选题位置保持不变。继续吗？`)) return;
+            missing.forEach(id => basketQuestionIds.add(id));
+            try { localStorage.setItem('qb-basket', JSON.stringify([...basketQuestionIds])); } catch (e) {}
+            updateBasketBadges();
+            applyFilters();
+            showToast(`已加入 ${missing.length} 题。`, 'success');
+          });
+          if (curr) {
+            idleCardEl?.classList.add('hidden');
+            tagSectionEl?.classList.remove('hidden');
+            aiSectionEl?.classList.remove('hidden');
+            topMetaEl?.classList.remove('hidden');
+            metaCard?.classList.remove('hidden');
+            const locatorCodeEl = document.getElementById('inspectorLocatorCode');
+            if (locatorCodeEl) locatorCodeEl.innerText = getQuestionShortId(curr);
+            if (typeof resetInspectorLocatorCopyButton === 'function') resetInspectorLocatorCopyButton();
+            const sourceTextEl = document.getElementById('inspectorSourceText');
+            if (sourceTextEl) {
+              const srcLabel = String(curr.source || '未命名资料').trim();
+              sourceTextEl.innerText = srcLabel;
+              setEagleTip(sourceTextEl, { title: '来源', body: srcLabel, whenTruncated: true });
+            }
+            const posTextEl = document.getElementById('inspectorPositionText');
+            if (posTextEl) {
+              const posLabel = questionPosition(curr) || (curr.sourcePage ? `第 ${curr.sourcePage} 页` : '—');
+              posTextEl.innerText = posLabel;
+              setEagleTip(posTextEl, { title: '原卷位置', body: posLabel, whenTruncated: true });
+            }
+            const ann = getQuestionAnnotation(curr.id);
+            // 顺手和题库对一次链接，别让刚写进去的链接等一次硬刷新
+            syncInspectorLinksFromServer(curr);
+            if (nameInput) nameInput.value = ann.name || '';
+            const heading = inspectorHeading(curr, ann.name);
+            titleEl.innerText = heading.text;
+            if (heading.tipTitle || heading.tipBody || heading.text) {
+              setEagleTip(titleEl, {
+                title: heading.tipTitle || heading.text,
+                body: heading.tipBody || '',
+                whenTruncated: !heading.tipBody
+              });
+            } else {
+              setEagleTip(titleEl, '');
+            }
+            if (noteInput) noteInput.value = ann.note || '';
+            if (urlInput) urlInput.value = ann.url || '';
+            updateInspectorUrlActions();
+            renderInspectorFolders(curr);
+            renderInspectorDifficultyStars(curr);
+            renderInspectorOneNoteBox(curr);
+          } else {
+            titleEl.innerText = '';
+            setEagleTip(titleEl, '');
+            idleCardEl?.classList.remove('hidden');
+            tagSectionEl?.classList.add('hidden');
+            aiSectionEl?.classList.add('hidden');
+            topMetaEl?.classList.add('hidden');
+            metaCard?.classList.add('hidden');
+            renderInspectorFolders(null);
+            renderInspectorOneNoteBox(null);
+          }
         }
       }
 
@@ -751,51 +754,287 @@
     }
 
     // ---- 真实落库：POST /api/library/{publication_id}/tags/assign ----
+    // 采用「乐观更新 + 单题串行队列 + 写响应直接回填」：
+    // 避免等待沉重的整题详情接口或连点导致 expected_revisions 409。
     async function assignTagsToQuestion(q, addIds, removeIds, { deferRender = false } = {}) {
       if (!q || !q.id) return false;
-      const payload = {
-        publication_ids: [q.id],
-        add: addIds || [],
-        remove: removeIds || [],
-        scopes: {},
-        expected_revisions: { [q.id]: q.tagRevision || 0 },
-        request_id: makeRequestId('eagle-assign')
+      const qid = String(q.id);
+      const addList = Array.from(new Set((addIds || []).map(String).filter(Boolean)));
+      const removeList = Array.from(new Set((removeIds || []).map(String).filter(Boolean)));
+      const removeSet = new Set(removeList);
+
+      const queues = assignTagsToQuestion._queues || (assignTagsToQuestion._queues = new Map());
+      const pendingMap = assignTagsToQuestion._pending || (assignTagsToQuestion._pending = new Map());
+
+      const mapAssignments = (assignments) => assignments.filter(a => a && a.tag && a.tag.id).map(a => ({
+        id: a.tag.id,
+        name: a.tag.name,
+        kind: a.tag.kind,
+        color: a.tag.color || '',
+        source: a.source || '',
+        needsReview: !!a.needs_review,
+        createdAt: a.created_at || '',
+        updatedAt: a.updated_at || '',
+        useCount: 0,
+        isPinned: false
+      }));
+
+      const syncSearchCopy = () => {
+        if (typeof serverSearchItems !== 'undefined' && Array.isArray(serverSearchItems)) {
+          for (let i = 0; i < serverSearchItems.length; i++) {
+            const card = serverSearchItems[i];
+            if (card && card !== q && String(card.id) === qid) {
+              card.tags = Array.isArray(q.tags) ? q.tags.slice() : [];
+              card.tagRevision = q.tagRevision;
+              if ('aiSuggestedTags' in q) card.aiSuggestedTags = q.aiSuggestedTags;
+            }
+          }
+        }
       };
-      try {
-        const res = await fetch(`${API_BASE}/api/library/${q.id}/tags/assign`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1',
-            'Referer': window.location.href
-          },
-          body: JSON.stringify(payload)
-        });
-        if (!res.ok) {
-          const txt = await res.text();
-          showToast(`标签落库失败(${res.status})：${txt.slice(0, 140)}`, 'error');
-          return false;
+
+      const syncSuggestionPreview = () => {
+        if (q.tagSuggestion && typeof buildPendingTagSuggestions === 'function') {
+          q.aiSuggestedTags = buildPendingTagSuggestions(q.tagSuggestion, q.tags || []);
         }
-        const result = await res.json();
-        recordTagUndo(result, [q.id]);
-        await refreshQuestionFromServer(q);
-        if (!deferRender) {
-          renderRightInspector();
+      };
+
+      const bumpCatalogueCounts = (ids, delta) => {
+        if (!delta || !ids.length) return;
+        const idSet = new Set(ids.map(String));
+        if (typeof tagCatalogue !== 'undefined' && Array.isArray(tagCatalogue)) {
+          tagCatalogue.forEach(t => {
+            if (!t || !idSet.has(String(t.id))) return;
+            if (typeof t.count === 'number') t.count = Math.max(0, t.count + delta);
+            if (typeof t.direct_count === 'number') t.direct_count = Math.max(0, t.direct_count + delta);
+            if (typeof t.subtree_count === 'number') t.subtree_count = Math.max(0, t.subtree_count + delta);
+          });
+        }
+        if (typeof tagGroupsData !== 'undefined' && Array.isArray(tagGroupsData)) {
+          tagGroupsData.forEach(g => {
+            if (!g || !Array.isArray(g.tags)) return;
+            g.tags.forEach(t => {
+              if (!t || !idSet.has(String(t.id))) return;
+              if (typeof t.useCount === 'number') t.useCount = Math.max(0, t.useCount + delta);
+            });
+          });
+        }
+      };
+
+      const findTagMeta = (tagId) => {
+        if (typeof tagCatalogue !== 'undefined' && Array.isArray(tagCatalogue)) {
+          const hit = tagCatalogue.find(t => t && String(t.id) === tagId);
+          if (hit) return hit;
+        }
+        if (typeof tagGroupsData !== 'undefined' && Array.isArray(tagGroupsData)) {
+          for (let i = 0; i < tagGroupsData.length; i++) {
+            const g = tagGroupsData[i];
+            const hit = g && Array.isArray(g.tags) ? g.tags.find(t => t && String(t.id) === tagId) : null;
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+
+      const canPatchCardInPlace = () => {
+        if (typeof updateQuestionCardTagsDisplay !== 'function') return false;
+        if (typeof filteredQuestions === 'undefined' || !Array.isArray(filteredQuestions)) return false;
+        if (typeof filterState !== 'object' || !filterState) return false;
+        if (filterState.sortBy === 'tagged_asc' || filterState.sortBy === 'tagged_desc') return false;
+        if (typeof questionMatchesFilterSpec !== 'function') return false;
+        const wasInList = filteredQuestions.some(item => item && String(item.id) === qid);
+        const cache = typeof buildFilterMembershipCache === 'function' ? buildFilterMembershipCache(filterState) : null;
+        const stillMatches = Boolean(questionMatchesFilterSpec(q, filterState, cache));
+        if (wasInList !== stillMatches) return false;
+        return !wasInList || updateQuestionCardTagsDisplay(q);
+      };
+
+      const scheduleFolderTreeRender = () => {
+        if (typeof renderFolderTree !== 'function') return;
+        // 在真实浏览器环境中合并连续打标触发的左侧树重绘（4000+ 标签树无需每次连点都重建 3 遍）
+        if (typeof document !== 'undefined' && typeof setTimeout === 'function' && typeof updateQuestionCardTagsDisplay === 'function') {
+          if (assignTagsToQuestion._treeTimer) clearTimeout(assignTagsToQuestion._treeTimer);
+          assignTagsToQuestion._treeTimer = setTimeout(() => {
+            assignTagsToQuestion._treeTimer = null;
+            renderFolderTree();
+          }, 90);
+          return;
+        }
+        renderFolderTree();
+      };
+
+      const scheduleBackgroundCatalogueReload = () => {
+        if (deferRender || typeof reloadTagCatalogue !== 'function') return;
+        if (typeof document !== 'undefined' && typeof setTimeout === 'function' && typeof updateQuestionCardTagsDisplay === 'function') {
+          if (assignTagsToQuestion._catalogueTimer) clearTimeout(assignTagsToQuestion._catalogueTimer);
+          assignTagsToQuestion._catalogueTimer = setTimeout(() => {
+            assignTagsToQuestion._catalogueTimer = null;
+            Promise.resolve(reloadTagCatalogue()).then(() => {
+              if (typeof renderFolderTree === 'function') renderFolderTree();
+            }).catch(() => {});
+          }, 1500);
+          return;
+        }
+        Promise.resolve(reloadTagCatalogue()).then(() => {
+          if (typeof renderFolderTree === 'function') renderFolderTree();
+        }).catch(() => {});
+      };
+
+      const flushUi = () => {
+        if (deferRender) return;
+        if (typeof renderRightInspector === 'function') renderRightInspector({ tagsOnly: true });
+        if (!canPatchCardInPlace() && typeof applyFilters === 'function') {
           applyFilters({ preserveQuestionPosition: true });
-          renderFolderTree();
         }
-        return true;
-      } catch (e) {
-        showToast('标签落库失败：' + e.message, 'error');
-        return false;
-      }
+        scheduleFolderTreeRender();
+      };
+
+      // 1. 立即执行乐观更新，让右栏、题卡与搜索副本 0ms 响应
+      const currentTags = Array.isArray(q.tags) ? q.tags.slice() : [];
+      const removedEntries = [];
+      const nextTags = [];
+      currentTags.forEach(t => {
+        if (t && removeSet.has(String(t.id))) removedEntries.push(t);
+        else nextTags.push(t);
+      });
+      const existingNextIds = new Set(nextTags.filter(Boolean).map(t => String(t.id)));
+      const addedEntries = [];
+      addList.forEach(tagId => {
+        if (existingNextIds.has(tagId)) return;
+        const meta = findTagMeta(tagId);
+        const entry = {
+          id: meta ? meta.id : tagId,
+          name: meta ? meta.name : tagId,
+          kind: (meta && meta.kind) || '',
+          color: (meta && meta.color) || '',
+          source: 'human',
+          needsReview: false,
+          createdAt: '',
+          updatedAt: '',
+          useCount: 0,
+          isPinned: false
+        };
+        addedEntries.push(entry);
+        nextTags.push(entry);
+        existingNextIds.add(tagId);
+      });
+      const addedIds = addedEntries.map(t => String(t.id));
+      const removedIds = removedEntries.filter(t => t && !t.needsReview).map(t => String(t.id));
+
+      q.tags = nextTags;
+      syncSuggestionPreview();
+      syncSearchCopy();
+      bumpCatalogueCounts(addedIds, 1);
+      bumpCatalogueCounts(removedIds, -1);
+      flushUi();
+
+      const rollbackOptimistic = () => {
+        const addedIdSet = new Set(addedIds);
+        const restored = (Array.isArray(q.tags) ? q.tags : []).filter(t => t && !addedIdSet.has(String(t.id)));
+        const restoredIds = new Set(restored.filter(Boolean).map(t => String(t.id)));
+        removedEntries.forEach(entry => {
+          if (entry && !restoredIds.has(String(entry.id))) {
+            restored.push(entry);
+            restoredIds.add(String(entry.id));
+          }
+        });
+        q.tags = restored;
+        syncSuggestionPreview();
+        syncSearchCopy();
+        bumpCatalogueCounts(addedIds, -1);
+        bumpCatalogueCounts(removedIds, 1);
+        flushUi();
+      };
+
+      pendingMap.set(qid, (pendingMap.get(qid) || 0) + 1);
+      const prevTask = queues.get(qid);
+      const runRequest = async () => {
+        const payload = {
+          publication_ids: [q.id],
+          add: addList,
+          remove: removeList,
+          scopes: {},
+          expected_revisions: { [q.id]: q.tagRevision || 0 },
+          request_id: makeRequestId('eagle-assign')
+        };
+        let succeeded = false;
+        let result = null;
+        try {
+          const res = await fetch(`${API_BASE}/api/library/${q.id}/tags/assign`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-QB-Request': '1',
+              'Referer': window.location.href
+            },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) {
+            const txt = await res.text();
+            showToast(`标签落库失败(${res.status})：${txt.slice(0, 140)}`, 'error');
+            return false;
+          }
+          result = await res.json();
+          succeeded = true;
+          recordTagUndo(result, [q.id]);
+          if (result && result.revisions && typeof result.revisions[q.id] === 'number') {
+            q.tagRevision = result.revisions[q.id];
+          } else if (result && result.revisions && typeof result.revisions[qid] === 'number') {
+            q.tagRevision = result.revisions[qid];
+          }
+          return true;
+        } catch (e) {
+          showToast('标签落库失败：' + e.message, 'error');
+          return false;
+        } finally {
+          const remaining = Math.max(0, (pendingMap.get(qid) || 1) - 1);
+          if (remaining === 0) pendingMap.delete(qid);
+          else pendingMap.set(qid, remaining);
+          if (!succeeded) {
+            rollbackOptimistic();
+          } else if (remaining === 0) {
+            const serverAssignments = (result && Array.isArray(result.assignments))
+              ? result.assignments
+              : (result && result.assignments_by_publication && Array.isArray(result.assignments_by_publication[qid])
+                ? result.assignments_by_publication[qid]
+                : null);
+            if (serverAssignments) {
+              const tagSig = (arr) => (Array.isArray(arr) ? arr : [])
+                .map(t => `${t && t.id}:${t && t.name}:${t && t.needsReview ? 1 : 0}`)
+                .sort()
+                .join('|');
+              const prevSig = tagSig(q.tags);
+              q.tags = mapAssignments(serverAssignments);
+              q.detailReadError = '';
+              syncSuggestionPreview();
+              syncSearchCopy();
+              // 仅当服务端返回的标签集合与乐观态有差异时才二次刷新 UI，避免回包时白白重绘一遍
+              if (tagSig(q.tags) !== prevSig) {
+                flushUi();
+              }
+            } else {
+              await refreshQuestionFromServer(q);
+              syncSearchCopy();
+              flushUi();
+            }
+            scheduleBackgroundCatalogueReload();
+          }
+        }
+      };
+
+      const task = prevTask ? prevTask.catch(() => {}).then(runRequest) : runRequest();
+      queues.set(qid, task);
+      task.finally(() => {
+        if (queues.get(qid) === task) queues.delete(qid);
+      });
+      return task;
     }
 
     // 从后端拉取该题的权威标签状态（真值回填）
     async function refreshQuestionFromServer(q) {
       try {
         const res = await fetch(`${API_BASE}/api/library/${q.id}`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+          cache: 'no-store'
         });
         // 读不到不是「没有标签」。以前这里直接 return，右栏标签区就保持旧样子，
         // 用户以为标签没贴上。
@@ -827,6 +1066,17 @@
         if (item.tag_suggestion) {
           q.tagSuggestion = item.tag_suggestion;
           q.aiSuggestedTags = buildPendingTagSuggestions(item.tag_suggestion, q.tags);
+        }
+        if (typeof serverSearchItems !== 'undefined' && Array.isArray(serverSearchItems)) {
+          const qid = String(q.id);
+          for (let i = 0; i < serverSearchItems.length; i++) {
+            const card = serverSearchItems[i];
+            if (card && card !== q && String(card.id) === qid) {
+              card.tags = q.tags.slice();
+              card.tagRevision = q.tagRevision;
+              if ('aiSuggestedTags' in q) card.aiSuggestedTags = q.aiSuggestedTags;
+            }
+          }
         }
         if (q) q.detailReadError = '';
       } catch (e) {
@@ -869,6 +1119,44 @@
         };
       }
 
+      // 乐观更新：先立即把该条 AI 建议标为已采纳并把标签贴到当前题上，消除连点时的等待卡顿
+      const prevDecision = sg.decision;
+      const prevTags = Array.isArray(q.tags) ? q.tags.slice() : [];
+      const optimisticId = sg.tag_id ? String(sg.tag_id) : '';
+      const optimisticMeta = optimisticId
+        ? (tagCatalogue.find(t => t && String(t.id) === optimisticId) || null)
+        : (sg.name ? (tagCatalogue.find(t => t && t.active !== false && String(t.name) === String(sg.name)) || null) : null);
+      const optimisticTagId = optimisticMeta ? String(optimisticMeta.id) : (optimisticId || `pending-ai-${originalIndex}`);
+      const hadOptimisticTag = prevTags.some(t => t && String(t.id) === optimisticTagId);
+      sg.decision = 'accepted';
+      if (!hadOptimisticTag && sg.name) {
+        q.tags = prevTags.concat([{
+          id: optimisticTagId,
+          name: (optimisticMeta && optimisticMeta.name) || sg.name,
+          kind: (optimisticMeta && optimisticMeta.kind) || (sg.kind === 'method' ? 'method' : 'knowledge'),
+          color: (optimisticMeta && optimisticMeta.color) || '',
+          source: 'ai_accepted',
+          needsReview: false,
+          createdAt: '',
+          updatedAt: '',
+          useCount: 0,
+          isPinned: false
+        }]);
+      }
+      if (typeof buildPendingTagSuggestions === 'function') {
+        q.aiSuggestedTags = buildPendingTagSuggestions(suggestion, q.tags || []);
+      }
+      renderRightInspector({ tagsOnly: true });
+      if (typeof updateQuestionCardTagsDisplay === 'function') updateQuestionCardTagsDisplay(q);
+
+      const rollbackAccept = () => {
+        sg.decision = prevDecision;
+        q.tags = prevTags;
+        if (typeof buildPendingTagSuggestions === 'function') {
+          q.aiSuggestedTags = buildPendingTagSuggestions(suggestion, q.tags || []);
+        }
+      };
+
       try {
         const res = await fetch(`${API_BASE}/api/library/tag-suggestions/${suggestion.id}/resolve`, {
           method: 'POST',
@@ -882,10 +1170,12 @@
         let body = null;
         try { body = await res.json(); } catch (e) { body = null; }
         if (!res.ok) {
+          rollbackAccept();
           const msg = (body && body.error) || `HTTP ${res.status}`;
           await refreshQuestionFromServer(q);
           if (body && (body.partial_stale || body.stale)) {
-            renderRightInspector();
+            renderRightInspector({ tagsOnly: true });
+            if (typeof updateQuestionCardTagsDisplay === 'function') updateQuestionCardTagsDisplay(q);
             showToast(msg, body.partial_stale ? 'info' : 'error');
             return;
           }
@@ -904,7 +1194,8 @@
             fallbackTagId && (q.tags || []).some(t => !t.needsReview && String(t.id) === String(fallbackTagId))
           );
           if (alreadyAssigned) {
-            renderRightInspector();
+            renderRightInspector({ tagsOnly: true });
+            if (typeof updateQuestionCardTagsDisplay === 'function') updateQuestionCardTagsDisplay(q);
             showToast(`标签「${sg.name || '未命名'}」已在题目上`, 'info');
             return;
           }
@@ -913,37 +1204,53 @@
             if (assigned) {
               showToast(`已采纳标签「${sg.name || '未命名'}」`, 'success');
             } else {
-              renderRightInspector();
+              renderRightInspector({ tagsOnly: true });
             }
             return;
           }
           showToast(`采纳失败：${msg}`, 'error');
-          renderRightInspector();
+          renderRightInspector({ tagsOnly: true });
+          if (typeof updateQuestionCardTagsDisplay === 'function') updateQuestionCardTagsDisplay(q);
           return;
         }
         await refreshQuestionFromServer(q);
-        renderRightInspector();
-        applyFilters();
-        renderFolderTree();
+        renderRightInspector({ tagsOnly: true });
+        const patched = typeof updateQuestionCardTagsDisplay === 'function'
+          && typeof filterState === 'object'
+          && filterState
+          && !(filterState.selectedTagIds && filterState.selectedTagIds.length)
+          && !(filterState.excludedTagIds && filterState.excludedTagIds.length)
+          && !filterState.untaggedOnly
+          && filterState.folderType !== 'tag'
+          && filterState.folderType !== 'custom'
+          && updateQuestionCardTagsDisplay(q);
+        if (!patched && typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+        if (typeof renderFolderTree === 'function') renderFolderTree();
         showToast(`已采纳标签「${sg.name || '未命名'}」`, 'success');
       } catch (e) {
+        rollbackAccept();
+        renderRightInspector({ tagsOnly: true });
+        if (typeof updateQuestionCardTagsDisplay === 'function') updateQuestionCardTagsDisplay(q);
         showToast('采纳失败：' + e.message, 'error');
       }
     }
 
     async function addTagToCurrent(tagId) {
-      const tag = tagCatalogue.find(t => t.id === tagId) || tagGroupsData.flatMap(g => g.tags).find(t => t.id === tagId);
+      const tag = tagCatalogue.find(t => String(t.id) === String(tagId))
+        || tagGroupsData.flatMap(g => g.tags).find(t => String(t.id) === String(tagId));
       if (!tag) { showToast('标签不存在', 'error'); return; }
-      const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
+      const activeQ = questionsData.find(q => String(q.id) === String(currentActiveQuestionId))
+        || (!currentActiveQuestionId ? questionsData[0] : null);
       if (!activeQ) { showToast('请先在中间列表选中一道题', 'error'); return; }
-      if (activeQ.tags.some(t => t.id === tagId)) { showToast('该题已有此标签', 'info'); return; }
+      if ((activeQ.tags || []).some(t => String(t.id) === String(tagId))) { showToast('该题已有此标签', 'info'); return; }
       const ok = await assignTagsToQuestion(activeQ, [tagId], []);
       if (ok) showToast(`已为题目追加标签「${tag.name}」`, 'success');
       return ok;
     }
 
     async function removeTagFromCurrent(tagId) {
-      const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
+      const activeQ = questionsData.find(q => String(q.id) === String(currentActiveQuestionId))
+        || (!currentActiveQuestionId ? questionsData[0] : null);
       if (!activeQ) return;
       const ok = await assignTagsToQuestion(activeQ, [], [tagId]);
       if (ok) {
@@ -998,6 +1305,10 @@
       if (count > 0) return false;
       const id = String(tag.id || '');
       if (!id) return false;
+      // 命中预建 O(1) 集合缓存，彻底避免 4000+ 标签 × 4000+ 题目的 O(T×Q) 输入卡顿
+      if (tagIsUnusedCustom._usedIdSet) {
+        return !tagIsUnusedCustom._usedIdSet.has(id);
+      }
       if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
         const stillUsed = questionsData.some(q => (q.tags || []).some(item => String(item.id) === id));
         if (stillUsed) return false;
@@ -1010,10 +1321,28 @@
       const q = (query || '').trim().toLowerCase();
       const existing = currentQuestionTagIds();
       if (!q) return [];
-      const pool = tagCatalogue.filter(t => t.active !== false && (
-        !tagIsUnusedCustom(t)
-        || String(t.name || '').trim().toLowerCase() === q
-      ));
+      const usedSet = new Set();
+      if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
+        for (let i = 0; i < questionsData.length; i += 1) {
+          const qTags = questionsData[i] && questionsData[i].tags;
+          if (!Array.isArray(qTags)) continue;
+          for (let j = 0; j < qTags.length; j += 1) {
+            const tid = qTags[j] && qTags[j].id;
+            if (tid !== undefined && tid !== null) usedSet.add(String(tid));
+          }
+        }
+      }
+      const prevUsedSet = tagIsUnusedCustom._usedIdSet || null;
+      tagIsUnusedCustom._usedIdSet = usedSet;
+      let pool;
+      try {
+        pool = tagCatalogue.filter(t => t.active !== false && (
+          !tagIsUnusedCustom(t)
+          || String(t.name || '').trim().toLowerCase() === q
+        ));
+      } finally {
+        tagIsUnusedCustom._usedIdSet = prevUsedSet;
+      }
       const scored = [];
       pool.forEach(tag => {
         const name = String(tag.name || '').toLowerCase();
@@ -1244,15 +1573,22 @@
         showToast('该题已有此标签', 'info');
         return;
       }
+      // 单题贴已有标签已接入乐观更新 + 串行队列：回车立刻清空输入框，支持连续打标零等待
+      if (picked.kind === 'match' && selectedQuestionIds.size <= 1) {
+        if (tagComposeOpen && input.value.trim() === query) {
+          input.value = '';
+          hideTagSuggestDropdown();
+        }
+        void addTagToCurrent(picked.tag.id);
+        return;
+      }
       tagSuggestSaving = true;
       try {
         let saved;
         if (picked.kind === 'create') {
           saved = await createTagAndApply(picked.name);
-        } else if (selectedQuestionIds.size > 1) {
-          saved = await assignTagToQuestions(picked.tag.id, [...selectedQuestionIds]);
         } else {
-          saved = await addTagToCurrent(picked.tag.id);
+          saved = await assignTagToQuestions(picked.tag.id, [...selectedQuestionIds]);
         }
         if (saved && tagComposeOpen && input.value.trim() === query) {
           input.value = '';
@@ -1534,7 +1870,9 @@
         filterState.difficultyStars.length ||
         filterState.difficultyMinStar ||
         filterState.hasAnswer ||
+        filterState.missingAnswer ||
         filterState.hasAnalysis ||
+        filterState.missingAnalysis ||
         filterState.hasOneNote
       );
       const escapeAllRow = hasExtraFilter ? `

@@ -870,3 +870,20 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertIn("archive_doc", props["action"]["enum"])
         self.assertIn("source_id", props)
         self.assertIn("delete_questions", props)
+
+    def test_library_has_analysis_yes_and_no(self):
+        # q1 有原卷解析，q2 绑定已保存解析版本，q3 无任何解析。
+        self.q1.content = {**dict(self.q1.content or {}), "analysis": "使用基本不等式求最小值。"}
+        self.q1.save(update_fields=["content"])
+        self.q2.extras = {**dict(self.q2.extras or {}), "solution_id": "sol-demo-001"}
+        self.q2.save(update_fields=["extras"])
+
+        res_yes = self.client.get("/api/library?has_analysis=yes&slim=1", HTTP_X_QB_REQUEST="1")
+        self.assertEqual(res_yes.status_code, 200)
+        yes_ids = {item["id"] for item in res_yes.json().get("items", [])}
+        self.assertEqual(yes_ids, {str(self.q1.pk), str(self.q2.pk)})
+
+        res_no = self.client.get("/api/library?has_analysis=no&slim=1", HTTP_X_QB_REQUEST="1")
+        self.assertEqual(res_no.status_code, 200)
+        no_ids = {item["id"] for item in res_no.json().get("items", [])}
+        self.assertEqual(no_ids, {str(self.q3.pk)})

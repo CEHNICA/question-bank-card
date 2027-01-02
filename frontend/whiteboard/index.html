@@ -272,6 +272,31 @@
               <button type="button" class="wb-lasso-btn is-danger" data-lasso-action="delete" title="删除选中内容 (Delete)">删</button>
             </div>
 
+            <!-- 空白新题题目下方极淡起写锚点（首笔落纸即隐，pointer-events:none 绝不挡笔） -->
+            <div id="wbStartWriteCue" class="wb-start-write-cue" aria-hidden="true" hidden>
+              <span class="wb-start-write-dot"></span>
+              <span class="wb-start-write-text">在此开始演算</span>
+            </div>
+
+            <!-- 题卡整体右下角缩放按钮（仅监测到鼠标模式时显示，支持拖拉或点开快捷缩放条，笔书写时自动隐藏） -->
+            <button id="wbCardResizeHandle" type="button" class="wb-card-resize-handle" data-tip="拖动调整题目大小 · 点击展开快捷缩放" data-tip-pos="top" aria-label="调整题目大小" hidden>
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 5l14 14M10 5H5v5M14 19h5v-5"/>
+              </svg>
+            </button>
+
+            <!-- 题卡整体快捷缩放悬浮胶囊 -->
+            <div id="wbCardResizeBar" class="wb-photo-pill wb-card-resize-bar" role="toolbar" aria-label="调整题目大小" hidden>
+              <span class="wb-snap-pill-label">题目</span>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-card-resize-action="shrink" data-tip="缩小题目" aria-label="缩小题目">−</button>
+              <button id="wbCardResizeScaleLabel" type="button" class="wb-snap-pill-btn wb-photo-size-val" data-card-resize-action="reset" data-tip="点击恢复默认大小">100%</button>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-card-resize-action="grow" data-tip="放大题目" aria-label="放大题目">+</button>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn" data-card-resize-preset="1.25" data-tip="放大题目至 125%">125%</button>
+              <button type="button" class="wb-snap-pill-btn" data-card-resize-preset="1.5" data-tip="放大题目至 150%">150%</button>
+            </div>
+
             <!-- 题卡内配图右下角微缩放手柄（悬浮或轻点展开尺寸条，直接拖拽调大/调小配图，不挡笔迹书写） -->
             <button id="wbCardFigHandle" type="button" class="wb-card-fig-handle" data-tip="拖动调整配图大小 · 点击展开快捷缩放" data-tip-pos="top" aria-label="调整题卡配图大小" hidden>
               <svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

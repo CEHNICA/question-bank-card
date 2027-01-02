@@ -5532,7 +5532,7 @@ def library_detail(request, publication_id):
     # 右栏对齐链接只需要 links / 名称 / 备注；别为了三行字去算同源检索和整套解析，
     # 从白板返回时每道当前题都会拉一次，大接口会把返回列表拖慢半秒。
     if request.GET.get("light") == "1":
-        return JsonResponse(
+        response = JsonResponse(
             {
                 "publication": {
                     "id": str(publication.id),
@@ -5542,6 +5542,8 @@ def library_detail(request, publication_id):
                 }
             }
         )
+        response["Cache-Control"] = "no-store"
+        return response
     from . import library_folders
 
     history = library.publication_history(publication)
@@ -5567,7 +5569,9 @@ def library_detail(request, publication_id):
         snapshot = library.publication_json(before)
         snapshot["content"] = before.content or {}
         body["comparison"] = {"publication": snapshot, "changes": library.publication_changes(before, publication)}
-    return JsonResponse(body)
+    response = JsonResponse(body)
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def library_links(request, publication_id):

@@ -2986,6 +2986,8 @@ def _figure_settings(options, item):
         result["same_row"] = settings["same_row"]
     if settings.get("layout") in library.FIGURE_LAYOUTS:
         result["layout"] = settings["layout"]
+    if isinstance(settings.get("items"), dict) and settings["items"]:
+        result["items"] = settings["items"]
     return result
 
 
@@ -3659,8 +3661,24 @@ def _stem_chunk_prose_length(blocks) -> int:
     return total
 
 
+def _stem_table_wrap_eligible(
+    chunk_blocks, text_width_mm: float = PREVIEW_TEXT_WIDTH_MM, width_mm: float = 0.0
+) -> bool:
+    """判断题干分块是否以常规表格起头，可与显式左右环绕配图组成同排双栏面板。"""
+    if not chunk_blocks or chunk_blocks[0].get("type") != "table":
+        return False
+    rows = chunk_blocks[0].get("rows") or []
+    if not rows:
+        return False
+    col_count = max(sum(int(c.get("colspan") or 1) for c in row) for row in rows)
+    if not (1 <= col_count <= 8):
+        return False
+    # 给表格保留至少 50mm 净宽（与 CSS flow-root 在图过宽时自然折到下方保持同口径）
+    return (text_width_mm - width_mm - 4.0) >= 50.0
+
+
 def _stem_wrap_eligible(chunk_blocks, image, width_mm: float, text_width_mm: float) -> bool:
-    """Return True when a stem figure with explicit left/right layout can safely wrap beside text."""
+    """Return True when a stem figure with explicit left/right layout can safely wrap beside text or a compact table."""
     if image.get("layout") not in {"left", "right"}:
         return False
     if library._optional_figure_row_group(image):
@@ -3674,7 +3692,9 @@ def _stem_wrap_eligible(chunk_blocks, image, width_mm: float, text_width_mm: flo
     height_mm = width_mm * float(px_h) / float(px_w)
     if height_mm > 140.0:
         return False
-    return _stem_chunk_prose_length(chunk_blocks) >= 10
+    return _stem_chunk_prose_length(chunk_blocks) >= 10 or _stem_table_wrap_eligible(
+        chunk_blocks, text_width_mm, width_mm
+    )
 
 
 def _stem_float_default_width_mm(size, text_width_mm: float) -> float:
@@ -3845,8 +3865,9 @@ def _write_stem_wrap_caption_panel(
     stem_offset=0.0,
     indent_mm=0.0,
     column_mm=PREVIEW_TEXT_WIDTH_MM,
+    vertical_center=False,
 ):
-    """Borderless 2-cell fallback panel when a wrapped stem figure also carries a caption."""
+    """Borderless 2-cell panel for a wrapped stem figure with caption or a side-by-side table + figure row."""
     from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -3871,8 +3892,9 @@ def _write_stem_wrap_caption_panel(
     for column, value in zip(table.columns, widths):
         column.width = Mm(value)
     figure_cell.width, text_cell.width = Mm(figure_cell_mm), Mm(text_cell_mm)
-    figure_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-    text_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+    v_align = WD_ALIGN_VERTICAL.CENTER if vertical_center else WD_ALIGN_VERTICAL.TOP
+    figure_cell.vertical_alignment = v_align
+    text_cell.vertical_alignment = v_align
 
     tbl_pr = table._tbl.tblPr
     for tag in ("w:tblW", "w:tblInd", "w:tblLayout", "w:tblBorders", "w:tblCellMar"):
@@ -3939,7 +3961,26 @@ def _write_stem_wrap_caption_panel(
         first_paragraph_tab_mm=stem_offset if display_label else None,
         first_paragraph_keep=True,
     )
-    if len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
+    # NOTE: 当文本格以嵌套表格开头且无题号/前缀时，python-docx 预创建的空白首段会排在表格上方把表往下顶一行；
+    # 同时 ECMA-376 要求 <w:tc> 必须以 <w:p> 结尾。将空白首段移到末尾并压为 1pt，兼顾对齐与 Word 兼容性。
+    tc_children = [child for child in text_cell._tc if child.tag != qn("w:tcPr")]
+    if (
+        len(tc_children) >= 2
+        and tc_children[0].tag == qn("w:p")
+        and tc_children[1].tag == qn("w:tbl")
+        and not text_cell.paragraphs[0].text.strip()
+        and len(text_cell.paragraphs[0].runs) == 0
+    ):
+        leading_p = text_cell.paragraphs[0]
+        if tc_children[-1].tag == qn("w:tbl"):
+            text_cell._tc.remove(leading_p._p)
+            text_cell._tc.append(leading_p._p)
+            leading_p.paragraph_format.space_before = Pt(0)
+            leading_p.paragraph_format.space_after = Pt(0)
+            leading_p.paragraph_format.line_spacing = Pt(1)
+        else:
+            leading_p._p.getparent().remove(leading_p._p)
+    elif len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
         text_cell.paragraphs[0]._element.getparent().remove(text_cell.paragraphs[0]._element)
 
     fig_p = figure_cell.paragraphs[0]
@@ -4049,7 +4090,26 @@ def _write_solution_panel(document, item, size, blocks_list, image, width_mm, he
             table_column=(0.0, text_cell_mm),
             first_paragraph=text_cell.paragraphs[0] if offset == 0 else None,
         )
-    if len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
+    # NOTE: 当文本格以嵌套表格开头且无题号/前缀时，python-docx 预创建的空白首段会排在表格上方把表往下顶一行；
+    # 同时 ECMA-376 要求 <w:tc> 必须以 <w:p> 结尾。将空白首段移到末尾并压为 1pt，兼顾对齐与 Word 兼容性。
+    tc_children = [child for child in text_cell._tc if child.tag != qn("w:tcPr")]
+    if (
+        len(tc_children) >= 2
+        and tc_children[0].tag == qn("w:p")
+        and tc_children[1].tag == qn("w:tbl")
+        and not text_cell.paragraphs[0].text.strip()
+        and len(text_cell.paragraphs[0].runs) == 0
+    ):
+        leading_p = text_cell.paragraphs[0]
+        if tc_children[-1].tag == qn("w:tbl"):
+            text_cell._tc.remove(leading_p._p)
+            text_cell._tc.append(leading_p._p)
+            leading_p.paragraph_format.space_before = Pt(0)
+            leading_p.paragraph_format.space_after = Pt(0)
+            leading_p.paragraph_format.line_spacing = Pt(1)
+        else:
+            leading_p._p.getparent().remove(leading_p._p)
+    elif len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
         text_cell.paragraphs[0]._element.getparent().remove(text_cell.paragraphs[0]._element)
 
     figure_paragraph = figure_cell.paragraphs[0]
@@ -5859,7 +5919,56 @@ def _document(captured, title, options, mode):
                         else:
                             fallback_figs.append(flt)
 
-                    if active_wrap is not None and str(active_wrap.get("caption") or "").strip():
+                    starts_with_table = bool(chunk_blocks) and chunk_blocks[0].get("type") == "table"
+                    if active_wrap is not None and starts_with_table:
+                        # NOTE: 表格与显式左右环绕配图并排：把表格与配图放进无边框双栏面板（w:cantSplit 不跨页拆分），
+                        # 表格后面的题干/小问正文恢复整栏宽度接在下方，与 A4 预览及 PDF 保持 1:1 一致。
+                        if chunk_index == 0 and number_paragraph is not None:
+                            if lead_segments:
+                                _write_field(
+                                    document,
+                                    [],
+                                    size,
+                                    where=item["where"],
+                                    lead_segments=lead_segments,
+                                    indent_mm=stem_left,
+                                    text_width_mm=eff_text_width_mm,
+                                    first_paragraph=number_paragraph,
+                                    first_paragraph_tab_mm=stem_offset,
+                                    list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
+                                    first_paragraph_keep=True,
+                                )
+                            number_paragraph = None
+                        _write_stem_wrap_caption_panel(
+                            document,
+                            item,
+                            size,
+                            [chunk_blocks[0]],
+                            active_wrap,
+                            active_wrap_w,
+                            active_wrap_h,
+                            active_wrap["layout"],
+                            indent_mm=base_indent_mm if base_indent_mm > 0.0 else 0.0,
+                            column_mm=eff_text_width_mm,
+                            vertical_center=True,
+                        )
+                        trailing_blocks = chunk_blocks[1:]
+                        if trailing_blocks:
+                            trailing_table_lefts = (
+                                chunk_table_lefts[1:] if isinstance(chunk_table_lefts, list) else None
+                            )
+                            _write_field(
+                                document,
+                                trailing_blocks,
+                                size,
+                                where=item["where"],
+                                table_lefts=trailing_table_lefts,
+                                table_column=stem_column,
+                                table_column_shrinks=True,
+                                indent_mm=stem_left,
+                                text_width_mm=eff_text_width_mm,
+                            )
+                    elif active_wrap is not None and str(active_wrap.get("caption") or "").strip():
                         # 环绕图同时带图下小字时，使用无边框双栏面板保住图注排版
                         use_label = None
                         if chunk_index == 0 and number_paragraph is not None:

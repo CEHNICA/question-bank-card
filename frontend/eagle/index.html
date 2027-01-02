@@ -436,7 +436,7 @@
                 <button type="button" data-view-mode="compact" aria-pressed="false" title="紧凑速览视图" onclick="setViewMode('compact')">紧凑</button>
               </div>
               <button
-                onclick="saveCurrentAsSmartFolder()"
+                onclick="saveCurrentAsSmartFolder(null, { prefillCurrent: true })"
                 class="eagle-save-view-btn text-emerald-700 hover:text-emerald-800 font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
                 title="存为智能视图"
                 aria-label="存为智能视图"
@@ -1262,6 +1262,147 @@
     </div>
   </div>
 
+  <!-- ================= 新建 / 编辑智能文件夹弹窗 ================= -->
+  <div
+    id="smartFolderModal"
+    class="hidden fixed inset-0 z-[10025] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+    onclick="closeSmartFolderModal()"
+  >
+    <div class="sfm-dialog bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden text-xs" onclick="event.stopPropagation()">
+      <div class="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
+        <div class="min-w-0">
+          <h3 id="smartFolderModalTitle" class="text-sm font-bold text-slate-900">新建智能文件夹</h3>
+          <p id="smartFolderModalSubtitle" class="mt-0.5 text-[11px] leading-snug text-slate-500">按规则动态汇聚试题，新增或修改标签后自动更新</p>
+        </div>
+        <button type="button" onclick="closeSmartFolderModal()" class="x-close shrink-0 rounded p-1 text-slate-400 hover:text-slate-600 cursor-pointer" aria-label="关闭">✕</button>
+      </div>
+      <div class="sfm-body">
+        <div id="smartFolderParentHint" class="hidden rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] leading-snug text-slate-600"></div>
+        <div id="smartFolderImportRow" class="hidden sfm-import-row">
+          <span class="text-[11px] text-slate-600">检测到工作台当前有筛选条件</span>
+          <button id="smartFolderImportCurrentBtn" type="button" onclick="importCurrentFiltersIntoSmartFolderModal()" class="sfm-link-btn">带入当前筛选</button>
+        </div>
+
+        <section class="sfm-section">
+          <div class="sfm-section-head">
+            <span class="sfm-label">常用教学预设</span>
+            <span class="sfm-hint">点击快速填充，可继续微调</span>
+          </div>
+          <div id="smartFolderPresetList" class="sfm-preset-bar"></div>
+        </section>
+
+        <section class="sfm-section">
+          <label for="smartFolderNameInput" class="sfm-label">文件夹名称</label>
+          <input
+            id="smartFolderNameInput"
+            type="text"
+            maxlength="80"
+            autocomplete="off"
+            aria-label="智能文件夹名称"
+            placeholder="例如：不会 / 易错题、4星以上、缺解析待补"
+            oninput="handleSmartFolderModalNameInput(this.value)"
+            onkeydown="handleSmartFolderModalKeydown(event)"
+            class="h-9 w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-emerald-500"
+          >
+        </section>
+
+        <section class="sfm-section">
+          <div class="sfm-section-head">
+            <span class="sfm-label">标签规则</span>
+            <div class="sfm-logic-group" role="group" aria-label="标签匹配方式">
+              <button id="sfmTagLogicAnd" type="button" onclick="setSmartFolderModalTagLogic('and')" class="sfm-logic-btn is-active" aria-pressed="true">全含 AND</button>
+              <button id="sfmTagLogicOr" type="button" onclick="setSmartFolderModalTagLogic('or')" class="sfm-logic-btn" aria-pressed="false">任一 OR</button>
+            </div>
+          </div>
+          <div id="sfmSelectedTagsBar" class="sfm-selected-tags"></div>
+          <input
+            id="sfmTagSearchInput"
+            type="text"
+            autocomplete="off"
+            aria-label="搜索规则标签"
+            placeholder="搜索知识点 / 解题方法 / 自定义标签…"
+            oninput="handleSmartFolderModalTagSearch(this.value)"
+            onkeydown="handleSmartFolderModalKeydown(event)"
+            class="h-8 w-full rounded-md border border-slate-200 bg-slate-50 focus:bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-emerald-500"
+          >
+          <div id="sfmTagPickerList" class="sfm-tag-list"></div>
+        </section>
+
+        <section class="sfm-section">
+          <label for="sfmKeywordInput" class="sfm-label">包含关键词（可选）</label>
+          <input
+            id="sfmKeywordInput"
+            type="text"
+            maxlength="100"
+            autocomplete="off"
+            aria-label="包含关键词"
+            placeholder="例如：极值、存在性、分类讨论"
+            oninput="handleSmartFolderModalKeywordInput(this.value)"
+            onkeydown="handleSmartFolderModalKeydown(event)"
+            class="h-8 w-full rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-emerald-500"
+          >
+        </section>
+
+        <section class="sfm-section">
+          <span class="sfm-label">题型限定（不选表示全部）</span>
+          <div id="sfmTypeOptions" class="sfm-pill-wrap"></div>
+        </section>
+
+        <section class="sfm-section">
+          <span class="sfm-label">星级评分</span>
+          <div id="sfmStarOptions" class="sfm-pill-wrap"></div>
+        </section>
+
+        <section class="sfm-section">
+          <span class="sfm-label">完整度与题面状态</span>
+          <div id="sfmStatusOptions" class="sfm-pill-wrap"></div>
+        </section>
+
+        <section class="sfm-grid-3">
+          <div class="sfm-field">
+            <label for="sfmSpecialScopeSelect" class="sfm-label">浏览与专项范围</label>
+            <select id="sfmSpecialScopeSelect" onchange="handleSmartFolderModalSpecialScopeChange(this.value)" class="sfm-select">
+              <option value="">不限</option>
+              <option value="recent:7d">近 7 天浏览</option>
+              <option value="recent:30d">近 30 天浏览</option>
+              <option value="recent:older_30d">超过 30 天未看</option>
+              <option value="recent:older_60d">超过 60 天未看</option>
+              <option value="need_tags">待补充考点标签</option>
+              <option value="ai_unverified">AI生成未核对</option>
+              <option value="uncategorized">未分类试题</option>
+            </select>
+          </div>
+          <div class="sfm-field">
+            <label for="sfmExcludeUsedSelect" class="sfm-label">排除历史组卷用题</label>
+            <select id="sfmExcludeUsedSelect" onchange="handleSmartFolderModalExcludeUsedChange(this.value)" class="sfm-select">
+              <option value="">不排除</option>
+              <option value="30">排除近 30 天用题</option>
+              <option value="90">排除近 90 天用题</option>
+              <option value="all">排除全部历史用题</option>
+            </select>
+          </div>
+          <div class="sfm-field">
+            <label for="sfmSortSelect" class="sfm-label">默认排序方式</label>
+            <select id="sfmSortSelect" onchange="handleSmartFolderModalSortChange(this.value)" class="sfm-select"></select>
+          </div>
+        </section>
+
+        <div id="sfmExtraScopeBar" class="hidden sfm-extra-scope"></div>
+        <div id="smartFolderModalError" class="hidden rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800"></div>
+      </div>
+      <div class="sfm-footer">
+        <div class="sfm-preview-wrap">
+          <span id="sfmLiveCountBadge" class="sfm-count-badge">当前命中 0 道题</span>
+          <button id="sfmResetDraftBtn" type="button" onclick="resetSmartFolderModalDraft()" class="sfm-reset-btn">重置条件</button>
+        </div>
+        <div class="sfm-actions">
+          <button type="button" onclick="closeSmartFolderModal()" class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer">取消</button>
+          <button id="smartFolderSubmitBtn" type="button" onclick="submitSmartFolderModal()" class="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer shadow-sm">创建智能文件夹</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= 文件夹选择 / 移动弹窗 (Eagle Folder Picker) ================= -->
   <div
     id="folderPickerModal"
@@ -1872,7 +2013,7 @@
         <!-- 右侧：实时 A4 预览。src 第一次打开工作台时才挂上（ensurePreviewFrameLoaded），首屏不抢带宽。 -->
         <section class="bkm-col-right cwe-preview-pane" aria-label="A4 试卷实时预览">
           <div class="cwe-preview-head">
-            <span id="previewStatusLine" class="pvm-status-line">右边实时预览：看到的分页就是导出的分页。每题右上角「调整」只影响这次组卷。</span>
+            <span id="previewStatusLine" class="pvm-status-line">所见即所得预览：点击配图可拖角调大小，按住配图可直接拖动换位或并排到表格旁；导出的 PDF 与 Word 均按当前排版生成。</span>
           </div>
           <div class="cwe-preview-canvas">
             <!-- 用 aria-label 而不是 title：iframe 的 title 会让浏览器在鼠标悬停预览区时弹出原生提示，遮挡试卷。 -->
@@ -2669,7 +2810,7 @@
             <div class="flex items-center justify-between"><span>加入 / 移出试题篮</span><kbd class="eagle-kbd">Ctrl + B</kbd></div>
             <div class="flex items-center justify-between"><span>为当前题添加标签</span><kbd class="eagle-kbd">T</kbd></div>
             <div class="flex items-center justify-between"><span>复制 / 粘贴标签</span><kbd class="eagle-kbd">Ctrl + Alt + C / V</kbd></div>
-            <div class="flex items-center justify-between"><span>快速标定 1–5 星难度</span><kbd class="eagle-kbd">Ctrl + 1 ~ 5</kbd></div>
+            <div class="flex items-center justify-between"><span>快速标定 1–5 星评分</span><kbd class="eagle-kbd">Ctrl + 1 ~ 5</kbd></div>
             <div class="flex items-center justify-between"><span>复制排版图片</span><kbd class="eagle-kbd">Ctrl + Shift + C</kbd></div>
           </div>
           <div class="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 space-y-2">

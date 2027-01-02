@@ -303,6 +303,28 @@ class FigureMetadataHashAndWordExportTests(TestCase):
         self.assertEqual(len(library.resolve_stem_figure_anchors(PHYSICS_STEM, reverted)), 1)
         self.assertEqual(library_export._figure_row_lines(reverted, text_width_mm=178), [2, 2])
 
+        # 5. same_row alone (no explicit anchor) gathers figures hanging after different paragraphs
+        #    at the first figure's position, so they really share one row; input is not mutated.
+        scattered = [
+            {"slot": "stem", "size": (420, 300), "anchor": "第一段。", "anchor_host": "stem"},
+            {"slot": "stem", "size": (420, 300), "anchor": "第二段。", "anchor_host": "stem"},
+            {"slot": "A", "size": (100, 100)},
+        ]
+        gathered = library.apply_figure_layout_overrides(scattered, {"same_row": True})
+        self.assertEqual(gathered[1]["anchor"], "第一段。")
+        self.assertEqual(gathered[1]["row_group"], "paper_r1")
+        self.assertEqual(scattered[1]["anchor"], "第二段。")
+        self.assertNotIn("anchor", gathered[2])
+        tail_first = library.apply_figure_layout_overrides(
+            [
+                {"slot": "stem", "size": (420, 300)},
+                {"slot": "stem", "size": (420, 300), "anchor": "第二段。", "anchor_host": "stem"},
+            ],
+            {"same_row": True},
+        )
+        self.assertNotIn("anchor", tail_first[1])
+        self.assertNotIn("anchor_host", tail_first[1])
+
     def test_gaokao_real_world_captions_math_safe_anchor_and_top_text_crop_guard(self):
         # 1. Explicit '图1'..'图4' captions match while bare digits '1'/'2' still do not.
         for ok in ("图1", "图 2", "图3", "图4", "图10", "图1a", "图Ⅰ"):

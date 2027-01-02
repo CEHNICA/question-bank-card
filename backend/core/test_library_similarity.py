@@ -798,6 +798,7 @@ class LibrarySimilarityTests(TestCase):
 
         light_res = self.client.get(f"/api/library/{pub.pk}?light=1")
         self.assertEqual(light_res.status_code, 200)
+        self.assertEqual(light_res.get("Cache-Control"), "no-store")
         self.assertNotIn("folder_paths", light_res.json())
 
     def test_detail_folder_paths_under_book_root_with_custom_tree(self) -> None:
@@ -835,6 +836,48 @@ class LibrarySimilarityTests(TestCase):
         detail_res = self.client.get(f"/api/library/{pub.pk}")
         self.assertEqual(detail_res.status_code, 200)
         self.assertEqual(detail_res.json().get("folder_paths"), [expected])
+
+    def test_publication_folder_paths_under_book_and_paper_uses_task_name_and_filename(self) -> None:
+        from core import library_folders
+
+        book_paper = _create_ready_paper_with_page(self.data_root, filename="book-raw.pdf")
+        book_paper.material_type = Paper.MaterialType.BOOK
+        book_paper.task_name = "必修第二册"
+        book_paper.save(update_fields=["material_type", "task_name"])
+        exam_paper = _create_ready_paper_with_page(self.data_root, filename="模拟卷A.pdf")
+        exam_paper.material_type = Paper.MaterialType.EXAM
+        exam_paper.task_name = ""
+        exam_paper.save(update_fields=["material_type", "task_name"])
+        pub = _create_published_question(
+            book_paper, number=6, question_type="free_response", stem=r"已知 $|\vec{a}+\vec{b}|=1$，求 $|\vec{a}|$。"
+        )
+
+        state = library_folders._empty_state()
+        state["user_folders"] = [
+            {
+                "id": "uf_book_child",
+                "name": "练习",
+                "parentId": f"book:{book_paper.pk}",
+                "questionIds": [str(pub.pk)],
+                "createdAt": 1700000000000,
+            },
+            {
+                "id": "uf_exam_child",
+                "name": "错题",
+                "parentId": f"paper:{exam_paper.pk}",
+                "questionIds": [str(pub.pk)],
+                "createdAt": 1700000001000,
+            },
+        ]
+        library_folders._save_unlocked(state)
+
+        paths = library_folders.publication_folder_paths(str(pub.pk), str(book_paper.pk))
+        self.assertEqual(paths, ["必修第二册 / 练习", "模拟卷A.pdf / 错题"])
+
+        detail_res = self.client.get(f"/api/library/{pub.pk}")
+        self.assertEqual(detail_res.status_code, 200, detail_res.content)
+        self.assertEqual(detail_res.get("Cache-Control"), "no-store")
+        self.assertEqual(detail_res.json().get("folder_paths"), ["必修第二册 / 练习", "模拟卷A.pdf / 错题"])
 
     def test_review_preference_bind_variant_copy_tags_merges_without_overwriting(self) -> None:
         paper_src = _create_ready_paper_with_page(self.data_root, filename="原题库卷.pdf")

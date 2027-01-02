@@ -12,6 +12,16 @@
   outline-offset: 2px;
 }
 
+.qb-fig-editable.qb-fig-stem-only .qb-options .qb-figure[data-fig-index],
+.qb-fig-editable.qb-fig-stem-only .qb-figure[data-fig-index]:not([data-fig-slot="stem"]) {
+  cursor: default;
+}
+
+.qb-fig-editable.qb-fig-stem-only .qb-options .qb-figure[data-fig-index]:hover:not(.qb-fig-selected),
+.qb-fig-editable.qb-fig-stem-only .qb-figure[data-fig-index]:not([data-fig-slot="stem"]):hover:not(.qb-fig-selected) {
+  outline: none;
+}
+
 .qb-fig-editable .qb-figure.qb-fig-selected {
   outline: 2px solid #2563eb;
   outline-offset: 2px;
@@ -29,7 +39,8 @@
   outline-color: #1d4ed8;
 }
 
-/* 选区内的图片不要被浏览器原生拖图劫持 */
+/* 可编辑配图一律禁止浏览器原生拖图，保证一次按下即可流畅拖动换位 */
+.qb-fig-editable .qb-figure[data-fig-index] img,
 .qb-fig-editable .qb-figure.qb-fig-selected img {
   user-select: none;
   -webkit-user-drag: none;
@@ -361,6 +372,22 @@
   font-size: 12px;
 }
 
+/* 题干含表格时的一键并排快捷按钮 */
+.qb-fig-table-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.qb-fig-table-btn {
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
 .qb-fig-row-toggle {
   display: inline-flex;
   align-items: center;
@@ -389,6 +416,95 @@
   font-size: 11px;
   color: #64748b;
   line-height: 1.45;
+}
+
+/* 选中配图上方的 Word 式悬浮快捷工具条（挂载到 body，不随纸面缩小，随时清晰可点） */
+.qb-fig-quickbar {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 4px 6px;
+  max-width: calc(100vw - 20px);
+  overflow-x: auto;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(8px);
+  color: #1e293b;
+  font-family: var(--ui-font, "Microsoft YaHei UI", system-ui, sans-serif);
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 1px 4px rgba(15, 23, 42, 0.08);
+  z-index: 9996;
+  box-sizing: border-box;
+}
+
+.qb-fig-quickbar[hidden] {
+  display: none !important;
+}
+
+.qb-fig-qbar-mm {
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #0f172a;
+  font: 700 11.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.qb-fig-qbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: #e2e8f0;
+  flex: none;
+}
+
+.qb-fig-qbar-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 5px 7px;
+  background: transparent;
+  color: #334155;
+  font: 500 11.5px/1 var(--ui-font, "Microsoft YaHei UI", system-ui, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.qb-fig-qbar-btn:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.qb-fig-qbar-btn.is-accent {
+  color: #0f766e;
+  background: #f0fdfa;
+  border-color: #ccfbf1;
+  font-weight: 600;
+}
+
+.qb-fig-qbar-btn.is-accent:hover {
+  background: #ccfbf1;
+  border-color: #5eead4;
+  color: #0f766e;
+}
+
+.qb-fig-qbar-btn.is-active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.qb-fig-qbar-btn.is-accent.is-active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
 }
 
 /* 拖拽换位落点覆盖层 */
@@ -420,40 +536,59 @@
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
 }
 
+.qb-fig-drop-zone.is-merge {
+  border-color: rgba(15, 118, 110, 0.65);
+  background: rgba(15, 118, 110, 0.08);
+  color: #0f766e;
+}
+
+.qb-fig-drop-zone.is-merge.is-hot {
+  border-style: solid;
+  border-color: #0f766e;
+  background: rgba(15, 118, 110, 0.2);
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.24);
+}
+
 .qb-fig-drop-line {
   position: fixed;
-  height: 3px;
+  height: 2px;
   border-radius: 3px;
-  background: rgba(37, 99, 235, 0.32);
+  background: rgba(37, 99, 235, 0.22);
   pointer-events: none;
   z-index: 9992;
   transition: background 100ms ease, height 100ms ease;
 }
 
 .qb-fig-drop-line.is-hot {
-  height: 4px;
+  height: 3.5px;
   background: #2563eb;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  z-index: 9994;
 }
 
 .qb-fig-drop-line-tag {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%);
-  padding: 1px 8px;
+  transform: translate(-50%, -50%) scale(0.92);
+  padding: 2px 9px;
   border-radius: 999px;
   background: #ffffff;
   border: 1px solid #93c5fd;
   color: #1d4ed8;
   font: 600 11px/1.4 var(--ui-font, system-ui, sans-serif);
   white-space: nowrap;
+  opacity: 0;
+  transition: opacity 100ms ease, transform 100ms ease, background 100ms ease, color 100ms ease;
 }
 
 .qb-fig-drop-line.is-hot .qb-fig-drop-line-tag {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
   background: #2563eb;
   border-color: #2563eb;
   color: #ffffff;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
 }
 
 /* 拖拽跟随缩略图 */
@@ -480,8 +615,12 @@
   margin-top: 3px;
   text-align: center;
   font: 600 11px/1.3 var(--ui-font, system-ui, sans-serif);
-  color: #1d4ed8;
+  color: #475569;
   white-space: nowrap;
+}
+
+.qb-fig-drag-ghost-label.is-ready {
+  color: #1d4ed8;
 }
 
 /* 固定纸宽缩放容器：在 Eagle 等未引入 styles.css 的页面也能保持 1280px 下预览等比缩放不溢出左栏 */
@@ -495,11 +634,18 @@
   transform-origin: top left;
 }
 
+/* A4 预览里正在拖宽环绕图时暂时放开 58% 限宽，松手后由分页引擎按纸面规则统一落位 */
+.exam-page .qb-stem > .qb-figure.is-print-float.qb-fig-resizing {
+  max-width: 100%;
+}
+
 @media print {
   .qb-fig-handle,
   .qb-fig-layout-trigger,
   .qb-fig-size-badge,
   .qb-fig-hover-pill,
+  .qb-fig-row-pill,
+  .qb-fig-quickbar,
   .qb-fig-popover,
   .qb-fig-drop-zone,
   .qb-fig-drop-line,

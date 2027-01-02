@@ -1938,6 +1938,47 @@
       });
     }
 
+    function renderQuestionCardTagsHtml(q) {
+      if (!q || !Array.isArray(q.tags) || !q.tags.length) return '';
+      const colorMap = {
+        emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+        blue: 'bg-blue-50 text-blue-700 border-blue-200/80',
+        purple: 'bg-purple-50 text-purple-700 border-purple-200/80',
+        amber: 'bg-amber-50 text-amber-700 border-amber-200/80',
+        slate: 'bg-slate-100 text-slate-600 border-slate-200/80'
+      };
+      return q.tags.map(t => {
+        const tagName = typeof t === 'string' ? t : (t.name || '');
+        const tagId = (typeof t === 'object' && t && t.id) ? String(t.id) : '';
+        const tagColor = (typeof t === 'object' && t && t.color) ? t.color : 'slate';
+        const badgeCls = colorMap[tagColor] || colorMap.slate;
+        const ctxAttr = tagId
+          ? ` onclick="onQuestionTagClick(event, '${escapeInlineJsArg(tagId)}')" oncontextmenu="openQuestionTagContextMenu(event, '${escapeInlineJsArg(q.id)}', '${escapeInlineJsArg(tagId)}')"`
+          : '';
+        return `
+          <span${ctxAttr} class="eagle-q-tag px-2 py-0.5 rounded text-[11px] font-medium border ${badgeCls}">
+            ${escapeHtml(tagName)}
+          </span>
+        `;
+      }).join('');
+    }
+
+    /**
+     * 就地刷新单张题卡的标签胶囊，避免给单题加减标签时销毁并重绘整页题卡与 KaTeX 公式。
+     * @returns {boolean} 是否成功就地更新（未命中 DOM 时返回 false，交由调用方按需回退）
+     */
+    function updateQuestionCardTagsDisplay(q) {
+      if (!q || !q.id || typeof document === 'undefined') return false;
+      const cardEl = document.getElementById(`qcard_${q.id}`);
+      if (!cardEl) return false;
+      // 紧凑单行模式本身不展示底部标签行，无需重绘列表
+      if (cardEl.classList && cardEl.classList.contains('compact-row')) return true;
+      const row = cardEl.querySelector('[data-q-tags-row]');
+      if (!row) return false;
+      row.innerHTML = renderQuestionCardTagsHtml(q);
+      return true;
+    }
+
     function updateQuestionCardDifficultyDisplay(q) {
       const cardEl = document.getElementById(`qcard_${q.id}`);
       if (!cardEl) return;
@@ -1983,6 +2024,19 @@
     function matchTagByQuery(tag, query) {
       const q = (query || '').trim().toLowerCase();
       if (!q) return true;
+      if (tag && typeof tag === 'object') {
+        const srcKeys = Array.isArray(tag.search_keys) ? tag.search_keys : null;
+        if (
+          !Array.isArray(tag._searchKeysLower)
+          || tag._searchKeysSourceRef !== srcKeys
+          || tag._searchNameRef !== tag.name
+        ) {
+          tag._searchKeysLower = tagSearchKeys(tag).map(key => String(key || '').toLowerCase());
+          tag._searchKeysSourceRef = srcKeys;
+          tag._searchNameRef = tag.name;
+        }
+        return tag._searchKeysLower.some(key => key.includes(q));
+      }
       return tagSearchKeys(tag).some(key => String(key || '').toLowerCase().includes(q));
     }
 

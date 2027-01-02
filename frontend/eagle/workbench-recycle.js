@@ -359,11 +359,16 @@
       if (activeCustomId && subtree.has(activeCustomId)) {
         folderTreeState.activeId = 'all';
         filterState.smartFilter = '';
+        filterState.recentWindow = '';
+        filterState.recentOnlyOneNote = false;
+        filterState.paperId = '';
+        filterState.paperName = '';
         filterState.folderType = 'all';
         filterState.userFolderId = '';
         filterState.folderPaperIds = [];
         filterState.folderTagIds = [];
         filterState.folderSections = [];
+        if (typeof clearCustomSmartFolderCriteria === 'function') clearCustomSmartFolderCriteria();
         applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();
@@ -444,12 +449,19 @@
       const activeRemovedCsf = activeCustomId && removedCsf.has(activeCustomId);
       if (activeRemovedUf || activeRemovedCsf) {
         filterState.smartFilter = '';
+        filterState.recentWindow = '';
+        filterState.recentOnlyOneNote = false;
+        filterState.paperId = '';
+        filterState.paperName = '';
         filterState.folderType = 'all';
         filterState.userFolderId = '';
         filterState.folderPaperIds = [];
         filterState.folderTagIds = [];
         filterState.folderSections = [];
         folderTreeState.activeId = 'all';
+        if (activeRemovedCsf && typeof clearCustomSmartFolderCriteria === 'function') {
+          clearCustomSmartFolderCriteria();
+        }
         applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();

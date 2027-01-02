@@ -365,8 +365,16 @@ def _figure_overrides(value):
         raise DraftError("配图调整最多 500 题")
     checked = {}
     for question, setting in value.items():
-        if not isinstance(setting, dict) or set(setting) - {"width", "align", "breaks", "anchor", "same_row", "layout"}:
-            raise DraftError("配图调整只能包含图的大小、整行位置、环绕排法、换行点、插图段位和同行横排")
+        if not isinstance(setting, dict) or set(setting) - {
+            "width",
+            "align",
+            "breaks",
+            "anchor",
+            "same_row",
+            "layout",
+            "items",
+        }:
+            raise DraftError("配图调整只能包含图的大小、整行位置、环绕排法、换行点、插图段位、同行横排和逐图覆写")
         align = setting.get("align")
         if align is not None and align not in FIGURE_ALIGNMENTS:
             raise DraftError("配图整行位置只能选靠左、居中或靠右")
@@ -401,6 +409,42 @@ def _figure_overrides(value):
         same_row = setting.get("same_row")
         if has_same_row and type(same_row) is not bool:
             raise DraftError("配图同行横排开关只能是开或关")
+        raw_items = setting.get("items")
+        clean_items = {}
+        if raw_items is not None:
+            if not isinstance(raw_items, dict) or len(raw_items) > FIGURE_MAX_PER_QUESTION:
+                raise DraftError(f"每题最多逐图调整 {FIGURE_MAX_PER_QUESTION} 张配图")
+            for key, item_ov in raw_items.items():
+                index = _figure_index(key)
+                if not isinstance(item_ov, dict) or set(item_ov) - {"width_mm", "align", "anchor", "layout"}:
+                    raise DraftError("逐图调整只能包含宽度、对齐、插图段位和环绕排法")
+                clean_item = {}
+                if "width_mm" in item_ov and item_ov["width_mm"] is not None:
+                    mm = item_ov["width_mm"]
+                    if (
+                        isinstance(mm, bool)
+                        or not isinstance(mm, (int, float))
+                        or not FIGURE_WIDTH_MIN_MM <= mm <= FIGURE_WIDTH_MAX_MM
+                    ):
+                        raise DraftError(f"配图宽度应为 {FIGURE_WIDTH_MIN_MM}–{FIGURE_WIDTH_MAX_MM} 毫米之间的数字")
+                    clean_item["width_mm"] = round(float(mm), 1)
+                if "align" in item_ov and item_ov["align"] is not None:
+                    item_align = item_ov["align"]
+                    if item_align != "" and item_align not in FIGURE_ALIGNMENTS:
+                        raise DraftError("配图整行位置只能选靠左、居中或靠右")
+                    clean_item["align"] = item_align
+                if "layout" in item_ov and item_ov["layout"] is not None:
+                    item_layout = item_ov["layout"]
+                    if item_layout not in library.FIGURE_LAYOUTS:
+                        raise DraftError("配图排法只能选自动、整行、左上或右上")
+                    clean_item["layout"] = item_layout
+                if "anchor" in item_ov and item_ov["anchor"] is not None:
+                    try:
+                        clean_item["anchor"] = library.clean_figure_anchor(item_ov["anchor"])
+                    except ValueError as error:
+                        raise DraftError(str(error)) from None
+                if clean_item:
+                    clean_items[index] = clean_item
         entry = {}
         if clean_widths:
             entry["width"] = dict(sorted(clean_widths.items()))
@@ -414,6 +458,8 @@ def _figure_overrides(value):
             entry["same_row"] = same_row
         if fig_layout in library.FIGURE_LAYOUTS:
             entry["layout"] = fig_layout
+        if clean_items:
+            entry["items"] = dict(sorted(clean_items.items()))
         if entry:
             checked[question] = entry
     return checked

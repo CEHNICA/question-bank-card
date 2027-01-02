@@ -40,6 +40,7 @@ urlpatterns = [
     path("api/library/tags/<uuid:tag_id>/relations", library_tagging.relations_view),
     path("api/library/tags/undo", library_tagging.undo_view),
     path("api/library/tags/assignments/batch", library_tagging.batch_assignments_view),
+    path("api/library/<uuid:publication_id>/tags/assign", library_tagging.assignments_view),
     path("api/library/<uuid:publication_id>/tags", library_tagging.legacy_tags_view),
     path("api/library/tag-suggestions/<uuid:suggestion_id>/resolve", library_tagging.resolve_suggestion_view),
 ]
@@ -1744,3 +1745,77 @@ class FormalLibraryTaggingTests(TestCase):
         suggestion.refresh_from_db()
         self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.ACCEPTED)
         self.assertTrue(LibraryTagAssignment.objects.filter(publication=publication, tag=knowledge_tag).exists())
+
+    def test_assign_returns_latest_assignments_and_get_uses_no_store(self):
+        first, second = self.publication(), self.publication()
+        tag_a, tag_b = self.tag("回归标签甲"), self.tag("回归标签乙")
+
+        add_req = {
+            "publication_ids": [str(first.pk)],
+            "add": [str(tag_a.pk)],
+            "remove": [],
+            "scopes": {},
+            "expected_revisions": {str(first.pk): 0},
+            "request_id": str(uuid.uuid4()),
+        }
+        add_res = self.post_json("/api/library/%s/tags/assign" % first.pk, add_req)
+        self.assertEqual(add_res.status_code, 200, add_res.content)
+        add_body = add_res.json()
+        self.assertEqual(add_body["revisions"], {str(first.pk): 1})
+        self.assertEqual([row["tag"]["id"] for row in add_body["assignments"]], [str(tag_a.pk)])
+        self.assertEqual(add_body["assignments_by_publication"][str(first.pk)], add_body["assignments"])
+
+        # 幂等重放也必须携带最新 assignments 与 assignments_by_publication
+        replay_res = self.post_json("/api/library/%s/tags/assign" % first.pk, add_req)
+        self.assertEqual(replay_res.status_code, 200, replay_res.content)
+        replay_body = replay_res.json()
+        self.assertTrue(replay_body["replayed"])
+        self.assertEqual([row["tag"]["id"] for row in replay_body["assignments"]], [str(tag_a.pk)])
+        self.assertEqual(replay_body["assignments_by_publication"][str(first.pk)], replay_body["assignments"])
+
+        remove_res = self.post_json(
+            "/api/library/%s/tags/assign" % first.pk,
+            {
+                "publication_ids": [str(first.pk)],
+                "add": [],
+                "remove": [str(tag_a.pk)],
+                "scopes": {},
+                "expected_revisions": {str(first.pk): 1},
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(remove_res.status_code, 200, remove_res.content)
+        remove_body = remove_res.json()
+        self.assertEqual(remove_body["revisions"], {str(first.pk): 2})
+        self.assertEqual(remove_body["assignments"], [])
+        self.assertEqual(remove_body["assignments_by_publication"][str(first.pk)], [])
+
+        batch_res = self.post_json(
+            "/api/library/tags/assignments/batch",
+            {
+                "publication_ids": [str(first.pk), str(second.pk)],
+                "add": [str(tag_b.pk)],
+                "remove": [],
+                "scopes": {},
+                "expected_revisions": {str(first.pk): 2, str(second.pk): 0},
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(batch_res.status_code, 200, batch_res.content)
+        batch_body = batch_res.json()
+        self.assertEqual(batch_body["revisions"], {str(first.pk): 3, str(second.pk): 1})
+        self.assertEqual(
+            [row["tag"]["id"] for row in batch_body["assignments_by_publication"][str(first.pk)]], [str(tag_b.pk)]
+        )
+        self.assertEqual(
+            [row["tag"]["id"] for row in batch_body["assignments_by_publication"][str(second.pk)]], [str(tag_b.pk)]
+        )
+
+        get_single = self.client.get("/api/library/%s/tags/assign" % first.pk, HTTP_X_QB_REQUEST="1")
+        self.assertEqual(get_single.status_code, 200)
+        self.assertEqual(get_single.get("Cache-Control"), "no-store")
+        get_batch = self.client.get(
+            "/api/library/tags/assignments/batch?ids=%s,%s" % (first.pk, second.pk), HTTP_X_QB_REQUEST="1"
+        )
+        self.assertEqual(get_batch.status_code, 200)
+        self.assertEqual(get_batch.get("Cache-Control"), "no-store")

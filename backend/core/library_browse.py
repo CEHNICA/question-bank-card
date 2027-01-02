@@ -140,11 +140,11 @@ def library_rows(params, *, omit: str = ""):
         elif len(kinds) > 1:
             rows = rows.filter(question_type__in=kinds)
     has_analysis = str(params.get("has_analysis", "")).strip()
-    if has_analysis == "yes":
+    if has_analysis in {"yes", "no"} and omit != "has_analysis":
         no_analysis = (models.Q(content__analysis="") | models.Q(content__analysis__isnull=True)) & (
             models.Q(extras__solution_id="") | models.Q(extras__solution_id__isnull=True)
         )
-        rows = rows.exclude(no_analysis)
+        rows = rows.exclude(no_analysis) if has_analysis == "yes" else rows.filter(no_analysis)
     review = params.get("review", "").strip()
     if review in library.APPROVAL_SOURCES and omit != "review":
         rows = rows.filter(review_source=review)

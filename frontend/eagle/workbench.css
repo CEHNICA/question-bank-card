@@ -476,6 +476,8 @@
       #deleteConfirmModal .x-close,
       #originalPaperModal .x-close { min-width: 32px; min-height: 32px; }
       #eagleHelpModal .x-close { min-width: 32px; min-height: 32px; }
+      #smartFolderModal .x-close,
+      #smartFolderModal .sfm-footer button { min-width: 32px; min-height: 32px; }
       /* 文件夹选择弹窗：树行与底部按钮 */
       #folderPickerModal #folderPickerTreeList button { min-height: 32px; }
       #folderPickerModal #folderPickerNewBtn,
@@ -5222,4 +5224,323 @@
   #dropdownTag .tag-picker-row,
   #dropdownTag .tag-picker-name,
   #dropdownTag .tag-picker-count { transition: none; animation: none; }
+}
+
+/* ================= 可视化智能文件夹规则弹窗（独立语义类，避免依赖未编译 Tailwind 任意值） ================= */
+#smartFolderModal .sfm-dialog {
+  width: 100%;
+  max-width: 600px;
+  max-height: min(86vh, 720px);
+  display: flex;
+  flex-direction: column;
+}
+#smartFolderModal .sfm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#smartFolderModal .sfm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#smartFolderModal .sfm-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#smartFolderModal .sfm-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+}
+#smartFolderModal .sfm-hint {
+  font-size: 10px;
+  color: #94a3b8;
+}
+#smartFolderModal .sfm-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+}
+#smartFolderModal .sfm-link-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #6ee7b7;
+  background: #fff;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#smartFolderModal .sfm-link-btn:hover { background: #d1fae5; }
+#smartFolderModal .sfm-preset-bar,
+#smartFolderModal .sfm-pill-wrap,
+#smartFolderModal .sfm-selected-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#smartFolderModal .sfm-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+#smartFolderModal .sfm-preset-btn:hover {
+  border-color: #10b981;
+  background: #ecfdf5;
+  color: #065f46;
+}
+#smartFolderModal .sfm-preset-btn.is-active {
+  border-color: #059669;
+  background: #d1fae5;
+  color: #065f46;
+  font-weight: 600;
+}
+#smartFolderModal .sfm-logic-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  gap: 2px;
+}
+#smartFolderModal .sfm-logic-btn {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#smartFolderModal .sfm-logic-btn.is-active {
+  background: #059669;
+  color: #fff;
+}
+#smartFolderModal .sfm-selected-tags:empty { display: none; }
+#smartFolderModal .sfm-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 11px;
+}
+#smartFolderModal .sfm-tag-chip.is-exclude {
+  border-color: #fecdd3;
+  background: #fff1f2;
+  color: #9f1239;
+}
+#smartFolderModal .sfm-tag-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  opacity: .7;
+}
+#smartFolderModal .sfm-tag-chip button:hover { opacity: 1; }
+#smartFolderModal .sfm-tag-list {
+  max-height: 156px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#smartFolderModal .sfm-tag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+#smartFolderModal .sfm-tag-row:hover { background: #f8fafc; }
+#smartFolderModal .sfm-tag-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  text-align: left;
+  color: #334155;
+  font-size: 11px;
+  cursor: pointer;
+}
+#smartFolderModal .sfm-tag-pick.is-selected {
+  color: #047857;
+  font-weight: 600;
+}
+#smartFolderModal .sfm-tag-kind {
+  font-size: 10px;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+#smartFolderModal .sfm-tag-excl {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #64748b;
+  font-size: 10px;
+  cursor: pointer;
+}
+#smartFolderModal .sfm-tag-excl:hover {
+  border-color: #fda4af;
+  color: #be123c;
+  background: #fff1f2;
+}
+#smartFolderModal .sfm-tag-excl.is-active {
+  border-color: #e11d48;
+  background: #e11d48;
+  color: #fff;
+  font-weight: 600;
+}
+#smartFolderModal .sfm-pill {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #475569;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+#smartFolderModal .sfm-pill:hover { border-color: #10b981; color: #065f46; }
+#smartFolderModal .sfm-pill.is-active {
+  border-color: #059669;
+  background: #059669;
+  color: #fff;
+  font-weight: 600;
+}
+#smartFolderModal .sfm-pill.is-warn.is-active {
+  border-color: #d97706;
+  background: #d97706;
+  color: #fff;
+}
+#smartFolderModal .sfm-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+#smartFolderModal .sfm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+#smartFolderModal .sfm-select {
+  width: 100%;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  padding: 0 8px;
+  font-size: 11px;
+  color: #334155;
+  outline: none;
+}
+#smartFolderModal .sfm-select:focus { border-color: #10b981; }
+#smartFolderModal .sfm-extra-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+}
+#smartFolderModal .sfm-extra-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #475569;
+  font-size: 11px;
+}
+#smartFolderModal .sfm-extra-chip button {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+}
+#smartFolderModal .sfm-extra-chip button:hover { color: #e11d48; }
+#smartFolderModal .sfm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-top: 1px solid #f1f5f9;
+  background: #f8fafc;
+  padding: 10px 16px;
+}
+#smartFolderModal .sfm-preview-wrap,
+#smartFolderModal .sfm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#smartFolderModal .sfm-count-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#smartFolderModal .sfm-reset-btn {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+#smartFolderModal .sfm-reset-btn:hover { color: #047857; }
+@media (max-width: 640px) {
+  #smartFolderModal .sfm-grid-3 { grid-template-columns: 1fr; }
 }
