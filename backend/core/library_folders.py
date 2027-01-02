@@ -2417,9 +2417,9 @@ def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None
         fid = str(item.get("id") or "")
         if not fid:
             continue
-        if _selected_doc(item.get("parentId")):
-            roots.add(fid)
-        elif pub_keys and any(_canon_ref_hex(q) in pub_keys for q in (item.get("questionIds") or [])):
+        if _selected_doc(item.get("parentId")) or (
+            pub_keys and any(_canon_ref_hex(q) in pub_keys for q in (item.get("questionIds") or []))
+        ):
             roots.add(fid)
     # 把所选文件夹的子目录一起带上，把它们的祖先链补齐（章 -> 节 -> 课时）。
     changed = True
@@ -2450,9 +2450,7 @@ def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None
             continue
         copy = deepcopy(item)
         if pub_keys:
-            copy["questionIds"] = [
-                q for q in (item.get("questionIds") or []) if _canon_ref_hex(q) in pub_keys
-            ]
+            copy["questionIds"] = [q for q in (item.get("questionIds") or []) if _canon_ref_hex(q) in pub_keys]
             copy["questionIds"] = list(dict.fromkeys(copy["questionIds"]))
         selected.append(copy)
     if not selected:
@@ -2464,9 +2462,7 @@ def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None
             "sort_modes": {},
         }
     selected_ids = {str(item.get("id")) for item in selected}
-    custom_docs = [
-        str(doc) for doc in (state.get("custom_tree_docs") or []) if _canon_ref_hex(doc) in paper_keys
-    ]
+    custom_docs = [str(doc) for doc in (state.get("custom_tree_docs") or []) if _canon_ref_hex(doc) in paper_keys]
     doc_overrides: dict[str, dict] = {}
     for doc_id, entry in (state.get("doc_overrides") or {}).items():
         if _canon_ref_hex(doc_id) not in paper_keys or not isinstance(entry, dict):
@@ -2475,18 +2471,17 @@ def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None
         if pub_keys:
             copied["added"] = [q for q in (entry.get("added") or []) if _canon_ref_hex(q) in pub_keys]
             copied["removed"] = [q for q in (entry.get("removed") or []) if _canon_ref_hex(q) in pub_keys]
-            sections = entry.get("sections") if isinstance(entry.get("sections"), dict) else {}
-            copied["sections"] = {
-                q: meta for q, meta in sections.items() if _canon_ref_hex(q) in pub_keys
-            }
+            raw_sections = entry.get("sections")
+            sections = raw_sections if isinstance(raw_sections, dict) else {}
+            copied["sections"] = {q: meta for q, meta in sections.items() if _canon_ref_hex(q) in pub_keys}
         if copied.get("added") or copied.get("removed") or copied.get("sections"):
             doc_overrides[str(doc_id)] = copied
     sort_modes: dict[str, str] = {}
     for key, mode in (state.get("sort_modes") or {}).items():
         text = str(key or "")
-        if text.startswith("userfolder:") and text.split(":", 1)[1] in selected_ids:
-            sort_modes[text] = mode
-        elif text.startswith(("book:", "paper:")) and _canon_ref_hex(text.split(":", 1)[1]) in paper_keys:
+        if (text.startswith("userfolder:") and text.split(":", 1)[1] in selected_ids) or (
+            text.startswith(("book:", "paper:")) and _canon_ref_hex(text.split(":", 1)[1]) in paper_keys
+        ):
             sort_modes[text] = mode
     return {
         "version": FOLDER_TREE_PACK_VERSION,
@@ -2498,11 +2493,7 @@ def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None
 
 
 def merge_community_tree(
-    tree: dict,
-    paper_map: dict[str, str],
-    publication_map: dict[str, str],
-    *,
-    dry_run: bool = False,
+    tree: dict, paper_map: dict[str, str], publication_map: dict[str, str], *, dry_run: bool = False
 ) -> dict:
     """把社区题包里带来的自定义目录树挂到刚合并（或已存在）的书本上。
 
@@ -2524,9 +2515,7 @@ def merge_community_tree(
         _canon_ref_hex(key): _canon_ref_text(value) for key, value in (paper_map or {}).items() if key and value
     }
     pub_map_norm = {
-        _canon_ref_hex(key): _canon_ref_text(value)
-        for key, value in (publication_map or {}).items()
-        if key and value
+        _canon_ref_hex(key): _canon_ref_text(value) for key, value in (publication_map or {}).items() if key and value
     }
     by_id = {str(item.get("id")): item for item in raw_folders}
 
@@ -2653,7 +2642,8 @@ def merge_community_tree(
             removed = [pub_map_norm.get(_canon_ref_hex(q), "") for q in (entry.get("removed") or [])]
             target["added"] = list(dict.fromkeys([*(target.get("added") or []), *[q for q in added if q]]))
             target["removed"] = list(dict.fromkeys([*(target.get("removed") or []), *[q for q in removed if q]]))
-            sections = entry.get("sections") if isinstance(entry.get("sections"), dict) else {}
+            raw_sections = entry.get("sections")
+            sections = raw_sections if isinstance(raw_sections, dict) else {}
             target_sections = target.setdefault("sections", {})
             for q, meta in sections.items():
                 local_q = pub_map_norm.get(_canon_ref_hex(q))

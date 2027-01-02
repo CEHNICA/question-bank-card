@@ -1612,8 +1612,7 @@ def _export_bundle(
                     from . import library_folders
 
                     tree = library_folders.export_community_tree(
-                        [str(paper.pk) for paper in selected_papers],
-                        allowed_publications,
+                        [str(paper.pk) for paper in selected_papers], allowed_publications
                     )
                     if tree.get("user_folders"):
                         folder_tree = tree
@@ -2042,12 +2041,7 @@ class _Merge:
             return
         from . import library_folders
 
-        result = library_folders.merge_community_tree(
-            tree,
-            self.paper_map,
-            self.publication_map,
-            dry_run=self.dry_run,
-        )
+        result = library_folders.merge_community_tree(tree, self.paper_map, self.publication_map, dry_run=self.dry_run)
         if result.get("folders_added"):
             self.report["恢复自定义目录"] = result["folders_added"]
             self.folder_tree_result = result
