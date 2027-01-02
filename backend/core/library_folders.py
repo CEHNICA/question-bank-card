@@ -2374,6 +2374,302 @@ def undo_view(request):
         return _error(str(error), error.status)
 
 
+FOLDER_TREE_PACK_VERSION = 1
+
+
+def _canon_ref_text(value) -> str:
+    text = str(value or "").strip()
+    if ":" in text and text.split(":", 1)[0] in {"book", "paper", "userfolder"}:
+        text = text.split(":", 1)[1].strip()
+    try:
+        return str(uuid.UUID(text))
+    except (ValueError, AttributeError, TypeError):
+        return text
+
+
+def _canon_ref_hex(value) -> str:
+    text = str(value or "").strip()
+    if ":" in text and text.split(":", 1)[0] in {"book", "paper", "userfolder"}:
+        text = text.split(":", 1)[1].strip()
+    try:
+        return uuid.UUID(text).hex
+    except (ValueError, AttributeError, TypeError):
+        return text.replace("-", "").lower()
+
+
+def export_community_tree(paper_ids: list[str], publication_ids: set[str] | None = None) -> dict:
+    """导出所选书本/题目相关的自定义目录树，供社区题包带入。"""
+    paper_keys = {_canon_ref_hex(pid) for pid in (paper_ids or []) if str(pid or "").strip()}
+    pub_keys = {_canon_ref_hex(pid) for pid in (publication_ids or []) if str(pid or "").strip()}
+    with _LOCK:
+        state = _load_unlocked()
+    folders = [deepcopy(item) for item in (state.get("user_folders") or []) if isinstance(item, dict)]
+    by_id = {str(item.get("id")): item for item in folders if item.get("id")}
+    roots: set[str] = set()
+
+    def _selected_doc(parent_id) -> bool:
+        if not isinstance(parent_id, str):
+            return False
+        prefix, sep, doc_id = parent_id.partition(":")
+        return bool(sep and prefix in {"book", "paper"} and _canon_ref_hex(doc_id) in paper_keys)
+
+    for item in folders:
+        fid = str(item.get("id") or "")
+        if not fid:
+            continue
+        if _selected_doc(item.get("parentId")) or (
+            pub_keys and any(_canon_ref_hex(q) in pub_keys for q in (item.get("questionIds") or []))
+        ):
+            roots.add(fid)
+    # 把所选文件夹的子目录一起带上，把它们的祖先链补齐（章 -> 节 -> 课时）。
+    changed = True
+    while changed:
+        changed = False
+        for item in folders:
+            fid = str(item.get("id") or "")
+            parent = item.get("parentId")
+            if fid and fid not in roots and isinstance(parent, str) and parent in roots:
+                roots.add(fid)
+                changed = True
+    for fid in list(roots):
+        current = by_id.get(fid)
+        seen: set[str] = set()
+        while current and current.get("id") not in seen:
+            seen.add(str(current.get("id")))
+            parent = current.get("parentId")
+            if isinstance(parent, str) and parent in by_id:
+                roots.add(parent)
+                current = by_id[parent]
+            else:
+                break
+
+    selected: list[dict] = []
+    for item in folders:
+        fid = str(item.get("id") or "")
+        if fid not in roots:
+            continue
+        copy = deepcopy(item)
+        if pub_keys:
+            copy["questionIds"] = [q for q in (item.get("questionIds") or []) if _canon_ref_hex(q) in pub_keys]
+            copy["questionIds"] = list(dict.fromkeys(copy["questionIds"]))
+        selected.append(copy)
+    if not selected:
+        return {
+            "version": FOLDER_TREE_PACK_VERSION,
+            "user_folders": [],
+            "custom_tree_docs": [],
+            "doc_overrides": {},
+            "sort_modes": {},
+        }
+    selected_ids = {str(item.get("id")) for item in selected}
+    custom_docs = [str(doc) for doc in (state.get("custom_tree_docs") or []) if _canon_ref_hex(doc) in paper_keys]
+    doc_overrides: dict[str, dict] = {}
+    for doc_id, entry in (state.get("doc_overrides") or {}).items():
+        if _canon_ref_hex(doc_id) not in paper_keys or not isinstance(entry, dict):
+            continue
+        copied = deepcopy(entry)
+        if pub_keys:
+            copied["added"] = [q for q in (entry.get("added") or []) if _canon_ref_hex(q) in pub_keys]
+            copied["removed"] = [q for q in (entry.get("removed") or []) if _canon_ref_hex(q) in pub_keys]
+            raw_sections = entry.get("sections")
+            sections = raw_sections if isinstance(raw_sections, dict) else {}
+            copied["sections"] = {q: meta for q, meta in sections.items() if _canon_ref_hex(q) in pub_keys}
+        if copied.get("added") or copied.get("removed") or copied.get("sections"):
+            doc_overrides[str(doc_id)] = copied
+    sort_modes: dict[str, str] = {}
+    for key, mode in (state.get("sort_modes") or {}).items():
+        text = str(key or "")
+        if (text.startswith("userfolder:") and text.split(":", 1)[1] in selected_ids) or (
+            text.startswith(("book:", "paper:")) and _canon_ref_hex(text.split(":", 1)[1]) in paper_keys
+        ):
+            sort_modes[text] = mode
+    return {
+        "version": FOLDER_TREE_PACK_VERSION,
+        "user_folders": selected,
+        "custom_tree_docs": custom_docs,
+        "doc_overrides": doc_overrides,
+        "sort_modes": sort_modes,
+    }
+
+
+def merge_community_tree(
+    tree: dict, paper_map: dict[str, str], publication_map: dict[str, str], *, dry_run: bool = False
+) -> dict:
+    """把社区题包里带来的自定义目录树挂到刚合并（或已存在）的书本上。
+
+    目标书本本机已经有自定义目录时保持本机原样，不重复创建目录；
+    只有本机没有该书的目录树时才恢复，且重建的目录编号全部换新。
+    """
+    result = {"folders_added": 0, "papers_restored": 0, "custom_tree_docs_added": 0}
+    if not isinstance(tree, dict):
+        return result
+    raw_folders = [
+        item
+        for item in (tree.get("user_folders") or [])
+        if isinstance(item, dict) and item.get("id") and str(item.get("name") or "").strip()
+    ]
+    if not raw_folders:
+        return result
+
+    paper_map_norm = {
+        _canon_ref_hex(key): _canon_ref_text(value) for key, value in (paper_map or {}).items() if key and value
+    }
+    pub_map_norm = {
+        _canon_ref_hex(key): _canon_ref_text(value) for key, value in (publication_map or {}).items() if key and value
+    }
+    by_id = {str(item.get("id")): item for item in raw_folders}
+
+    def _root_doc_ref(fid: str) -> tuple[str, str] | None:
+        seen: set[str] = set()
+        current_id = fid
+        while current_id and current_id not in seen:
+            seen.add(current_id)
+            current = by_id.get(current_id)
+            if not current:
+                return None
+            parent = current.get("parentId")
+            if isinstance(parent, str) and parent.startswith(("book:", "paper:")):
+                prefix, _, doc_id = parent.partition(":")
+                return prefix, _canon_ref_hex(doc_id)
+            if isinstance(parent, str) and parent in by_id:
+                current_id = parent
+                continue
+            return None
+        return None
+
+    with _LOCK:
+        state = _load_unlocked()
+        existing_docs = {_canon_ref_hex(doc) for doc in (state.get("custom_tree_docs") or [])}
+        for item in state.get("user_folders") or []:
+            parent = item.get("parentId")
+            if isinstance(parent, str) and parent.startswith(("book:", "paper:")):
+                existing_docs.add(_canon_ref_hex(parent.split(":", 1)[1]))
+
+        included: list[dict] = []
+        for item in raw_folders:
+            fid = str(item.get("id"))
+            root_ref = _root_doc_ref(fid)
+            if root_ref is None:
+                continue
+            _prefix, old_doc_hex = root_ref
+            local_doc = paper_map_norm.get(old_doc_hex)
+            if not local_doc:
+                continue
+            local_doc_hex = _canon_ref_hex(local_doc)
+            if local_doc_hex in existing_docs:
+                continue
+            included.append(item)
+        if not included:
+            return result
+
+        existing_ids = {str(item.get("id")) for item in (state.get("user_folders") or []) if item.get("id")}
+        new_ids: dict[str, str] = {}
+        for item in included:
+            old_id = str(item.get("id"))
+            if old_id in new_ids:
+                continue
+            new_id = _gen_id("uf")
+            while new_id in existing_ids or new_id in new_ids.values():
+                new_id = _gen_id("uf")
+            new_ids[old_id] = new_id
+
+        def _map_parent(old_parent):
+            if not isinstance(old_parent, str) or not old_parent.strip():
+                return None
+            text = old_parent.strip()
+            if text.startswith(("book:", "paper:")):
+                prefix, _, doc_id = text.partition(":")
+                local_doc = paper_map_norm.get(_canon_ref_hex(doc_id))
+                if not local_doc:
+                    return None
+                return f"{prefix}:{_canon_ref_text(local_doc)}"
+            stripped = text.removeprefix("userfolder:").strip() if text.startswith("userfolder:") else text
+            return new_ids.get(stripped)
+
+        new_folders: list[dict] = []
+        restored_doc_hexes: set[str] = set()
+        for item in included:
+            old_id = str(item.get("id"))
+            root_ref = _root_doc_ref(old_id)
+            if root_ref is not None:
+                local_doc = paper_map_norm.get(root_ref[1])
+                if local_doc:
+                    restored_doc_hexes.add(_canon_ref_hex(local_doc))
+            parent_id = _map_parent(item.get("parentId"))
+            qids: list[str] = []
+            for q in item.get("questionIds") or []:
+                local_pub = pub_map_norm.get(_canon_ref_hex(q))
+                if local_pub and local_pub not in qids:
+                    qids.append(local_pub)
+            folder = {
+                "id": new_ids[old_id],
+                "name": str(item.get("name") or "").strip()[:MAX_NAME_LEN],
+                "parentId": parent_id,
+                "questionIds": qids,
+                "createdAt": int(item.get("createdAt") or time.time() * 1000),
+            }
+            sort_order = _clean_sort_order(item.get("sortOrder"))
+            if sort_order is not None:
+                folder["sortOrder"] = sort_order
+            new_folders.append(folder)
+
+        result["folders_added"] = len(new_folders)
+        result["papers_restored"] = len(restored_doc_hexes)
+        if dry_run:
+            return result
+
+        state["user_folders"].extend(new_folders)
+        # 补上 custom_tree_docs：前端看到这个标记才会用自定义目录树，而不是自动章节回退。
+        custom_docs = list(state.get("custom_tree_docs") or [])
+        existing_custom_hexes = {_canon_ref_hex(doc) for doc in custom_docs}
+        for doc_hex in restored_doc_hexes:
+            if doc_hex not in existing_custom_hexes:
+                custom_docs.append(_canon_ref_text(doc_hex))
+                existing_custom_hexes.add(doc_hex)
+                result["custom_tree_docs_added"] += 1
+        state["custom_tree_docs"] = custom_docs
+
+        # 目录覆盖（如果有）也跟着迁过来，避免题目的手工章节修正丢失。
+        overrides = state.setdefault("doc_overrides", {})
+        for old_doc, entry in (tree.get("doc_overrides") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            local_doc = paper_map_norm.get(_canon_ref_hex(old_doc))
+            if not local_doc:
+                continue
+            target = overrides.setdefault(local_doc, {"added": [], "removed": [], "sections": {}})
+            added = [pub_map_norm.get(_canon_ref_hex(q), "") for q in (entry.get("added") or [])]
+            removed = [pub_map_norm.get(_canon_ref_hex(q), "") for q in (entry.get("removed") or [])]
+            target["added"] = list(dict.fromkeys([*(target.get("added") or []), *[q for q in added if q]]))
+            target["removed"] = list(dict.fromkeys([*(target.get("removed") or []), *[q for q in removed if q]]))
+            raw_sections = entry.get("sections")
+            sections = raw_sections if isinstance(raw_sections, dict) else {}
+            target_sections = target.setdefault("sections", {})
+            for q, meta in sections.items():
+                local_q = pub_map_norm.get(_canon_ref_hex(q))
+                if local_q:
+                    target_sections[local_q] = deepcopy(meta)
+
+        # 排序设置跟着新目录编号走。
+        sort_modes = state.setdefault("sort_modes", {})
+        for key, mode in (tree.get("sort_modes") or {}).items():
+            text = str(key or "")
+            if text.startswith("userfolder:"):
+                old_id = text.split(":", 1)[1]
+                if old_id in new_ids:
+                    sort_modes[f"userfolder:{new_ids[old_id]}"] = mode
+            elif text.startswith(("book:", "paper:")):
+                prefix, _, doc_id = text.partition(":")
+                local_doc = paper_map_norm.get(_canon_ref_hex(doc_id))
+                if local_doc:
+                    sort_modes[f"{prefix}:{_canon_ref_text(local_doc)}"] = mode
+
+        state["revision"] = int(state.get("revision") or 0) + 1
+        state["updated_at"] = timezone.now().isoformat()
+        _save_unlocked(state)
+        return result
+
+
 CLOUD_FOLDER_NAME = "来自云端"
 
 
