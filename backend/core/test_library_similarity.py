@@ -800,6 +800,42 @@ class LibrarySimilarityTests(TestCase):
         self.assertEqual(light_res.status_code, 200)
         self.assertNotIn("folder_paths", light_res.json())
 
+    def test_detail_folder_paths_under_book_root_with_custom_tree(self) -> None:
+        """挂在 book: 根目录自定义树下的题目，详情接口应能解析资料名而不是 500。"""
+        from core import library_folders
+
+        paper_src = _create_ready_paper_with_page(self.data_root, filename="必修第一册.pdf")
+        paper_src.task_name = "必修第一册 同步练习册"
+        paper_src.save(update_fields=["task_name"])
+        pub = _create_published_question(paper_src, number=1, stem="集合的概念", question_type="fill_blank")
+
+        state = library_folders._empty_state()
+        state["user_folders"] = [
+            {
+                "id": "uf_book_root",
+                "name": "第一章 集合",
+                "parentId": f"book:{paper_src.pk}",
+                "questionIds": [],
+                "createdAt": 1700000000000,
+            },
+            {
+                "id": "uf_lesson",
+                "name": "第1课时 集合的含义",
+                "parentId": "uf_book_root",
+                "questionIds": [str(pub.pk)],
+                "createdAt": 1700000001000,
+            },
+        ]
+        library_folders._save_unlocked(state)
+
+        expected = "必修第一册 同步练习册 / 第一章 集合 / 第1课时 集合的含义"
+        paths = library_folders.publication_folder_paths(str(pub.pk), str(paper_src.pk))
+        self.assertEqual(paths, [expected])
+
+        detail_res = self.client.get(f"/api/library/{pub.pk}")
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertEqual(detail_res.json().get("folder_paths"), [expected])
+
     def test_review_preference_bind_variant_copy_tags_merges_without_overwriting(self) -> None:
         paper_src = _create_ready_paper_with_page(self.data_root, filename="原题库卷.pdf")
         pub_src = _create_published_question(
